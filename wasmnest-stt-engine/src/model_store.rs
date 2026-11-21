@@ -68,7 +68,7 @@ pub trait ModelFetcher: Send + Sync {
 /// 阻塞式 HTTP 下载器（模型目录固定；仅宿主构建启用）
 #[cfg(feature = "model-download")]
 pub struct HttpFetcher {
-    agent: ureq::Agent,
+    agent: std::result::Result<ureq::Agent, String>,
 }
 
 #[cfg(feature = "model-download")]
@@ -80,14 +80,38 @@ impl Default for HttpFetcher {
 
 #[cfg(feature = "model-download")]
 impl HttpFetcher {
-    /// 新建下载器（连接 15s 超时、单次读 60s 超时）
+    /// 新建直连下载器（连接 15s 超时、单次读 60s 超时）
     pub fn new() -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(15))
-            .timeout_read(std::time::Duration::from_secs(60))
-            .build();
-        Self { agent }
+        Self::with_proxy(None)
     }
+
+    /// 使用宿主解析出的 HTTP 代理新建下载器。
+    ///
+    /// `proxy_url` 为空或 `None` 时直连。地址非法时不回退直连：错误保留到
+    /// [`HttpFetcher::configuration_error`]，并在首次下载时显性返回。
+    pub fn with_proxy(proxy_url: Option<&str>) -> Self {
+        Self {
+            agent: build_agent(proxy_url),
+        }
+    }
+
+    /// 代理配置错误（仅在代理地址非法时存在）。
+    pub fn configuration_error(&self) -> Option<&str> {
+        self.agent.as_ref().err().map(String::as_str)
+    }
+}
+
+#[cfg(feature = "model-download")]
+fn build_agent(proxy_url: Option<&str>) -> std::result::Result<ureq::Agent, String> {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(60));
+    if let Some(proxy_url) = proxy_url.map(str::trim).filter(|url| !url.is_empty()) {
+        let proxy =
+            ureq::Proxy::new(proxy_url).map_err(|err| format!("invalid download proxy: {err}"))?;
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build())
 }
 
 #[cfg(feature = "model-download")]
@@ -98,8 +122,11 @@ impl ModelFetcher for HttpFetcher {
         dest: &Path,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> std::result::Result<(), String> {
-        let response = self
+        let agent = self
             .agent
+            .as_ref()
+            .map_err(|err| format!("download proxy configuration invalid: {err}"))?;
+        let response = agent
             .get(url)
             .call()
             .map_err(|err| format!("GET {url} failed: {err}"))?;
@@ -378,11 +405,15 @@ fn run_download(store: Arc<ModelStore>, entry: ModelEntry, fetcher: Arc<dyn Mode
 
     if let Err(message) = result {
         let _ = fs::remove_file(&tmp);
+        tracing::warn!(
+            model_id = %entry.id,
+            error = %message,
+            "stt model download failed"
+        );
         if let Some(state) = store.lock_downloads().get_mut(entry.id) {
             state.state = "error".to_string();
             state.message = Some(message);
         }
-        tracing::warn!(model_id = %entry.id, "stt model download failed");
         return;
     }
 
@@ -396,7 +427,11 @@ fn run_download(store: Arc<ModelStore>, entry: ModelEntry, fetcher: Arc<dyn Mode
             state.state = "error".to_string();
             state.message = Some(err.to_string());
         }
-        tracing::warn!(model_id = %entry.id, "stt model checksum failed");
+        tracing::warn!(
+            model_id = %entry.id,
+            error = %err,
+            "stt model checksum failed"
+        );
         return;
     }
     if let Err(err) = fs::rename(&tmp, &target) {
@@ -405,6 +440,11 @@ fn run_download(store: Arc<ModelStore>, entry: ModelEntry, fetcher: Arc<dyn Mode
             state.state = "error".to_string();
             state.message = Some(format!("rename model into place: {err}"));
         }
+        tracing::warn!(
+            model_id = %entry.id,
+            error = %err,
+            "stt model install failed"
+        );
         return;
     }
     store
@@ -633,5 +673,19 @@ mod tests {
         store.download("tiny").unwrap();
         wait_installed(&store, "tiny");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "model-download")]
+    #[test]
+    fn http_fetcher_keeps_invalid_proxy_error() {
+        assert!(HttpFetcher::with_proxy(Some("http://127.0.0.1:10811"))
+            .configuration_error()
+            .is_none());
+        assert!(HttpFetcher::with_proxy(Some("   "))
+            .configuration_error()
+            .is_none());
+        assert!(HttpFetcher::with_proxy(Some("nonsense://proxy"))
+            .configuration_error()
+            .is_some());
     }
 }
