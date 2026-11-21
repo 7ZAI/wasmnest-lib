@@ -94,8 +94,9 @@ impl SttBackend for WhisperBackend {
 
         let samples = crate::pcm::s16le_to_f32(&request.pcm_s16le);
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        // 语言为空时 whisper.cpp 会先自动检测语种再继续转写；同时打开
+        // detect_language 则只做检测并提前返回（0 段），上游会误判成无语音。
         params.set_language(request.language.as_deref());
-        params.set_detect_language(request.language.is_none());
         params.set_translate(request.translate);
         params.set_no_timestamps(false);
         params.set_single_segment(false);
