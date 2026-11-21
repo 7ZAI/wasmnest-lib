@@ -65,6 +65,9 @@ impl CaptureBackend for CpalBackend {
     fn input_devices(&self) -> Result<Vec<DeviceInfo>, AudioError> {
         let host = host()?;
         let default = host.default_input_device();
+        // 按 id 比较默认设备：WASAPI 的默认设备句柄与枚举出的端点句柄不相等，
+        // 但对外 id 相同；ALSA / CoreAudio 同样以 id 识别。
+        let default_id = default.as_ref().map(device_id);
         let devices = host
             .input_devices()
             .map_err(|err| backend_unavailable("enumerating input devices", &err))?;
@@ -73,10 +76,9 @@ impl CaptureBackend for CpalBackend {
             if !device.supports_input() {
                 continue;
             }
-            let is_default = default
-                .as_ref()
-                .is_some_and(|candidate| candidate == &device);
-            out.push(describe(&device, is_default));
+            let id = device_id(&device);
+            let is_default = default_id.as_deref() == Some(id.as_str());
+            out.push(describe(&device, id, is_default));
         }
         // 「没有输入设备」是事实而不是故障（WIT 文档口径）：空清单原样返回
         Ok(out)
@@ -94,11 +96,10 @@ impl CaptureBackend for CpalBackend {
                 .default_input_device()
                 .ok_or(AudioError::NoInputDevice)?,
         };
-        if !device.supports_input() {
-            return Err(AudioError::FormatUnsupported {
-                detail: format!("device `{device}` has no input capability"),
-            });
-        }
+        // 不用设备元数据预判「能否输入」：后端对设备方向的上报并不总是完整。ALSA 的
+        // 默认虚拟设备方向未知，`supports_input()` 对它恒为 false，但它可以正常采集；
+        // WASAPI / CoreAudio 的方向判定也不能代替真实协商。真实能力以协商结果为准，
+        // 协商失败由 `open_error` 按权限 / 占用 / 配置等可行动原因分类。
         let (stream_config, pcm) = negotiate(&device, request.target)?;
 
         let data_sink = Arc::clone(&sink);
@@ -190,8 +191,9 @@ fn find_device(host: &cpal::Host, wanted: &str) -> Result<Device, AudioError> {
     let devices = host
         .input_devices()
         .map_err(|err| backend_unavailable("enumerating input devices", &err))?;
+    // `input_devices()` 已按输入方向过滤；这里只按 id 命中，能力交由协商判定
     for device in devices {
-        if device_id(&device) == wanted && device.supports_input() {
+        if device_id(&device) == wanted {
             return Ok(device);
         }
     }
@@ -209,7 +211,7 @@ fn device_id(device: &Device) -> String {
 }
 
 /// 设备清单条目（`is_default` 由调用方比较默认设备得出）
-fn describe(device: &Device, is_default: bool) -> DeviceInfo {
+fn describe(device: &Device, id: String, is_default: bool) -> DeviceInfo {
     let mut max_channels = 0u16;
     let mut sample_rates = Vec::new();
     let mut sample_formats = Vec::new();
@@ -224,7 +226,7 @@ fn describe(device: &Device, is_default: bool) -> DeviceInfo {
         }
     }
     DeviceInfo::new(
-        device_id(device),
+        id,
         device.to_string(),
         is_default,
         max_channels,
@@ -244,9 +246,9 @@ fn negotiate(
     device: &Device,
     target: TargetFormat,
 ) -> Result<(cpal::StreamConfig, PcmFormat), AudioError> {
-    let configs = device.supported_input_configs().map_err(|err| {
-        backend_unavailable(&format!("querying input configs of `{device}`"), &err)
-    })?;
+    let configs = device
+        .supported_input_configs()
+        .map_err(|err| open_error(device.to_string(), &err))?;
 
     let mut best: Option<Candidate> = None;
     let mut sampled_formats = Vec::new();
@@ -456,6 +458,14 @@ mod tests {
         );
         assert!(matches!(unsupported, AudioError::FormatUnsupported { .. }));
         assert!(!unsupported.needs_reopen(), "配置问题不是设备故障");
+
+        // ALSA 对「设备没有输入方向」返回 UnsupportedOperation，同样属于改参数类
+        let no_direction = open_error(
+            label(),
+            &cpal::Error::new(cpal::ErrorKind::UnsupportedOperation),
+        );
+        assert!(matches!(no_direction, AudioError::FormatUnsupported { .. }));
+        assert!(!no_direction.needs_reopen(), "方向不支持不是设备故障");
 
         let busy = open_error(label(), &cpal::Error::new(cpal::ErrorKind::DeviceBusy));
         assert!(matches!(busy, AudioError::DeviceBusy { .. }));
