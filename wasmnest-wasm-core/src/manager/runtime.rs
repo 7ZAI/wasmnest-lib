@@ -653,9 +653,9 @@ mod tests {
     // 继续可见同名符号。
     use crate::test_support::*;
 
-    // A0-3 前置探针（P1/P2/P5）：async store 兼容性 + 资源限制 async 语义 + 性能基线。
+    // async store 前置探针：兼容性 + 资源限制 async 语义 + 性能基线。
     // （只读探针，不碰生产路径）
-    mod a03_probe;
+    mod async_store_probe;
     // 终端输出消费插件化性能前置验证（P1-P3）已迁宿主
     // `src-tauri/tests/terminal_output_perf.rs`（跨 crate 集成测试一律住宿主；
     // 本 crate 已不依赖 wasmnest-pty-engine）。
@@ -680,7 +680,7 @@ mod tests {
     // P1 的属主任务用例（owner_e2e）随迁桌面宿主 `src-tauri/tests/
     // owner_e2e.rs`——经 test_support 的属主转发面（spawn_test_owner 一族）直接
     // 驱动属主，内核侧不再持有该测试。
-    mod p3_async_host_import;
+    mod async_host_import_probe;
     // host-pty 端到端矩阵（pty_e2e）已迁宿主
     // `src-tauri/tests/pty_e2e.rs`（本 crate 已不依赖 wasmnest-pty-engine）。
     // host-task 闭环（task_e2e）已迁宿主 `src-tauri/tests/task_e2e.rs`

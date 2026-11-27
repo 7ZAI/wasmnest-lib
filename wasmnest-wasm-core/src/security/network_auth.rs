@@ -1288,9 +1288,9 @@ mod tests {
     mod general;
     mod no_prompt_task;
     mod policy_tiers;
-    mod policy_tiers_2;
+    mod policy_tiers_boundaries;
     mod prompt_channel;
-    mod prompt_channel_2;
+    mod prompt_channel_failures;
     mod record_match;
     mod scaffold;
 }
