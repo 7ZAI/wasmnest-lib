@@ -18,6 +18,10 @@ default = []
 # （ABI / WIT / 权限位 / 事件形状 / inventory 注册零变化）。
 common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
 
+# 桌面出站连接启用 TLS（系统根证书）。未开启时 `wss://` 在域函数里显式拒绝；
+# 与 `common-host` 正交，四种组合均可编译。
+client-wss = ["tokio-tungstenite/native-tls"]
+
 [dependencies]
 # Actix：WS actor（conn 骨架）、actix-web-actors 握手、actix-rt 独立 runtime 线程
 actix-web = "4"

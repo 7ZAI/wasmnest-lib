@@ -9,7 +9,8 @@
 //! - **客户端域（出站）**：`LazyLock` 全局连接表（每条带 `owner`），复用
 //!   `tokio-tungstenite 0.24`。`connect` 同步阻塞至握手完成（ABI v14），
 //!   成功返回句柄并发布 `<owner>::ws:open`，失败只回 Err 不发事件；
-//!   **不自动重连**（编排归插件）；**不启用 TLS**（`wss://` 显式拒绝）；
+//!   **不自动重连**（编排归插件）；TLS 由 `client-wss` feature 决定，
+//!   未开启时 `wss://` 显式拒绝；
 //! - **服务端域（入站）**：插件在宿主 WS 服务器上挂载端点（`/ws/plugin/<owner>/<path>`）。
 //!   端点表见 [`crate::endpoint`]，连接侧通道见 [`crate::channel::plugin`]——
 //!   宿主只做引擎级动作（命名空间注入、认证策略执行、帧转发、按属主回收），
@@ -70,6 +71,8 @@ use crate::registry::WsSessionRegistry;
 
 /// 宿主能力端口（边界层；见 [`ports`] 模块文档）
 pub mod ports;
+
+mod redact;
 
 /// 连接状态：握手完成且未关闭
 const STATE_OPEN: u8 = 1;
@@ -189,12 +192,16 @@ pub fn ws_connect(ports: &Arc<dyn WsPorts>, plugin_id: &str, config_json: &str) 
     if url.is_empty() {
         return Err("ws connect: url must not be empty".to_string());
     }
-    // D7：本期仅 ws://——tokio-tungstenite 0.24 未启用任何 TLS feature，
-    // 接受 wss:// 会以「握手失败」掩盖真实原因，故在此显式拒绝并提示
-    if !url.starts_with("ws://") {
+    // TLS 由 `client-wss` feature 决定：未开启时只接受 ws://，开启后同时接受
+    // ws:// 与 wss://；拒绝文案点名缺失的 feature，且不回显完整 url
+    #[cfg(feature = "client-wss")]
+    let scheme_supported = url.starts_with("ws://") || url.starts_with("wss://");
+    #[cfg(not(feature = "client-wss"))]
+    let scheme_supported = url.starts_with("ws://");
+    if !scheme_supported {
         return Err(format!(
-            "ws connect: url scheme not supported ({}); only ws:// is available in this version (wss:// is not implemented yet)",
-            url
+            "ws connect: url scheme not supported ({}); expected ws:// or wss:// (this host was built without the client-wss feature)",
+            redact::redact_url(&url)
         ));
     }
     // 连接数上限：超限直接 Err，不产生任何副作用
@@ -213,10 +220,12 @@ pub fn ws_connect(ports: &Arc<dyn WsPorts>, plugin_id: &str, config_json: &str) 
     }
 
     // 请求构造：url + 插件自定 headers / subprotocols（宿主不解读任何业务头）
-    let mut request = url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| format!("ws connect: invalid url: {e}"))?;
+    let mut request = url.as_str().into_client_request().map_err(|e| {
+        format!(
+            "ws connect: invalid url: {}",
+            redact::redact_urls_in_text(&e.to_string())
+        )
+    })?;
     for (name, value) in &config.headers {
         let header = tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())
             .map_err(|e| format!("ws connect: invalid header name '{name}': {e}"))?;
@@ -257,7 +266,12 @@ pub fn ws_connect(ports: &Arc<dyn WsPorts>, plugin_id: &str, config_json: &str) 
         .await
     })
     .map_err(|_| format!("ws connect: handshake timed out after {timeout_secs}s"))?
-    .map_err(|e| format!("ws connect: handshake failed: {e}"))?;
+    .map_err(|e| {
+        format!(
+            "ws connect: handshake failed: {}",
+            redact::redact_urls_in_text(&e.to_string())
+        )
+    })?;
 
     // 子协议回执（协商结果回传插件；缺失则省略字段）
     let protocol = response
@@ -285,7 +299,7 @@ pub fn ws_connect(ports: &Arc<dyn WsPorts>, plugin_id: &str, config_json: &str) 
 
     let entry = ClientEntry {
         owner: owner.clone(),
-        url: url.clone(),
+        url: redact::redact_url(&url),
         tx,
         state,
         reader,
@@ -311,7 +325,7 @@ pub fn ws_connect(ports: &Arc<dyn WsPorts>, plugin_id: &str, config_json: &str) 
     }
 
     // 成功才发 open 事件（失败路径零事件，D4）；发布先于返回值到达插件
-    let mut payload = serde_json::json!({ "handle": handle, "url": url });
+    let mut payload = serde_json::json!({ "handle": handle, "url": redact::redact_url(&url) });
     if let Some(protocol) = protocol {
         payload["protocol"] = serde_json::Value::String(protocol);
     }

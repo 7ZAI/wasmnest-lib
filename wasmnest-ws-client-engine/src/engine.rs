@@ -317,8 +317,8 @@ fn validate_config(config: &ConnectConfig) -> Result<(), String> {
     if url.is_empty() {
         return Err("ws connect: url must not be empty".to_string());
     }
-    // 仅 ws://：不启 TLS 属**显式立项边界**而非缺陷（wss:// 需带 CA / 自签证书
-    // 配置）。显式拒绝而非让握手失败掩盖真实原因。
+    // 移动端本期仅 ws://（端差异：桌面端在开启 client-wss 后支持 wss://）。
+    // 显式拒绝而非让握手失败掩盖真实原因；逻辑不变。
     if !url.starts_with("ws://") {
         return Err(format!(
             "ws connect: url scheme not supported ({url}); only ws:// is available on mobile \
