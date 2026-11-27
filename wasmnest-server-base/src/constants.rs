@@ -81,6 +81,12 @@ pub const TXT_KEY_DEVICE_NAME: &str = "device_name";
 /// TXT Record key：应用版本
 pub const TXT_KEY_VERSION: &str = "version";
 
+/// TXT Record key：进程唯一实例标识
+///
+/// 桌面广播实例名带此后缀，避免同机多进程用同一机器名做实例名时的 RFC 6762
+/// 冲突改名与移动端发现缓存同名覆盖；设备显示名仍取 `device_name`，不受影响。
+pub const TXT_KEY_INSTANCE_ID: &str = "instance_id";
+
 /// 无法获取主机名时的默认值
 pub const DEFAULT_HOSTNAME: &str = "Desktop";
 
