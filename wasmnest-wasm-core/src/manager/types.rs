@@ -7,6 +7,7 @@
 // 统一取自 crate::manifest（超集；双端绑定层转换）
 use crate::manifest::{PluginContributes, PluginKind, PluginManifest, PluginState, PluginType};
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// 已加载插件的内部表示
@@ -69,6 +70,11 @@ impl PluginSource {
 pub struct HostPluginInfo {
     pub id: String,
     pub name: String,
+    /// 本地化展示名（manifest `nameI18n` 原样透传；缺省不写入前端投影）
+    ///
+    /// 宿主壳按当前语言选择展示名；本字段不参与任何寻址 / 匹配。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub name_i18n: BTreeMap<String, String>,
     pub version: String,
     pub description: String,
     pub author: String,
@@ -118,6 +124,7 @@ impl From<&LoadedPlugin> for HostPluginInfo {
         HostPluginInfo {
             id: p.manifest.id.clone(),
             name: p.manifest.name.clone(),
+            name_i18n: p.manifest.name_i18n.clone(),
             version: p.manifest.version.clone(),
             description: p.manifest.description.clone(),
             author: p.manifest.author.clone(),
@@ -241,6 +248,7 @@ mod tests {
 
         assert_eq!(info.id, "com.wasmnest.test");
         assert_eq!(info.name, "Test Plugin");
+        assert!(info.name_i18n.is_empty(), "缺省清单不得透传本地化名");
         assert_eq!(info.version, "1.2.3");
         assert_eq!(info.description, "descriptive text");
         assert_eq!(info.author, "tester");
@@ -259,6 +267,31 @@ mod tests {
         // 扩展路径不存在时大小与安装时间均为缺省值
         assert_eq!(info.size_bytes, 0);
         assert!(info.installed_at.is_none());
+    }
+
+    /// 本地化展示名随清单透传：声明即出现（camelCase），缺省不写入投影
+    #[test]
+    fn test_host_info_name_i18n_projection() {
+        let mut plugin = sample_loaded(PluginSource::Wasm);
+        plugin
+            .manifest
+            .name_i18n
+            .insert("zh-CN".to_string(), "示例".to_string());
+
+        let info = HostPluginInfo::from(&plugin);
+        assert_eq!(
+            info.name_i18n.get("zh-CN").map(String::as_str),
+            Some("示例")
+        );
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["nameI18n"]["zh-CN"], "示例");
+
+        plugin.manifest.name_i18n.clear();
+        let json = serde_json::to_value(&HostPluginInfo::from(&plugin)).unwrap();
+        assert!(
+            json.get("nameI18n").is_none(),
+            "缺省空映射不得出现在前端投影里（旧前端 wire 零变化）"
+        );
     }
 
     /// icon 与 source 的序列化形态：icon=None 时省略字段，source 原样输出

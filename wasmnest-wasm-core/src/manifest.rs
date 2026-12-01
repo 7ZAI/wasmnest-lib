@@ -13,6 +13,7 @@
 //! 不跨 crate 依赖。
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::permission::PERMISSION_UI_GLOBAL_ENTRY;
 
@@ -39,8 +40,18 @@ pub fn from_sdk_json<T: Serialize, U: serde::de::DeserializeOwned>(sdk: &T) -> U
 pub struct PluginManifest {
     /// 唯一标识（反向域名格式，如 com.wasmnest.quick-snippets）
     pub id: String,
-    /// 显示名称
+    /// 显示名称（缺省展示名；也是本地化名无法匹配时的回退值）
     pub name: String,
+    /// 本地化展示名（manifest `nameI18n`）
+    ///
+    /// key = BCP-47 语言标签（`zh-CN` / `en` / `zh`…），value = 该语言的展示名。
+    /// **只影响展示**：id / `rustLibrary` / 命令 id / 路由等寻址面一律不读本字段；
+    /// 任何语言都匹配不上时回退 [`PluginManifest::name`]。
+    ///
+    /// 宿主把映射原样透传给壳（`HostPluginInfo.nameI18n`），壳按当前语言选择；
+    /// 缺省空映射不写入 wire 形状（旧 manifest 零迁移）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub name_i18n: BTreeMap<String, String>,
     /// 语义化版本号
     pub version: String,
     /// 适配平台：`desktop`（仅桌面）/ `mobile`（仅移动）/ `both`（双端适配）
@@ -164,6 +175,11 @@ fn is_false(value: &bool) -> bool {
 /// 缺省产物形态（与双端 SDK 同一真源语义：`pluginType` 缺省 = 纯前端）
 fn default_plugin_type() -> PluginType {
     PluginType::Frontend
+}
+
+/// 语言标签的主语言子标签（`zh-CN` / `zh_CN` → `zh`；无分隔符时原样返回）
+fn language_of(tag: &str) -> &str {
+    tag.split(['-', '_']).next().unwrap_or(tag)
 }
 
 /// 单插件 Store 资源上限覆盖请求（manifest `resourceOverrides`；真源 =
@@ -953,6 +969,87 @@ pub struct SettingsContribution {
 
 // ==================== 测试（serde 形状漂移锁） ====================
 
+#[cfg(test)]
+mod name_i18n_tests {
+    //! 本地化展示名：wire 形状（camelCase / 缺省省略）+ 语言回退顺序
+    use super::*;
+
+    #[test]
+    fn name_i18n_wire_shape_and_roundtrip() {
+        let bare = PluginManifest {
+            id: "com.wasmnest.demo".to_string(),
+            name: "Demo".to_string(),
+            version: "1.0.0".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            serde_json::to_value(&bare)
+                .unwrap()
+                .get("nameI18n")
+                .is_none(),
+            "未声明本地化名不得出现在 wire 形状里（旧 manifest 零迁移）"
+        );
+
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "nameI18n": { "zh-CN": "示例", "en": "Demo" }
+            }"#,
+        )
+        .expect("带 nameI18n 的清单应可解析");
+        assert_eq!(manifest.name_i18n.len(), 2);
+
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(value["nameI18n"]["zh-CN"], "示例");
+        let roundtrip: PluginManifest = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip.name_i18n, manifest.name_i18n);
+    }
+
+    #[test]
+    fn display_name_prefers_exact_then_language_then_fallback_locale_then_name() {
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "nameI18n": { "zh-CN": "示例", "zh": "示例（通用）", "en": "Demo EN", "fr": "Démo" }
+            }"#,
+        )
+        .unwrap();
+
+        // 精确匹配优先于主语言
+        assert_eq!(manifest.display_name("zh-CN", "en"), "示例");
+        // 只有主语言时退到主语言
+        assert_eq!(manifest.display_name("zh-TW", "en"), "示例（通用）");
+        // 本语言没有 → 缺省语言（fallbackLocale）
+        assert_eq!(manifest.display_name("ja", "en"), "Demo EN");
+        // 大小写不敏感
+        assert_eq!(manifest.display_name("ZH-cn", "en"), "示例");
+        // `_` 与 `-` 等价（zh_CN ≡ zh-CN）
+        let underscored: PluginManifest = serde_json::from_str(
+            r#"{"id":"com.wasmnest.demo","name":"Demo","version":"1.0.0","platform":"both","nameI18n":{"zh_CN":"下划线"}}"#,
+        )
+        .unwrap();
+        assert_eq!(underscored.display_name("zh-CN", "en"), "下划线");
+        // 全都不匹配 → name
+        let bare: PluginManifest = serde_json::from_str(
+            r#"{"id":"com.wasmnest.demo","name":"Demo","version":"1.0.0","platform":"both"}"#,
+        )
+        .unwrap();
+        assert_eq!(bare.display_name("zh-CN", "zh-CN"), "Demo");
+    }
+
+    #[test]
+    fn blank_name_i18n_value_is_treated_as_absent() {
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "nameI18n": { "zh-CN": "   ", "en": "Demo EN" }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.display_name("zh-CN", "en"), "Demo EN");
+    }
+}
+
 #[cfg(all(test, feature = "desktop-assembly"))]
 mod drift_lock {
     use super::*;
@@ -1110,6 +1207,37 @@ mod workers_wire_shape {
 }
 
 impl PluginManifest {
+    /// 按语言标签解析展示名
+    ///
+    /// 匹配顺序：`locale` 精确匹配 → `locale` 主语言（`zh-CN` → `zh`）→
+    /// `fallback_locale` 精确匹配 → 其主语言 → [`Self::name`]。语言标签比较
+    /// 大小写不敏感；本地化值为空白视同未声明。
+    pub fn display_name<'a>(&'a self, locale: &str, fallback_locale: &str) -> &'a str {
+        for candidate in [
+            locale,
+            language_of(locale),
+            fallback_locale,
+            language_of(fallback_locale),
+        ] {
+            if let Some(name) = self.localized_name(candidate) {
+                return name;
+            }
+        }
+        &self.name
+    }
+
+    /// 单个语言标签的本地化名（大小写 / `-` `_` 不敏感；空白值不计）
+    fn localized_name(&self, locale: &str) -> Option<&str> {
+        self.name_i18n
+            .iter()
+            .find(|(key, value)| {
+                key.replace('_', "-")
+                    .eq_ignore_ascii_case(&locale.replace('_', "-"))
+                    && !value.trim().is_empty()
+            })
+            .map(|(_, value)| value.as_str())
+    }
+
     /// 全局入口权限一致性检查
     ///
     /// `contributes.globalEntries` 是 `ui:globalEntry` 门控的纯 manifest 贡献面：
