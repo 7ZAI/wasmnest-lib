@@ -376,9 +376,10 @@ pub static PERMISSION_API_MAP: &[(&str, &[&str])] = &[
     ),
     (PERMISSION_UI_FILE_HANDLER, &["ui.registerFileHandler"]),
     (PERMISSION_NETWORK_HTTP, &["http.registerEndpoint"]),
-    // 浏览器渲染（WASM-only：宿主 `host-browser.fetch-rendered`，无前端调用点）。
-    // 门禁落点 = 能力域 `service::fetch_rendered` 首行 + 宿主端口 `check_permission`。
-    (PERMISSION_NETWORK_BROWSER, &["browser.fetchRendered"]),
+    // 浏览器渲染（WASM-only：无前端面方法，条目按「无方法省略」约定不入表）。
+    // 门禁落点 = 能力域 `service::fetch_rendered` 的审计名 `host_browser_fetch_rendered`
+    // + 宿主端口 `check_permission`；打包链的门禁派生走 manifest-gen 的 WIT 名正则，
+    // 不经本表。
     (
         PERMISSION_STORAGE,
         &[
