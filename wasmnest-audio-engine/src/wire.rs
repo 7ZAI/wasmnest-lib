@@ -14,8 +14,9 @@
 //! 增加事件面，届时再按其它能力域的范式补 topic 块并登记漂移锁。
 //!
 //! 术语说明：权限词汇的真源在 `wasm-core/src/permission.rs`，但本 crate 的默认形态
-//! 不能依赖它；这里的常量是**同值副本**，由测试仓 `permission_vocabulary_lock` 与
-//! 平台生成物对齐（接线票的登记项，见 AGENTS §2.3）。
+//! 不能依赖它；这里的常量是**同值副本**，值由测试仓 `wire_drift_locks` 与桌面 SDK
+//! `permission.rs` 逐字锁死（真源 → SDK / 打包生成物链的对齐仍归
+//! `permission_vocabulary_lock`；接线票的登记项，见 AGENTS §2.3）。
 
 /// 权限位：`audio:capture`（`open` / `start` / `stop` / `close`——占用麦克风的高风险面）
 pub const PERMISSION_AUDIO_CAPTURE: &str = "audio:capture";
