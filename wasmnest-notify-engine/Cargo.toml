@@ -1,6 +1,6 @@
 [package]
 name = "wasmnest-notify-engine"
-version = "0.0.1"
+version = "0.1.0"
 license = "MIT"
 edition = "2021"
 description = "WasmNest 通知域契约房（只持 WIT 契约，零实现）— 双端 host-notify 的唯一真源"

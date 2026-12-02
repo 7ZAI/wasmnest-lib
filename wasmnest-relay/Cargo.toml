@@ -12,7 +12,7 @@
 
 [package]
 name = "wasmnest-relay"
-version = "0.0.1"
+version = "0.1.0"
 description = "WasmNest 中继节点：libp2p Circuit Relay v2 服务端（配额 / 指标 / 一键配置 / 一键运行），独立 Linux 守护进程；不是 wasm、不是宿主内嵌服务，reservation 不代表授权"
 authors = ["binblink"]
 license = "MIT"

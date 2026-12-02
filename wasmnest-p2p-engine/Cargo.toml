@@ -10,7 +10,7 @@
 
 [package]
 name = "wasmnest-p2p-engine"
-version = "0.0.1"
+version = "0.1.1"
 description = "WasmNest libp2p 机制引擎：节点身份桥（node_id↔PeerId）+ swarm 生命周期 + 入站准入闸门 + 流协议名注册表。默认形态 = 纯引擎机制 + 端口抽象（零 WIT / 零 SDK / 零平台依赖 / 零内部 crate 依赖），任何宿主可直接引用"
 authors = ["binblink"]
 license = "MIT"

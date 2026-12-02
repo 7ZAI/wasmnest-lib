@@ -1,6 +1,6 @@
 [package]
 name = "wasmnest-stt-engine"
-version = "0.0.1"
+version = "0.1.0"
 license = "MIT"
 description = "WasmNest 语音识别能力域（host-stt）：宿主侧本地 ASR 的模型目录 / 会话 / 异步任务 / 结果归一；默认形态 = 纯机制 + 端口 + SttBackend trait，`common-host` 装配 WIT 绑定层，`backend-whisper` 装配 whisper.cpp 后端，`model-download` 装配模型下载与校验"
 authors = ["binblink"]
@@ -54,7 +54,7 @@ sha2 = "0.10"
 # ==================== 能力域层（host-stt，随 common-host 装配） ====================
 # 全部 optional：只随 `common-host` feature 进编译图——
 # 无 feature 时 `cargo tree` 不出现以下 crate（纯引擎形态）。
-wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.1.0" }
+wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.1.1" }
 wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
 wasmtime = { version = "48", features = ["component-model"], optional = true }
 inventory = { version = "0.3", optional = true }

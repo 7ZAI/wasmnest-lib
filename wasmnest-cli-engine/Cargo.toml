@@ -15,7 +15,7 @@
 
 [package]
 name = "wasmnest-cli-engine"
-version = "0.0.1"
+version = "0.1.0"
 description = "WasmNest CLI 能力域机制骨架：内建命令目录（词汇真源）+ argv 解析 + 帮助与补全 + 本机 IPC wire 帧契约。默认形态 = 纯机制（零 WIT / 零 wasm / 零异步运行时 / 零内部 crate 依赖），WireError 是纯 wire 类型、域错误映射住宿主侧"
 authors = ["binblink"]
 license = "MIT"
@@ -28,7 +28,7 @@ publish = false
 [dependencies]
 # 零依赖共享词汇（兜底语义码 DEFAULT_ERROR_CODE）——本 crate 不需要宿主错误信封：
 # 2026-11-08（P0）摘掉 server-base 依赖边，WireError 是纯 wire 类型，域错误映射住宿主。
-wasmnest-contract = { path = "../wasmnest-contract", version = "0.0.1" }
+wasmnest-contract = { path = "../wasmnest-contract", version = "0.1.0" }
 
 # wire 帧 / 目录元数据的序列化（JSON 行分帧 + manifest cli 段解析）
 serde = { version = "1", features = ["derive"] }
