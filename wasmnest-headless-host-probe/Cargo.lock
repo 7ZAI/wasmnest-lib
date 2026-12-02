@@ -4533,6 +4533,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmnest-audio-engine"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "wasmnest-cli-engine"
 version = "0.0.1"
 dependencies = [
@@ -4543,11 +4554,11 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "wasmnest-crypto-engine"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4564,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-discovery-engine"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "flume",
  "local-ip-address",
@@ -4578,22 +4589,25 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-headless-host-probe"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "serde_json",
+ "wasmnest-audio-engine",
  "wasmnest-cli-engine",
  "wasmnest-discovery-engine",
  "wasmnest-pty-engine",
  "wasmnest-server-base",
+ "wasmnest-server-browser",
  "wasmnest-server-core",
  "wasmnest-server-http",
  "wasmnest-server-peer-net",
  "wasmnest-server-websocket",
+ "wasmnest-stt-engine",
 ]
 
 [[package]]
 name = "wasmnest-link-crypto"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4608,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-p2p-engine"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -4623,7 +4637,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-pty-engine"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4638,7 +4652,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-base"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4655,8 +4669,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmnest-server-browser"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "wasmnest-server-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "actix-cors",
  "actix-service",
@@ -4678,11 +4702,12 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-http"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "actix-service",
  "actix-web",
  "anyhow",
+ "base64 0.22.1",
  "futures-util",
  "reqwest",
  "serde",
@@ -4696,7 +4721,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-peer-net"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4725,7 +4750,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-websocket"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "actix",
  "actix-rt",
@@ -4742,6 +4767,18 @@ dependencies = [
  "uuid",
  "wasmnest-server-base",
  "wasmnest-server-core",
+]
+
+[[package]]
+name = "wasmnest-stt-engine"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -1962,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "wasmnest-host-kit"
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-pty-engine"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-base"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",

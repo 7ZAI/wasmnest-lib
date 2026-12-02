@@ -7527,11 +7527,11 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "wasmnest-crypto-engine"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -7548,7 +7548,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-host-api-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -7569,7 +7569,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-link-crypto"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -7584,7 +7584,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-p2p-engine"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -7611,7 +7611,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-base"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7629,7 +7629,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "actix-cors",
  "actix-service",
@@ -7651,11 +7651,12 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-http"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "actix-service",
  "actix-web",
  "anyhow",
+ "base64 0.22.1",
  "futures-util",
  "inventory",
  "reqwest 0.12.28",
@@ -7673,7 +7674,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-peer-net"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7706,7 +7707,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-websocket"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "actix",
  "actix-rt",
@@ -7731,7 +7732,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-wasm-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "actix-web",
  "anyhow",

@@ -11,12 +11,14 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
 use wasmnest_server_base::constants::{
     DEFAULT_SERVER_PORT, METRICS_HISTORY_CAPACITY, METRICS_SAMPLING_INTERVAL_SECS, SERVER_RESTART_DELAY_MS,
-    SERVICE_NAME_PREFIX, TXT_KEY_DEVICE_NAME, TXT_KEY_PLATFORM, TXT_KEY_VERSION, TXT_VALUE_PLATFORM,
+    SERVICE_NAME_PREFIX, TXT_KEY_DEVICE_NAME, TXT_KEY_INSTANCE_ID, TXT_KEY_PLATFORM, TXT_KEY_VERSION,
+    TXT_VALUE_PLATFORM,
 };
 use wasmnest_server_base::error::AppError;
 use wasmnest_server_base::error::Result;
@@ -29,6 +31,39 @@ use super::metrics::{MetricsCollector, ServerMetrics};
 /// 正常停止时 supervisor 只置取消信号、不发送广播事件，
 /// monitor 需周期性唤醒以感知取消信号并退出，避免任务悬挂
 const CRASH_MONITOR_POLL_INTERVAL_MS: u64 = 500;
+
+/// 进程内唯一的 mDNS 实例标识（16 位 hex = 32 位 PID + 启动纳秒低 32 位）
+///
+/// 同机多进程（真桌面端 + E2E rig / 两个构建）若都用机器名做实例名，会触发
+/// RFC 6762 名称冲突，后到者被改名；移动端发现缓存又以实例名为 HashMap 键，
+/// 同名记录互相覆盖——表现就是「有时候扫不到对方」。后缀按进程生成，保证
+/// 同一时刻同机多实例不重名；用户可见的设备显示名仍取机器名，保持稳定。
+static MDNS_INSTANCE_ID: OnceLock<String> = OnceLock::new();
+
+/// 当前进程的 mDNS 实例标识（进程内稳定、同机跨进程唯一）
+pub fn mdns_instance_id() -> &'static str {
+    MDNS_INSTANCE_ID
+        .get_or_init(|| {
+            let pid = std::process::id();
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u32)
+                .unwrap_or(0);
+            format!("{pid:08x}{nanos:08x}")
+        })
+        .as_str()
+}
+
+/// 广播实例名 = `WasmNest-<机器名>-<进程唯一后缀>`（DNS label 上限 63 字节）
+fn mdns_service_name(device_name: &str) -> String {
+    let id = mdns_instance_id();
+    let device_budget = 63usize.saturating_sub(SERVICE_NAME_PREFIX.len() + 1 + id.len());
+    let mut device_len = device_budget.min(device_name.len());
+    while !device_name.is_char_boundary(device_len) {
+        device_len -= 1;
+    }
+    format!("{}{}-{}", SERVICE_NAME_PREFIX, &device_name[..device_len], id)
+}
 
 /// 服务器状态
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -443,12 +478,15 @@ async fn start_mdns_advertisement(port: u16) -> Result<()> {
     // 是 core crate 版本，不是应用版本）
     let device_name = ports.system_info.device_name();
     let app_version = ports.system_info.app_version();
-    let service_name = format!("{}{}", SERVICE_NAME_PREFIX, device_name);
+    // 显示名仍是稳定的机器名；实例名追加进程唯一后缀，避免同机多实例同名冲突
+    let display_name = format!("{}{}", SERVICE_NAME_PREFIX, device_name);
+    let service_name = mdns_service_name(&device_name);
 
     let mut txt_records = std::collections::HashMap::new();
     txt_records.insert(TXT_KEY_PLATFORM.to_string(), TXT_VALUE_PLATFORM.to_string());
-    txt_records.insert(TXT_KEY_DEVICE_NAME.to_string(), service_name.clone());
+    txt_records.insert(TXT_KEY_DEVICE_NAME.to_string(), display_name);
     txt_records.insert(TXT_KEY_VERSION.to_string(), app_version);
+    txt_records.insert(TXT_KEY_INSTANCE_ID.to_string(), mdns_instance_id().to_string());
     ports
         .mdns_advertiser
         .advertise(service_name, port, txt_records)
@@ -466,6 +504,47 @@ async fn stop_mdns_advertisement() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mdns_instance_id_is_stable_within_process_and_well_shaped() {
+        let id = mdns_instance_id();
+        assert_eq!(id, mdns_instance_id(), "进程内必须稳定");
+        assert_eq!(id.len(), 16, "实例标识应为 16 位 hex");
+        assert!(
+            id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "实例标识只能含 hex，实际: {id}"
+        );
+    }
+
+    #[test]
+    fn mdns_service_name_carries_unique_suffix_and_stable_display_prefix() {
+        let name = mdns_service_name("DESKTOP-X1");
+        let id = mdns_instance_id();
+        assert_eq!(
+            name,
+            format!("WasmNest-DESKTOP-X1-{id}"),
+            "实例名 = 稳定显示名 + 进程唯一后缀"
+        );
+        assert!(
+            name.starts_with(&format!("{}DESKTOP-X1", SERVICE_NAME_PREFIX)),
+            "显示名前缀须保持不变，移动端 TXT device_name 才能稳定展示"
+        );
+    }
+
+    #[test]
+    fn mdns_service_name_respects_dns_label_byte_limit() {
+        let name = mdns_service_name(&"x".repeat(128));
+        assert_eq!(name.len(), 63, "DNS label 不得超过 63 字节");
+        assert!(name.ends_with(&format!("-{}", mdns_instance_id())));
+    }
+
+    #[test]
+    fn mdns_service_name_truncates_on_utf8_boundary() {
+        let name = mdns_service_name(&"设备".repeat(64));
+        assert!(name.len() <= 63, "多字节设备名也必须满足字节上限");
+        assert!(name.ends_with(&format!("-{}", mdns_instance_id())));
+        assert!(std::str::from_utf8(name.as_bytes()).is_ok());
+    }
 
     #[tokio::test]
     async fn start_is_idempotent_when_already_running() {
