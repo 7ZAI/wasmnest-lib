@@ -1,4 +1,4 @@
-//! 询问通道：合并 / 落账 / 超时 — crate 内单元测试（自桌面宿主旧 `wasm_core/security/network_auth.rs` 面迁出）
+//! 询问通道失败路径：无头拒绝、投递失败清理与迟到应答忽略 — crate 内单元测试（自桌面宿主旧 `wasm_core/security/network_auth.rs` 面迁出）
 
 use super::scaffold::*;
 use super::*;

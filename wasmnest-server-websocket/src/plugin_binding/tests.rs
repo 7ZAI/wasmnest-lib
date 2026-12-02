@@ -13,6 +13,7 @@ mod fail_visible;
 mod isolation;
 mod permission_gate;
 mod reclaim;
+mod redact;
 mod scaffold;
 mod server_domain;
 mod was_clean;

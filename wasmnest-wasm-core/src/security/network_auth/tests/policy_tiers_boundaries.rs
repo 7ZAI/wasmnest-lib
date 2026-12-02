@@ -1,4 +1,4 @@
-//! 策略档位（三档在网络侧与文件侧同语义） — crate 内单元测试（自桌面宿主旧 `wasm_core/security/network_auth.rs` 面迁出）
+//! 策略档位边界：deny 不可覆盖、容量封顶、双判定面一致与读失败回退 — crate 内单元测试（自桌面宿主旧 `wasm_core/security/network_auth.rs` 面迁出）
 
 use super::scaffold::*;
 use super::*;

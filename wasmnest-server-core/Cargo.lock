@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-base"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "actix-cors",
  "actix-service",

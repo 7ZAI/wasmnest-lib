@@ -621,7 +621,7 @@ mod tests {
     ///   `bindgen!`——双端壳的绑定已全部迁到各端宿主，内核至此零
     ///   `bindgen!`（唯一例外是 `core_binding.rs` 绑 `wit/core.wit`，判据②单独查）。
     ///
-    /// **合法残余（不在判据内）**：`runtime/tests/p3_async_host_import.rs` 的自持探针
+    /// **合法残余（不在判据内）**：`runtime/tests/async_host_import_probe.rs` 的自持探针
     /// world；绑定契约真源的机制夹具（`fixtures/{wasi,wasip3}-test` 绑定本 crate
     /// `wit/core.wit`）、以及 p3 探针的 WIT 零变更断言——它们按路径读**仓内**文件，
     /// 不产生绑定。

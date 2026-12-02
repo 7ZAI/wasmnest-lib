@@ -50,6 +50,13 @@ pub const PERMISSION_UI_INPUT: &str = "ui:input";
 /// 文件处理器贡献（纯前端贡献面）：`ui.registerFileHandler`
 pub const PERMISSION_UI_FILE_HANDLER: &str = "ui:fileHandler";
 pub const PERMISSION_NETWORK_HTTP: &str = "network:http";
+/// 浏览器渲染（WIT `host-browser` 的 `fetch-rendered`）：宿主在独立浏览器进程里
+/// 导航、执行页面脚本并按声明式选择器提取结构化结果。
+///
+/// 与 `network:http` 不互相隐含：静态 HTTP 走前者，只有需要执行 JS 或读取 DOM
+/// 时才走本位。本位是更高风险的出站面——宿主默认连回环 / 私网 / 链路本地都不去，
+/// 且按 origin 记录用户授权；未声明本位的插件在调用入口即被拒绝。
+pub const PERMISSION_NETWORK_BROWSER: &str = "network:browser";
 pub const PERMISSION_STORAGE: &str = "storage";
 pub const PERMISSION_FS_READ: &str = "fs:read";
 pub const PERMISSION_FS_WRITE: &str = "fs:write";
@@ -201,6 +208,15 @@ pub const PERMISSION_APPS_CONTROL: &str = "apps:control";
 /// 门禁落点：宿主聚合 `globalEntries` 时按本位过滤。
 pub const PERMISSION_UI_GLOBAL_ENTRY: &str = "ui:globalEntry";
 
+/// 音频采集（WIT `host-audio` 的 open/start/stop/close）：占用麦克风的高风险面
+pub const PERMISSION_AUDIO_CAPTURE: &str = "audio:capture";
+/// 音频数据面 / 元数据面（WIT `host-audio` 的 list-devices/status/ring-fetch/level）
+pub const PERMISSION_AUDIO_IO: &str = "audio:io";
+/// 本地语音识别推理（WIT `host-stt` 的会话 / 任务 / 模型清单）
+pub const PERMISSION_STT_INFER: &str = "stt:infer";
+/// 本地语音识别模型管理（WIT `host-stt` 的下载 / 删除 / 导入）
+pub const PERMISSION_STT_MODEL: &str = "stt:model";
+
 /// 权限词汇反射表：`(常量标识符, 权限串)`
 ///
 /// 标识符由 `stringify!` 取自常量本身，与值同源、不可能漂移。有了这一列，宿主测试
@@ -236,6 +252,10 @@ pub const PERMISSION_VOCABULARY: &[(&str, &str)] = &[
         PERMISSION_UI_FILE_HANDLER,
     ),
     (stringify!(PERMISSION_NETWORK_HTTP), PERMISSION_NETWORK_HTTP),
+    (
+        stringify!(PERMISSION_NETWORK_BROWSER),
+        PERMISSION_NETWORK_BROWSER,
+    ),
     (stringify!(PERMISSION_STORAGE), PERMISSION_STORAGE),
     (stringify!(PERMISSION_FS_READ), PERMISSION_FS_READ),
     (stringify!(PERMISSION_FS_WRITE), PERMISSION_FS_WRITE),
@@ -278,6 +298,13 @@ pub const PERMISSION_VOCABULARY: &[(&str, &str)] = &[
         stringify!(PERMISSION_UI_GLOBAL_ENTRY),
         PERMISSION_UI_GLOBAL_ENTRY,
     ),
+    (
+        stringify!(PERMISSION_AUDIO_CAPTURE),
+        PERMISSION_AUDIO_CAPTURE,
+    ),
+    (stringify!(PERMISSION_AUDIO_IO), PERMISSION_AUDIO_IO),
+    (stringify!(PERMISSION_STT_INFER), PERMISSION_STT_INFER),
+    (stringify!(PERMISSION_STT_MODEL), PERMISSION_STT_MODEL),
 ];
 
 /// 合法权限集合 — 桌面端权限词汇的**唯一真源**（由 [`PERMISSION_VOCABULARY`] 派生）
@@ -349,6 +376,10 @@ pub static PERMISSION_API_MAP: &[(&str, &[&str])] = &[
     ),
     (PERMISSION_UI_FILE_HANDLER, &["ui.registerFileHandler"]),
     (PERMISSION_NETWORK_HTTP, &["http.registerEndpoint"]),
+    // 浏览器渲染（WASM-only：无前端面方法，条目按「无方法省略」约定不入表）。
+    // 门禁落点 = 能力域 `service::fetch_rendered` 的审计名 `host_browser_fetch_rendered`
+    // + 宿主端口 `check_permission`；打包链的门禁派生走 manifest-gen 的 WIT 名正则，
+    // 不经本表。
     (
         PERMISSION_STORAGE,
         &[

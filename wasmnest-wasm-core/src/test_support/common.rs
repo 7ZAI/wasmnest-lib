@@ -49,7 +49,7 @@ pub fn setup_wasm_runtime() -> (WasmRuntime, Arc<WasmHostContext>) {
     setup_wasm_runtime_with_config(CoreConfig::default())
 }
 
-/// 以指定内核配置构建无头运行时（测试专用；`a03_probe` 的燃料禁用/紧内存探针用）
+/// 以指定内核配置构建无头运行时（测试专用；`async_store_probe` 的燃料禁用/紧内存探针用）
 pub fn setup_wasm_runtime_with_config(
     core_config: CoreConfig,
 ) -> (WasmRuntime, Arc<WasmHostContext>) {

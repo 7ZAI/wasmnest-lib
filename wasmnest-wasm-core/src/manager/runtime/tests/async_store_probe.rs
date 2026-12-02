@@ -1,5 +1,4 @@
-//! A0-3 宿主 async 化 · 前置探针（P1 async store 兼容性 / P2 资源限制 async 语义 /
-//! P5 性能基线）
+//! 宿主 async 化前置探针：async store 兼容性 / 资源限制 async 语义 / 性能基线
 //!
 //! 依据：`.scratch/2026-09-21-a0-3-host-async/spec.md`（用户确认实施）。
 //! 性质：**只读探针**——不修改生产路径（common.rs / component.rs 生产代码
@@ -148,7 +147,7 @@ fn a03_p1a_sync_host_impl_under_async_store() {
 /// P1-c 机制实证：bindgen `exports: { default: async }` 下同步 `call` 在 async store
 /// 上按文档报错（“requires that `*_async` functions are used”）——统一 async 路径是
 /// 唯一调用面，不存在 sync/async 双路径分叉风险。打印实际错误（不设断言：wasmtime
-/// 报错文案随版本可能漂移，机制由宿主侧 `tests/a03_probe_products.rs`（原 P1-c 全量
+/// 报错文案随版本可能漂移，机制由宿主侧 `tests/production_artifacts_probe.rs`（原 P1-c 全量
 /// 加载，迁出）+ 既有套件共同锁定）。
 #[test]
 fn a03_p1c_sync_call_under_async_store_mechanism() {

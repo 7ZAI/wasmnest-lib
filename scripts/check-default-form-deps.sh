@@ -32,9 +32,12 @@ wasmnest-server-base
 wasmnest-crypto-engine
 wasmnest-cli-engine
 wasmnest-pty-engine
+wasmnest-audio-engine
+wasmnest-stt-engine
 wasmnest-discovery-engine
 wasmnest-ws-client-engine
 wasmnest-p2p-engine
+wasmnest-server-browser
 "
 
 # 禁止出现在正常依赖树里的包（精确名，大小写不敏感）
@@ -56,6 +59,8 @@ MDNS_FREE_CRATES="
 wasmnest-crypto-engine
 wasmnest-cli-engine
 wasmnest-pty-engine
+wasmnest-audio-engine
+wasmnest-stt-engine
 "
 
 fail=0

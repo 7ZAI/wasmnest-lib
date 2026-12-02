@@ -1,4 +1,4 @@
-//! P3 async host import 垂直探针（.scratch/2026-09-25-wasip3-host-api-optimization/issues/01）
+//! async host import 垂直探针（.scratch/2026-09-25-wasip3-host-api-optimization/issues/01）
 //!
 //! 目标（不改生产 WIT / ABI / 插件契约 / 运行时行为，全部证据来自测试级世界）：
 //! 证明**宿主实现侧 async 化**能让长等待的 host import 在等待期间把 Tokio 执行

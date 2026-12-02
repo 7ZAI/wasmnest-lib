@@ -37,7 +37,7 @@
 
 ## 1. 仓速览
 
-**无根 workspace**：20 个独立 crate（各自 `Cargo.toml` + 跟踪的 `Cargo.lock`）+ 4 个夹具。**命令在 crate 目录跑，一个 crate 一次 cargo；没有仓级 `cargo test`。**
+**无根 workspace**：23 个独立 crate（各自 `Cargo.toml` + 跟踪的 `Cargo.lock`）+ 4 个夹具。**命令在 crate 目录跑，一个 crate 一次 cargo；没有仓级 `cargo test`。**
 
 ```text
 插件（应用仓）
@@ -63,11 +63,14 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 | `wasmnest-server-base` | server 叶子地基：错误信封 / 常量 / 端口 traits / wire | `[]`；`tauri-compat` / `mdns` / `system-info` 默认关 |
 | `wasmnest-server-core` | 跨传输内核：supervisor / 过滤链 / link_crypto / `TransportFace` + actix `serve` | 仍依赖 actix / rusqlite |
 | `wasmnest-server-http` | HTTP 传输面 + `host-http` 绑定层 | `[]+ch`；`wit/http.wit` |
+| `wasmnest-server-browser` | 浏览器渲染：导航 + 声明式 CSS 提取 + 协议 / 私网闸门 + 响应上限；浏览器进程由端后端经端口注入 | `[]+ch`；`wit/browser.wit` |
 | `wasmnest-server-websocket` | WS 传输面 + `host-websocket` 客户端域 / 服务端引擎函数 | `[]+ch`；`wit/ws.wit` |
 | `wasmnest-server-peer-net` | 对等网络引擎域（`base/` 底座 + `host-peer` 绑定；非传输面） | `[]+ch`；`wit/{peer,tunnel}.wit` |
 | `wasmnest-p2p-engine` | libp2p 机制引擎：身份桥 / swarm / 入站准入闸门 / 具名流协议 | 无 feature |
 | `wasmnest-discovery-engine` | mDNS：共享守护 + 类型中枢 + 浏览 / 广播句柄表 | `[]+ch`；`wit/mdns.wit` |
 | `wasmnest-pty-engine` | PTY：进程生命周期 / 读取线程 / 环形缓冲 | `[]+ch`；`wit/pty.wit` |
+| `wasmnest-audio-engine` | 音频采集：设备枚举 / 采集会话 / PCM 归一（目标采样率 + 声道 → 交错 S16LE）/ 帧环游标拉取 / 电平；`backend-cpal` = cpal 四端后端（默认关） | `[]+ch`；`backend-cpal`；`test-util`；`wit/audio.wit` |
+| `wasmnest-stt-engine` | 本地语音识别：固定 catalog（base / small / turbo，SHA-256 校验）/ PCM 会话 / 异步任务 / 模型下载与导入；`backend-whisper` = whisper.cpp 后端（默认关）、`model-download` = HTTP 下载（默认关） | `[]+ch`；`backend-whisper`；`model-download`；`test-util`；`wit/stt.wit` |
 | `wasmnest-ws-client-engine` | WS 出站客户端：句柄表 / 双任务 / 心跳 / 退避重连 / 停用回收 | 无 feature；`wit/ws.wit` |
 | `wasmnest-cli-engine` | CLI 机制骨架：命令目录 / argv 解析 / 帮助补全 / 本机 IPC wire | 零内部依赖 |
 | `wasmnest-crypto-engine` | 中性加密原语 + 名称寻址注册表；自带 `CryptoError` | 零内部依赖 |
@@ -93,14 +96,14 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 ### 2.1 依赖方向
 
 - **本仓 → 平台仓**：零源码读取；唯一耦合 = `wasmnest-contract` 常量 / `wit/*.wit` / crate 版本。平台读本仓 = sibling path + `pnpm run check:manifest`（校验 HEAD == tag 且工作树干净）。
-- **平台仓 → 本仓**：path 依赖；桌面宿主开 `common-host`（5 个能力域），移动宿主不开（自有 `host_domains/*`，只取引擎面）。
+- **平台仓 → 本仓**：path 依赖；桌面宿主开 `common-host`（7 个能力域），移动宿主不开（自有 `host_domains/*`，只取引擎面）。
 - **架构债**：`wasm-core` 的 `desktop-assembly`（默认开）依赖未发布 SDK `wasmnest-plugin-api = "0.0.1"`；消费侧 `[patch.crates-io]` 指回工作树 SDK，版本须与 SDK `Cargo.toml` 逐字一致。**勿扩大**（§4.2 / §8）。
 - **能力域 `[dependencies]` 禁止**：SDK（`wasmnest-plugin-api*`）、双端 wasm-core、`wasmnest-host-kit`（只经 `common-host` 装配）、`tauri`、`actix`（传输面自身除外）。每条有配对锁（§2.4）。
 - 依赖被重命名时必须显式写 `package = "..."`。
 
 ### 2.2 契约真源与版本（改 WIT 前必读）
 
-- **包版本真源**：`wasmnest:plugin`（core import + 全部 guest 导出面）= `wasmnest-contract/src/lib.rs` 的 `PACKAGE_NAME` / `PACKAGE_VERSION` / `PACKAGE`；各域包（`wasmnest:{pty,mdns,peer,tunnel,http,ws,notify,clipboard}@0.0.1`）= 该域 `wit/<domain>.wit` 首行 + 本 crate 的 `WIT_PACKAGE` / `MODULE_INTERFACES` / `EXPORTS` 字面量（`inventory` 要求编译期常量、跨 crate 无 const 插值——这些副本同批改）。
+- **包版本真源**：`wasmnest:plugin`（core import + 全部 guest 导出面）= `wasmnest-contract/src/lib.rs` 的 `PACKAGE_NAME` / `PACKAGE_VERSION` / `PACKAGE`；各域包（`wasmnest:{pty,mdns,audio,stt,peer,tunnel,http,ws,notify,clipboard}@0.0.1`）= 该域 `wit/<domain>.wit` 首行 + 本 crate 的 `WIT_PACKAGE` / `MODULE_INTERFACES` / `EXPORTS` 字面量（`inventory` 要求编译期常量、跨 crate 无 const 插值——这些副本同批改）。
 - **文本形状是跨语言契约**：常量必须保持 `pub const <NAME>: &str = "<值>";` 精确形态（含 `: &str`、无 macro / `env!` / `concat!`）——平台仓 node 解析器按此形状取值，改形状会静默打穿拼装与清单门禁。
 - **消费口径**：宿主只经 `wasm-core` re-export 消费契约包名 / 版本；库内零依赖共享词汇（`server-base` / `host-api-core` / `cli-engine`）可直接依赖 `wasmnest-contract`。
 - **WIT 分片**：`wasm-core/wit/core.wit`（**内核唯一合法绑定**，只收机制必需面）+ `wasm-core/wit/worker.wit`（worker world，零宿主 import，一期不进 compose）+ 各域 `wit/<domain>.wit`（域自持，`world cap-<domain>`）+ 端 cap（平台仓 `wit-src/cap-*.wit`）。本仓不做 union world；端组合在平台仓 `compose.json`。
@@ -116,7 +119,7 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 
 ### 2.3 wire 自持副本（改之前先确认「这是不是契约同步」）
 
-能力域脱绑后，7 个 crate 以自持副本承载 SDK 的 wire 词汇（避免默认形态反向依赖 SDK）：
+能力域脱绑后，8 个 crate 以自持副本承载 SDK 的 wire 词汇（避免默认形态反向依赖 SDK）：
 
 | 副本 | 平台 SDK 真源（`plugin-sdk-desktop/rust/src/…`；移动域同理） |
 | --- | --- |
@@ -126,6 +129,8 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 | `wasmnest-server-peer-net/src/wire.rs` | `permission.rs` |
 | `wasmnest-discovery-engine/src/wire.rs` | `host/bus.rs`（topic ×2）+ `host/mdns.rs`（事件名） |
 | `wasmnest-pty-engine/src/wire.rs` | `host/bus.rs`（topic ×2）+ `host/pty.rs`（事件名）+ `permission.rs`（行级）+ `wire::key` |
+| `wasmnest-audio-engine/src/wire.rs` | `permission.rs`（`audio:capture` / `audio:io` 行级；v1 无事件面故无 topic 副本；漂移锁登记属接线票） |
+| `wasmnest-stt-engine/src/wire.rs` | `permission.rs`（`stt:infer` / `stt:model` 行级；v1 无事件面故无 topic 副本） |
 | `wasmnest-ws-client-engine/src/wire.rs` | 移动 SDK `host/ws.rs` + `permission.rs`（事件名 / topic / 帧头） |
 
 - 副本**定义块与 SDK 逐字一致**（漂移锁按行 / 块比对，换行归一化）；本地说明只写模块文档，**不改定义块内注释**。
@@ -153,11 +158,11 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 
 ### 3.1 能力域默认形态（`default = []` + `common-host`）
 
-带 `common-host` 的 5 个 crate：`wasmnest-{discovery,pty}-engine` + `wasmnest-server-{http,websocket,peer-net}`。
+带 `common-host` 的 8 个 crate：`wasmnest-{discovery,pty,audio,stt}-engine` + `wasmnest-server-{http,websocket,peer-net,browser}`。
 
 - **默认形态 = 纯引擎 + 端口**：零 WIT / 零 SDK / 零 wasmtime / 零宿主框架（Tauri、actix）/ 零 bundled SQLite / 零系统信息与文件监听——任何宿主可直接引用。
 - **例外**：`server-http` / `-websocket` / `-core` 与 `wasm-core` 不在此承诺内（默认树仍有 actix / rusqlite；wasm-core 带 Tauri / actix / rusqlite）——不得描述为「任何宿主可直接引用」。
-- **判据**：`sh scripts/check-default-form-deps.sh --offline`（CI 不带 `--offline`）覆盖 7 个宿主无关 crate（server-base / crypto / cli / pty / discovery / ws-client / p2p），命中 `tauri` / `actix*` / `rusqlite` / `sysinfo` / `notify` / `inotify` 即红（按 crate 名 token 精确匹配，别用裸 grep——路径含 `tauriProject`）。
+- **判据**：`sh scripts/check-default-form-deps.sh --offline`（CI 不带 `--offline`）覆盖 10 个宿主无关 crate（server-base / crypto / cli / pty / audio / stt / discovery / ws-client / p2p / server-browser），命中 `tauri` / `actix*` / `rusqlite` / `sysinfo` / `notify` / `inotify` 即红（按 crate 名 token 精确匹配，别用裸 grep——路径含 `tauriProject`）。
 - **`common-host` 才装配** `bindgen!` / `HostModule` 自报 / `inventory::submit!` / `impl Host`；开 feature 后 ABI / WIT / 权限位 / 事件形状 / 注册零变化（装配桌面 WIT 依赖，不是行为分叉）。
 - 平台边经端口 trait 注入；**端口缺席 fail-visible**；引擎里不写 `#[cfg]` 端分支、不自建平台判断。
 - **无头探针门禁**：永不开 `common-host`；`cargo tree -e normal` 出现 `wasmtime` / `wit-bindgen` / `inventory` / `wasmnest-host-kit` / `wasmnest-plugin-api` 即违规。
@@ -185,6 +190,8 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 - **crypto-engine**：只暴露无业务语义的中性算法原语；不做认证编排 / 协商 / 密钥策略；密钥材料由调用方提供。`CryptoError` 五类语义，`Display` 保持旧文案；映射回信封错误是消费方责任。
 - **discovery-engine**：全进程共享守护只允许 `engine.rs` 创建一次；同一服务类型只允许 `type_hub.rs` 调 `daemon.browse` / `stop_browse`（重复 browse 会静默杀死别人的事件流）；新增调用点必须改测试仓 `mdns_browse_singleton_lock` 白名单并写理由。
 - **pty-engine**：跨平台零 wasm；只接受调用方算好的 argv，**不做 shell 包装**；输出走环形缓冲 + 水印通知。
+- **audio-engine**：采集机制只有四件事——设备枚举 / 会话生命周期 / PCM 归一（目标采样率 + 声道 → 交错 S16LE）/ 有界帧环游标拉取 + 电平；**不做** VAD / 分段 / 编码 / 降噪 / 回放 / 事件面（ASR 编排归应用仓）。采集线程零阻塞（回调只「归一 + 追加环」），锁序只能 `stream` → `runtime` 且**绝不在持 `runtime` 锁时 Drop 后端流**（cpal drop 会等回调）；`cpal` 只经 `backend-cpal`（默认关）进图，后端可替换（`CaptureBackend` trait）。
+- **stt-engine**：本地 ASR 机制只有四件事——模型目录（固定 catalog / SHA-256 / 镜像前缀）/ PCM 会话（16 kHz 单声道 S16LE）/ 异步任务 / 模型下载与导入；**不做** VAD / 容器解码 / 供应商路由 / 回退 / 文本落库（语音→文字的编排归应用仓）。whisper 后端只经 `backend-whisper`、HTTP 下载只经 `model-download`（均默认关），默认形态零原生依赖；删除模型前必须先让后端释放模型缓存（内存映射持有文件句柄）。
 - **ws-client-engine**：`host-websocket` 客户端 5 原语 + 停用回收；平台差（权限门 / 投递 / 后台任务 / jwt 代发 / 退避）全经 `WsClientPorts` 注入；生产清单零内部依赖。
 - **notify / clipboard-engine**：契约房，只持 WIT、零 Rust 实现；平台不支持项**静默忽略**（写死在契约文档），实现端不得改成报错。
 - **cli-engine**：CLI 机制骨架；零内部依赖（只 contract + serde）；`WireError` 是纯 wire 类型，宿主错误 → 语义码映射住宿主侧。
@@ -217,15 +224,20 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 
 ### 4.2 `wasm-core` 的独立克隆解析限制（重要）
 
-`desktop-assembly` 依赖未发布的 `wasmnest-plugin-api = "0.0.1"`，独立克隆直接 `cargo test` / `cargo metadata` 会报 `no matching package named wasmnest-plugin-api found`（`--no-default-features` 或删 lock 条目也一样）。**唯一本仓内测试路径 = 逃生阀**：
+`desktop-assembly` 依赖 `wasmnest-plugin-api = "0.0.1"`。crates.io 上那份 `0.0.1` 早于形态三档重定义（`pluginType` 仍是 `ts-only` / `rust` / `rust-ts`），而本仓中性 manifest 转换层对退役词汇 fail-closed：独立克隆不带逃生阀**能解析、能编译**，但 `cargo test --lib` 恒红 8 项（`manager::host::commands::tests` ×4、`manager::host::services::tests` ×2、`manager::host::tests::scan_dedup_test` ×1、`manifest::drift_lock` ×1，全部 panic 在 `src/manifest.rs` 的 SDK→中性转换）。这 8 项是解析向量产物而非代码回归——判据：`git stash` 后跑 HEAD 基线，失败集合逐条相同。把补丁直接指工作树 SDK 也会被 cargo 拒（工作树已升 `0.0.2`，补丁版本必须满足声明的 `"0.0.1"`，否则报 `patch ... was not used`）。**本仓内当前唯一可用测试路径 = 逃生阀 + 重标版本的工作树 SDK 副本**：
 
 ```bash
+# 1) 取工作树 SDK 源码副本（rust 与其同级 rust-macros），把三处 0.0.2 改标 0.0.1
+cp -r ../wasmnest/wasmnest-{desktop}/packages/plugin-sdk-desktop/{rust,rust-macros} /tmp/sdk001/
+sed -i 's/^version = "0.0.2"/version = "0.0.1"/; s/version = "0.0.2"/version = "0.0.1"/' \
+  /tmp/sdk001/rust/Cargo.toml /tmp/sdk001/rust-macros/Cargo.toml
+# 2) 逃生阀指向该副本（花括号先展开为端目录真名，§0）
 cd wasmnest-wasm-core
 cargo test --offline \
-  --config 'patch.crates-io.wasmnest-plugin-api.path="../../wasmnest/wasmnest-{desktop}/packages/plugin-sdk-desktop/rust"'
+  --config 'patch.crates-io.wasmnest-plugin-api.path="/tmp/sdk001/rust"'
 ```
 
-- 花括号先展开为端目录真名（§0）；补丁路径版本须与 SDK `Cargo.toml` 的 `version` 逐字一致。**不要把补丁写进任何 `Cargo.toml`**。
+- 副本只在 `/tmp`，**不改平台仓、不把补丁写进任何 `Cargo.toml`**；SDK 源码真源仍是平台仓工作树，改过 SDK 后需重新复制。
 - 报 `failed to download` 时先去掉 `--offline` 跑一次补齐索引。
 - **逃生阀会改写 `Cargo.lock`**：会把 `wasmnest-plugin-api` 的 `source` / `checksum` 两行删掉。提交前从 `HEAD` 还原；`git diff -- '*Cargo.lock' | grep -E '^[-+].*(source|checksum)'` 应只剩合法整包增删。
 - **平台装配不能跑 wasm-core 自身测试**：非 workspace 成员 + dev-deps 会被 cargo 拒绝（`requires dev-dependencies and is not a member of the workspace`）。宿主侧价值 = 编译同图 + 宿主集成测试 + 读本仓源码的结构锁（§2.4）；测试仓的 `[patch.crates-io]` 也只服务它自己的成员。
@@ -364,7 +376,7 @@ cargo tree --offline -e normal -i wasmnest-plugin-api                           
 
 ## 8. 已知债（动手前复核）
 
-1. **wasm-core 的 SDK 版本依赖**：`desktop-assembly` → 未发布 `wasmnest-plugin-api = "0.0.1"`，导致独立克隆无法解析（§4.2）。终态票据未做，**勿扩大**。
+1. **wasm-core 的 SDK 版本依赖**：`desktop-assembly` → `wasmnest-plugin-api = "0.0.1"`；crates.io 那份 `0.0.1` 已发布但词汇陈旧（形态三档重定义前的 `ts-only` 家族），独立克隆能解析却恒红 8 项，工作树 SDK 已升 `0.0.2` 不能直接作补丁目标——本仓测试只能走 §4.2 的重标版本副本。终态票据未做，**勿扩大**。
 2. **`Cargo.lock` 版本残留**：部分 crate 内部版本仍 `0.1.0`（应 `0.0.1`）；首次 cargo 运行自动刷新，刷前 `--locked` 失败（预期）；刷新单独提交（§4.4）。
 3. **wasm-core 两处产品 id 泄漏**：`security/fs_auth.rs` 的 `FIRST_PARTY_TRUSTED_DIRS`、`manager/host/activation.rs` 的 `LEGACY_API_PLUGIN_ALIASES`——独立票据处置；平台语义锁暂不扫 wasm-core。
 

@@ -1,4 +1,4 @@
-//! 认证问中心：中间件单测（本 crate 内单元测试）
+//! 认证问中心：Bearer 凭证提取与无注册表时的 fail-closed（本 crate 内单元测试）
 
 use super::*;
 

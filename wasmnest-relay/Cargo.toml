@@ -12,7 +12,7 @@
 
 [package]
 name = "wasmnest-relay"
-version = "0.0.1"
+version = "0.1.0"
 description = "WasmNest 中继节点：libp2p Circuit Relay v2 服务端（配额 / 指标 / 一键配置 / 一键运行），独立 Linux 守护进程；不是 wasm、不是宿主内嵌服务，reservation 不代表授权"
 authors = ["binblink"]
 license = "MIT"
@@ -53,11 +53,14 @@ tokio = { version = "1", features = [
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
 # 配置文件格式（TOML）：运维可手改、可注释；JSON 只用于对外机器可读输出
 toml = "0.8"
+
 # 身份指纹与 enrollment token 摘要（只落哈希，不落明文）
 sha2 = "0.10"
 hex = "0.4"
+
 # enrollment token 生成需要密码学随机源（Linux 上 getrandom）
 rand = "0.8"
 tracing = "0.1"
