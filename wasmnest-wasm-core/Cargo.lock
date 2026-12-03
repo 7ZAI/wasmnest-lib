@@ -7599,9 +7599,9 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-plugin-api"
-version = "0.0.1"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dfbb6d62dc0504c43a96de143f3839bcece1f8987f24a27f67335d8098ffdb5"
+checksum = "6a69c1fffc1597a09d840c166b89468a926f3ad6fe7573b91e64da310d279cad"
 dependencies = [
  "anyhow",
  "inventory",
@@ -7732,7 +7732,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-wasm-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "actix-web",
  "anyhow",

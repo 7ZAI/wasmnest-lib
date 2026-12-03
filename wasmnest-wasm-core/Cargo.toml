@@ -20,7 +20,7 @@
 
 [package]
 name = "wasmnest-wasm-core"
-version = "0.1.1"
+version = "0.1.2"
 description = "WasmNest 插件机制整核（单一形态，2026-10-13 起无 common/bare 之分）：wasmtime 组件模型宿主 + host-* 原语 + 安全闸门 + 引擎面（pty/db）"
 authors = ["binblink"]
 license = "MIT"
@@ -135,7 +135,7 @@ wasmnest-server-peer-net = { path = "../wasmnest-server-peer-net", version = "0.
 # `桌面 packages/plugin-sdk-desktop/rust/Cargo.toml` 的 `version` 逐字
 # 一致；升级流程 = 先发布 SDK 新版本（`docs/knowledge/sdk-publish.md` 流程）→ 同票
 # 更新本声明 + 两处宿主 `[patch.crates-io]`（版本不匹配时 patch 不生效、解析失败）。
-wasmnest-plugin-api = { version = "0.0.1", optional = true }
+wasmnest-plugin-api = { version = "0.0.3", optional = true }
 
 # 测试组件编码（core module → 组件）依赖随夹具构建器迁平台仓；
 # 能力仓自持夹具均直出组件（wasip2 直出 / wit-bindgen 直出），不再需要本依赖。
