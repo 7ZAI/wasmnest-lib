@@ -568,6 +568,9 @@ pub struct PluginContributes {
     /// 自定义监控面板声明（monitor 统一壳消费；面板实现住提供方应用工程）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub monitor_panels: Vec<MonitorPanelContribution>,
+    /// 应用设置面板声明（宿主设置页「应用设置」模块区域；面板实现住提供方应用工程）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_panel: Option<SettingsPanelContribution>,
     /// 助手能力描述符（通用应用调用桥）：本应用声明「可被系统助手
     /// 调用」的命令。宿主据此在 `AppControlAPI.list()` 暴露给持有 `apps:control` 的应用，
     /// 并在 `invoke()` 做白名单校验。描述符不含任何 AI / 人格 / 会话 / 模型字段。
@@ -600,6 +603,31 @@ pub struct MonitorPanelContribution {
 
 /// 面板缺省排序权重（与 TS SDK 文档 / monitor 壳的 `order ?? 100` 一致）
 fn default_monitor_panel_order() -> i32 {
+    100
+}
+
+/// 应用设置面板声明
+///
+/// 只登记元数据（id / 标题 / 排序）；面板 UI 与业务设置由提供方应用导出
+/// `mountSettings`，宿主设置页按需装载，壳不直接 import 他人 bundle。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPanelContribution {
+    /// 面板 id（同一应用内唯一）
+    pub id: String,
+    /// 入口标题（缺省由壳使用应用显示名）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 排序权重（小者靠前；缺省 100，与双端 SDK 镜像 / 前端排序同口径）
+    #[serde(default = "default_settings_panel_order")]
+    pub order: i32,
+    /// 入口摘要（设置入口副标题）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// 应用设置面板缺省排序权重（与 TS SDK 文档 / 壳的 `order ?? 100` 一致）
+fn default_settings_panel_order() -> i32 {
     100
 }
 
@@ -1323,5 +1351,42 @@ mod global_entry_tests {
             ..without
         };
         with.check_global_entry_permission(); // 已持权：静默路径，不 panic
+    }
+}
+
+#[cfg(test)]
+mod settings_panel_tests {
+    //! 应用设置面板贡献面：wire 形状与缺省
+    use super::*;
+
+    /// `contributes.settingsPanel` 的 camelCase wire 形状与缺省（order 缺省 100）
+    #[test]
+    fn settings_panel_wire_shape_and_defaults() {
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "contributes": {
+                    "settingsPanel": { "id": "nest", "title": "Nest", "description": "模型与对话" }
+                }
+            }"#,
+        )
+        .unwrap();
+        let panel = manifest.contributes.settings_panel.as_ref().unwrap();
+        assert_eq!(panel.id, "nest");
+        assert_eq!(panel.title.as_deref(), Some("Nest"));
+        assert_eq!(panel.description.as_deref(), Some("模型与对话"));
+        assert_eq!(panel.order, 100, "缺省 order = 100");
+
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(value["contributes"]["settingsPanel"]["id"], "nest");
+        assert_eq!(value["contributes"]["settingsPanel"]["order"], 100);
+    }
+
+    /// 未声明设置面板：wire 形状不出现 `settingsPanel` 键（旧 manifest 零迁移）
+    #[test]
+    fn absent_settings_panel_omitted_from_wire() {
+        let manifest = PluginManifest::default();
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert!(value["contributes"].get("settingsPanel").is_none());
     }
 }
