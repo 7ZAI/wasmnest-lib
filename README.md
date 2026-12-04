@@ -16,7 +16,7 @@
 - **无根 workspace**：22 个独立 crate（各自 `Cargo.toml` + 随仓库跟踪的 `Cargo.lock`）+ 4 个夹具 crate。命令一律在 crate 目录执行，不存在「仓级 cargo test」。
 - **版本线**：全部 crate 自 `0.0.1` 重开；契约版本 `wasmnest:plugin@0.1.0` 唯一手写真源在 `wasmnest-contract`（该 crate 同时是**零依赖共享词汇**：包名 / 版本 + 跨层护栏常量）。
 - **WIT 按包拆分**：`wasmnest:plugin@0.1.0`（core import + guest 导出面）+ 各域包独立版本（`wasmnest:{mdns,pty,audio,stt,peer,tunnel,http,ws,notify,clipboard,browser}@0.0.1`）；改哪个包 bump 哪个包，平台 `release-manifest.json` 的 `contract.packages` 逐包钉版本。
-- **消费方式**：平台双端宿主与测试仓经 sibling path 直接依赖本仓工作树（本仓不复制、不发布到 registry；唯一例外是 `wasmnest-wasm-core` 的 `desktop-assembly` 对桌面 SDK `wasmnest-plugin-api` 的版本依赖，消费侧用 `[patch.crates-io]` 指回 SDK 工作树）。
+- **消费方式**：平台双端宿主与测试仓经 sibling path 直接依赖本仓工作树（本仓不复制、不发布到 registry，也**不依赖任何端 SDK**——原 `wasmnest-plugin-api` 反向版本依赖已随静态 Rust 插件面退役摘除）。
 
 ## 2. 依赖分层
 
@@ -143,7 +143,7 @@ cd ../wasmnest-server-base && cargo test --offline
 cd ../wasmnest-headless-host-probe && cargo test --offline
 ```
 
-- `wasmnest-wasm-core` 不能直接 `cargo test`：`desktop-assembly` 依赖未发布的 `wasmnest-plugin-api`，需按 AGENTS §4.2 的 `--config patch.crates-io...` 逃生阀（会改写 `Cargo.lock`，提交前还原）。
+- 每个 crate（含 `wasmnest-wasm-core`）都可直接 `cargo test --offline`，不再需要补丁 / 逃生阀（原 SDK 版本依赖已摘除）。
 - 根 `.cargo/config.toml` 强制 `rustc-wrapper = "sccache"`；未安装时 cargo 直接失败，这是显性设计，不要绕过。
 - `jobs = 4` 是内存兜底；内存充足时用 `CARGO_BUILD_JOBS` 覆盖。**不要设 `CARGO_INCREMENTAL=1`**，sccache 会拒绝执行。
 - 跨仓契约与真实互连验证在测试仓 `wasmnest-test/cross-end-tests`（wire / 权限词汇 / mDNS 锁 + 跨端场景）。

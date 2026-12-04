@@ -16,7 +16,7 @@ English | [简体中文](README.md)
 - **No root workspace**: 22 independent crates (each with its own `Cargo.toml` and tracked `Cargo.lock`) plus 4 fixture crates. All commands run inside a crate directory; there is no repository-level `cargo test`.
 - **Version line**: every crate restarts at `0.0.1`; the contract version `wasmnest:plugin@0.1.0` has a single handwritten source of truth in `wasmnest-contract` (which is also the **zero-dependency shared vocabulary** crate: package name / version + cross-layer guard constants).
 - **WIT is split per package**: `wasmnest:plugin@0.1.0` (core imports + guest exports) plus independently versioned domain packages (`wasmnest:{mdns,pty,audio,stt,peer,tunnel,http,ws,notify,clipboard,browser}@0.0.1`). Bump only the package you change; the platform `release-manifest.json` pins each package in `contract.packages`.
-- **Consumption**: the platform's two hosts and the test repo depend on this working tree directly through sibling paths (no copies, no registry publication). The only exception is `wasmnest-wasm-core`'s `desktop-assembly` dependency on the published desktop SDK `wasmnest-plugin-api`, which consumers redirect back to the SDK working tree with `[patch.crates-io]`.
+- **Consumption**: the platform's two hosts and the test repo depend on this working tree directly through sibling paths (no copies, no registry publication). The library depends on **no end-side SDK** either — the former reverse version dependency on `wasmnest-plugin-api` was removed together with the static Rust plugin surface.
 
 ## 2. Dependency Layering
 
@@ -143,7 +143,7 @@ cd ../wasmnest-server-base && cargo test --offline
 cd ../wasmnest-headless-host-probe && cargo test --offline
 ```
 
-- `wasmnest-wasm-core` cannot be tested directly: `desktop-assembly` depends on the unpublished `wasmnest-plugin-api`, so use the `--config patch.crates-io...` escape hatch from AGENTS §4.2 (it rewrites `Cargo.lock`; restore it before committing).
+- Every crate (including `wasmnest-wasm-core`) can be tested directly with `cargo test --offline`; no patch / escape hatch is needed any more (the SDK version dependency is gone).
 - The root `.cargo/config.toml` forces `rustc-wrapper = "sccache"`; without it cargo fails immediately. This is intentional; do not bypass it.
 - `jobs = 4` is a memory fallback; override it with `CARGO_BUILD_JOBS` when memory allows. **Never set `CARGO_INCREMENTAL=1`**, because sccache refuses to run.
 - Cross-repo contracts and real interop are verified in the test repo's `wasmnest-test/cross-end-tests` (wire / permission-vocabulary / mDNS locks + cross-end scenarios).
