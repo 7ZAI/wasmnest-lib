@@ -17,14 +17,10 @@
 pub mod common_dto;
 /// 跨端 wire 黄金样本：配置域 DTO（configs / quick-actions）。
 ///
-/// **唯一非纯本 crate 消费的一组**：`wasmnest-wasm-core` 的
-/// `manager/runtime/tests/session_e2e.rs` 用 `ConfigItem` / `ConfigListResponseData`
-/// 作「插件面输出 == 宿主旧形状」的跨 crate 黄金比对，把契约锚在**双方共用的同一份
-/// 类型**上而不是两份复刻。代价是本组进了依赖方的非测试构建（依赖编译不带
-/// `cfg(test)`），故不能整组门控。
-///
-/// 该跨 crate 依赖是已知的方向性耦合（机制核 → 传输面的产品 DTO），待
-/// `wasmnest-wasm-core` 侧改自持黄金形状后即可收回本组并整组门控。
+/// 整组 `#[cfg(test)]` 门控：生产路由早已移交插件（ABI v29），宿主不再构造；
+/// 消费方（宿主侧集成闭环的黄金比对）已改自持黄金形状，本组只剩形状锁 +
+/// wasm-core 侧历史比对（如有）。门控即锁——生产代码引用即编译失败。
+#[cfg(test)]
 pub mod config_dto;
 /// 跨端 wire 黄金样本：文件浏览 / diff DTO。
 #[cfg(test)]

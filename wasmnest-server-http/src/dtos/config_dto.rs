@@ -1,7 +1,7 @@
 //! Config DTOs
 //!
 //! 跨端 wire 黄金样本（路由真身已在插件侧，ABI v29）。仅供 `#[cfg(test)]` 形状锁
-//! 与 `wasmnest-wasm-core` 的跨 crate 黄金比对使用，生产路径不构造。
+//! 使用，生产路径不构造（门控即锁：生产代码引用本组即编译失败）。
 //!
 //! 曾有一行 `pub use crate::dtos::file_dto::{FileTreeNode, FileTreeRequest,
 //! FileTreeResponseData};`（单文件 DTO 时代的转发），全仓零消费者——它同时是
