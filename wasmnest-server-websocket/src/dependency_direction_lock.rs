@@ -22,12 +22,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// 本 crate 源码 `.rs` 文件数下限（实测 8：lib + conn + endpoint + registry +
-/// routes + websocket_manager + channel.rs + channel/plugin.rs，下调留余量）
+/// 本 crate 源码 `.rs` 文件数下限（实测 9：lib + conn + endpoint + registry +
+/// routes + wire + channel.rs + channel/plugin.rs + plugin_binding.rs，下调留余量）
 const MIN_WS_FILES: usize = 6;
 
 /// 哨兵文件：枚举失败/路径写错时防「清单为空 → 断言恒真」
-const SENTINEL_FILES: &[&str] = &["src/websocket_manager.rs", "src/channel/plugin.rs"];
+const SENTINEL_FILES: &[&str] = &["src/registry.rs", "src/channel/plugin.rs"];
 
 /// 不得出现在本 crate 依赖清单里的 crate（横向面 + 宿主反向依赖）
 const FORBIDDEN_DEPS: &[&str] = &["wasmnest-server-http", "wasmnest-desktop"];

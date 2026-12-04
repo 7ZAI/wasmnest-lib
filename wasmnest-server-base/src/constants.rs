@@ -392,7 +392,7 @@ pub const REMOTE_CLIENT_TIMEOUT_SECS: u64 = 45;
 
 /// WebSocket 事件广播容量
 ///
-/// 用于 WebSocketManager 内部 ServerEvent 广播
+/// 用于宿主服务器运行时的生命周期事件广播
 pub const WS_EVENT_BROADCAST_CAPACITY: usize = 16;
 
 /// 服务器重启等待时间（毫秒）

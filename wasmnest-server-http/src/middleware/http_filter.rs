@@ -26,7 +26,7 @@ use tracing::{Instrument, Level};
 
 use crate::dtos::common_dto::{ApiResponse, CODE_INVALID_REQUEST};
 use wasmnest_server_base::face::RequestFace;
-use wasmnest_server_core::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
+use wasmnest_server_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
 use wasmnest_server_core::link_crypto::{EncryptionPolicy, LinkEncryptionFilter};
 
 // ==================== Transform（构造层） ====================
@@ -483,7 +483,7 @@ fn request_id_is_stable_format_and_unique_enough() {
 mod tests {
     use super::*;
     use actix_web::{test, web, App};
-    use wasmnest_server_core::filter::{TrafficFilter, Verdict};
+    use wasmnest_server_base::filter::{TrafficFilter, Verdict};
 
     /// 全局链是进程级单例，串行化触碰它的集成测试
     static GLOBAL_CHAIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

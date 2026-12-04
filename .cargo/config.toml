@@ -40,7 +40,7 @@ jobs = 4
 #   3. ⚠ **与增量编译的关系（2026-10-13 实测重定；2026-10-06 的「覆盖率 21%」结论已推翻）**：
 #      sccache 只在**命令行确实带 `-C incremental`** 时跳过该次编译（判据
 #      `cannot_cache!("incremental")`，src/compiler/rust.rs），而 cargo 只对**工作区成员**
-#      （本地 path crate：wasmnest-* / link-crypto / peer-net …）传该参数，registry 依赖
+#      （本地 path crate：wasmnest-* / peer-net …）传该参数，registry 依赖
 #      （wasmtime / tauri / actix / serde…，也就是最贵的那批）不带——所以默认配置下依赖图
 #      **本来就全进缓存**。实测（2026-10-13，桌面宿主 target 刚被 15G 阈值 cargo clean 后
 #      跑 `cargo check --lib`）：865 请求 / 760 executed / 758 hits（99.74%）/ 2 misses，

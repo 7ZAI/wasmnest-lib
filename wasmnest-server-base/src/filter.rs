@@ -23,7 +23,7 @@
 //!
 //! ```
 //! use std::sync::Arc;
-//! use wasmnest_server_core::filter::{Direction, FilterContext, TrafficFilter, Verdict};
+//! use wasmnest_server_base::filter::{Direction, FilterContext, TrafficFilter, Verdict};
 //!
 //! struct AesGcmCipher { /* key material */ }
 //!
@@ -57,7 +57,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use wasmnest_server_base::face::RequestFace;
+use crate::face::RequestFace;
 
 // ==================== 类型定义 ====================
 

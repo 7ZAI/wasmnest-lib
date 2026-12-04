@@ -101,7 +101,7 @@ fn collected_module_names_are_unique() {
 /// `inventory` 收集按**测试二进制**隔离，本文件只能看到本二进制收集到的模块（经
 /// dev-deps 开 `common-host` 的三个 server 能力域）；各端宿主 adapter 自报的模块由
 /// 各端宿主自己的锁扫描（桌面 / 移动各一份）。匹配粒度 = 词段相等而非子串包含的
-/// 契约例随判据住在 `packages/wasmnest-host-kit/src/registry.rs`。
+/// 契约例随判据住在 `wasmnest-host-kit/src/registry.rs`。
 #[test]
 fn capability_module_descriptors_carry_no_product_nouns() {
     let registry = wasmnest_host_kit::ModuleRegistry::collected();

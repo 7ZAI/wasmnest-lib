@@ -257,7 +257,7 @@ async fn serve_on(
             .wrap(actix_web::middleware::Logger::default())
             // 指标层（外层）：计数后透传
             .wrap_fn(|req, srv| {
-                crate::metrics::MetricsCollector::global().inc_http_request();
+                wasmnest_server_base::metrics::MetricsCollector::global().inc_http_request();
                 srv.call(req)
             })
             // 面标记注入（外层）：listener 决定信任面，客户端头不可伪造。

@@ -97,7 +97,7 @@ pub fn host_module_whitelist() -> Vec<&'static str> {
     wasmnest_host_kit::expected_host_modules()
 }
 
-// 强制引用行（无条件保留）：三个能力域 crate 的 **rlib 静态必须进最终二进制**
+// 强制引用行（**桌面装配面**）：三个能力域 crate 的 **rlib 静态必须进最终二进制**
 // ——不只 HostModule 自报（那是 `common-host` feature 门控、由宿主决定开不开），
 // 还有 **DomainHooks 停用回收钩子**（server-websocket 的 HOOKS，host 的
 // deactivate 经 `DomainHooksRegistry::collected().on_plugin_purge` 遍历——漏了
@@ -109,8 +109,17 @@ pub fn host_module_whitelist() -> Vec<&'static str> {
 // 不自报（用自有 `host_domains/{http,ws,peer,mdns}` 实现）。
 // （`wasmnest-discovery-engine` 的强制引用行随端口 adapter 迁宿主
 //  `src-tauri/src/plugin/mdns.rs`；本 crate 不依赖该 crate。）
+//
+// **随 `desktop-assembly` 门控（issue #17）**：三个 crate 现在是内核的**可选**
+// 依赖，只由 Desktop 装配面 / 测试面开启。移动形态（`default-features = false`）
+// 既不链接它们的引擎面、也不需要它们的 DomainHooks（移动的域实现住自有
+// `host_domains/*`），故这里不能无条件引用——否则依赖边又被拽回来，第三条判据
+// （移动解析图零 actix）恒红。
+#[cfg(feature = "desktop-assembly")]
 use wasmnest_server_http as _;
+#[cfg(feature = "desktop-assembly")]
 use wasmnest_server_peer_net as _;
+#[cfg(feature = "desktop-assembly")]
 use wasmnest_server_websocket as _;
 
 /// 收集已自报的能力模块并与白名单双向比对

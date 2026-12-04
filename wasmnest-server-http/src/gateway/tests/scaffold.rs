@@ -326,11 +326,3 @@ pub(super) async fn static_file_route_serves_only_registered_aliases() {
     assert_eq!(resp.status(), actix_web::http::StatusCode::NOT_FOUND);
     purge(owner);
 }
-
-pub(super) fn assert_shape<T: serde::Serialize>(value: ApiResponse<T>, expected: Value) {
-    assert_eq!(
-        serde_json::to_value(&value).expect("DTO 必须可序列化"),
-        expected,
-        "响应形状漂移：移动端会看到不同字节"
-    );
-}

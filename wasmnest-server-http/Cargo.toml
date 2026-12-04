@@ -40,11 +40,12 @@ futures-util = "0.3"
 # 认证档位词汇 EndpointAuth / 权限位 PERMISSION_NETWORK_HTTP 为本 crate 自持副本
 # （src/wire.rs + 漂移锁；能力域脱绑 P1——能力域默认零桌面 SDK 依赖）。
 # 桌面 SDK wasmnest-plugin-api 不再被本 crate 依赖。
-# 基础层（AppError/Result、常量、NetworkConfig、端口 traits 与全局注册表）
+# 基础层（AppError/Result、常量、NetworkConfig、端口 traits 与全局注册表、
+# 流量过滤链 TrafficFilterChain/Direction/FilterContext/TrafficChannel、指标、
+# 服务器状态形状）
 wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.0.1" }
 
-# 内核层（流量过滤链 TrafficFilterChain/Direction/FilterContext/TrafficChannel、
-# 链路加密 NEGOTIATION_HEADER、supervisor 状态）
+# 内核层（组合装配契约 TransportFace、链路加密 NEGOTIATION_HEADER）
 wasmnest-server-core = { path = "../wasmnest-server-core", version = "0.0.1" }
 
 # ==================== 插件绑定层（host-http 能力域） ====================

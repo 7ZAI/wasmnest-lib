@@ -323,7 +323,7 @@ async fn ws_upgrade_negotiates_session_and_roundtrips_frames() {
     use actix_web::{App, HttpServer};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::MaybeTlsStream;
-    use wasmnest_server_core::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
+    use wasmnest_server_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
     use wasmnest_server_core::link_crypto::{self, ClientWsCrypto, EncryptionPolicy};
 
     let _guard = LINK_CRYPTO_LOCK.lock().unwrap_or_else(|e| e.into_inner());

@@ -21,9 +21,18 @@
 
 use std::sync::Arc;
 
-use wasmnest_host_kit::ports::{downcast_domain_ports, HostPorts};
+use wasmnest_host_kit::ports::PortKey;
 use wasmnest_server_http::plugin_binding::egress;
 use wasmnest_server_http::plugin_binding::ports::HttpPorts;
+
+/// 本模块取端口用的强类型 key（issue #19）
+///
+/// 能力域在自己的 crate 里也声明了同域同型的 `plugin_binding::PORTS_KEY`，但那个
+/// 常量随该 crate 的 `common-host` feature 编译——内核**独立构建**（未开该 feature）
+/// 时不存在。key 的值只是 `(域名, T)`，按同一对值重建与直接引用等价；错型在编译期
+/// 就被 `PortKey<dyn HttpPorts>` 挡住。
+const HTTP_PORTS_KEY: PortKey<dyn HttpPorts> =
+    PortKey::new(wasmnest_server_http::plugin_binding::DOMAIN);
 
 use crate::host_api::context::WasmHostContext;
 use crate::host_api::unit_executor::UnitExecutor;
@@ -63,11 +72,9 @@ impl UnitExecutor for HttpUnitExecutor {
         // 端口来源 = 宿主 adapter（`src/plugin/http.rs::install`）装在**本实例上下文**
         // 上的那一份（实例级下发通道）。语义等价于迁移前「每次调用从 host_ctx 构造
         // adapter」，但不构造任何 adapter 对象、也不存在多上下文串库的可能。
-        let ports: Arc<dyn HttpPorts> = match host_ctx
-            .domain_ports(wasmnest_server_http::plugin_binding::DOMAIN)
-            .and_then(downcast_domain_ports::<Arc<dyn HttpPorts>>)
-        {
-            Some(ports) => Arc::clone(&ports),
+        let ports: Arc<dyn HttpPorts> =
+            match wasmnest_host_kit::ports::domain_ports(host_ctx.as_ref(), HTTP_PORTS_KEY) {
+            Some(ports) => ports,
             None => {
                 return Err(format!(
                     "host-http ports unavailable for `{owner}` task unit `http.fetch` — \

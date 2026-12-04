@@ -20,8 +20,12 @@ use wasmnest_server_base::constants::API_HEALTH_PATH;
 
 /// 健康检查端点 — 移动端 WS 连接前探测桌面端是否可达
 async fn health_check() -> HttpResponse {
-    let supervisor = wasmnest_server_core::supervisor::ServerSupervisor::global();
-    let status_info = supervisor.get_status_info().await;
+    // 状态真源住宿主 supervisor，经只读端口取快照；无头 / 单测无端口时取
+    // 保守默认值（stopped / 默认端口），与既有「无 supervisor 全局」语义一致
+    let status_info = match wasmnest_server_base::ports::get() {
+        Some(ports) => ports.status.status_info().await,
+        None => wasmnest_server_base::status::ServerStatusInfo::default(),
+    };
     HttpResponse::Ok().json(json!({
         "status": "ok",
         "port": status_info.port,

@@ -42,7 +42,7 @@ use crate::runtime_util::block_on_async;
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::{oneshot, Mutex};
-use wasmnest_plugin_api::host::bus::API_TOPIC_PREFIX;
+use wasmnest_host_api_core::bus::API_TOPIC_PREFIX;
 
 /// 宿主侧互调调用方身份（命令面桥接）：宿主不是插件，reply topic 路由
 /// `wasmnest.api.reply.<caller>.<request-id>` 需要稳定身份；互调门禁（层 1）

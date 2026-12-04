@@ -57,17 +57,11 @@ impl WsFrameTarget<'_> {
 }
 
 /// 帧投递结果（与宿主 dispatcher 的三态一一对应）
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FrameDispatch {
-    /// 已投递给插件的 `events-ws` 导出
-    Delivered,
-    /// 插件未导出该接口（降级：丢弃 + 首次 warn + 计数）
-    NotExported,
-    /// 宿主尚未注入投递器（无头 / 两阶段初始化中间态）：不计数不 panic
-    Unavailable,
-    /// 投递失败（trap / 实例不可用）：宿主已统一记录并触发重载
-    Failed(String),
-}
+///
+/// 定义在 `wasmnest-server-base::ws_frame`（issue #17）：内核的总线插座也结算
+/// 同一套降级语义，两处必须共用一个类型与一份丢弃计数。此处是既有路径的
+/// 再导出，域内调用点零改动。
+pub use wasmnest_server_base::ws_frame::FrameDispatch;
 
 /// 宿主能力端口
 ///

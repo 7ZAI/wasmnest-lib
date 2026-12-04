@@ -2,7 +2,7 @@
 name = "wasmnest-server-websocket"
 version = "0.0.1"
 license = "MIT"
-description = "WasmNest 桌面 WebSocket 传输面：连接骨架/插件端点通道/连接与端点注册表/生命周期与优雅停机 + host-websocket 能力域的插件绑定层。默认形态 = 引擎机制 + 端口抽象（零 WIT 依赖），但**属传输面：默认依赖树含 actix**——不承诺「任何宿主可直接引用」（边界声明）；`common-host` feature 装配 WIT 绑定层（bindgen!/HostModule/inventory/impl Host），使能力域与桌面 SDK 脱绑"
+description = "WasmNest 桌面 WebSocket 传输面：连接骨架/插件端点通道/连接与端点注册表 + host-websocket 能力域的插件绑定层（服务器启动与优雅停机归宿主组合根）。默认形态 = 引擎机制 + 端口抽象（零 WIT 依赖），但**属传输面：默认依赖树含 actix**——不承诺「任何宿主可直接引用」（边界声明）；`common-host` feature 装配 WIT 绑定层（bindgen!/HostModule/inventory/impl Host），使能力域与桌面 SDK 脱绑"
 authors = ["binblink"]
 edition = "2021"
 
@@ -23,13 +23,12 @@ common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:
 client-wss = ["tokio-tungstenite/native-tls"]
 
 [dependencies]
-# Actix：WS actor（conn 骨架）、actix-web-actors 握手、actix-rt 独立 runtime 线程
+# Actix：WS actor（conn 骨架）与 actix-web-actors 握手
 actix-web = "4"
 actix = "0.13"
 actix-web-actors = "4"
-actix-rt = "2"
 
-# 异步运行时（注册表/管理器的 RwLock、broadcast、oneshot；出站连接还需 net/io-util）
+# 异步运行时（注册表/端点的 RwLock、broadcast、oneshot；出站连接还需 net/io-util）
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 
 # BusMessageHandler 端口的 async trait
@@ -40,10 +39,11 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = { version = "0.1", features = ["attributes"] }
 
-# 基础层（AppError/Result、常量、端口 traits 与全局注册表、生命周期事件）
+# 基础层（AppError/Result、常量、端口 traits 与全局注册表、过滤链、指标、
+# 生命周期事件）
 wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.0.1" }
 
-# 内核层（流量过滤链 / 链路加密 / 指标 / 组合装配 serve + TransportFace）
+# 内核层（组合装配契约 TransportFace + 链路加密）
 wasmnest-server-core = { path = "../wasmnest-server-core", version = "0.0.1" }
 
 # ==================== 插件绑定层（host-websocket 能力域） ====================
@@ -75,3 +75,6 @@ futures-util = "0.3"
 
 [dev-dependencies]
 tempfile = "3"
+
+# 测试用例的 Actix 运行时（`#[actix_rt::test]`）
+actix-rt = "2"
