@@ -16,7 +16,7 @@
 //!
 //! ## 为什么交集绑定留内核而不整体上移（裁决依据）
 //!
-//! 本模块承载的 8 个 interface 实现体是**对共享机制 `host_api::*` 的薄转发**，两端
+//! 本模块承载的 10 个 interface 实现体是**对共享机制 `host_api::*` 的薄转发**，两端
 //! 逐字同构（桌面直调、移动经宿主侧 `host_domains/` 同形转发到同一处）。整体上移
 //! 宿主会在两个宿主各写一份，重新制造差异代码——正撞「wasm-core 就应该是统一的，
 //! 不应该有差异代码」的裁决。
@@ -65,7 +65,7 @@ bindgen!({
 // 已迁宿主 / 迁能力域（不在本文件，见各段注释）：host-auth / host-crypto /
 // host-process / host-app / host-timer / host-connection-registry / host-task /
 // host-api-call（桌面 `src-tauri/src/plugin/` 路径 B 域）；host-notify（共享域契约
-// `wasmnest-notify-engine/wit/notify.wit`，实现按端住宿主 `plugin/notify.rs`）；
+// `wasmnest-os-contract/wit/notify.wit`，实现按端住宿主 `plugin/notify.rs`）；
 // host-pty / host-http-endpoint / host-websocket-server（能力域 crate 的端扩展面，
 // T-03 起迁桌面宿主）；host-peer / host-mdns / host-http / host-websocket（双端功能级
 // 交集，契约真源已迁各能力域 crate 的 `wit/<domain>.wit`，由 caps
@@ -277,7 +277,7 @@ impl wasmnest::plugin::host_events::Host for WasmPluginState {
 }
 
 // 2026-10-13 功能级统一：`notify` 本体迁共享域契约
-// `wasmnest-notify-engine/wit/notify.wit`（双端 caps 消费），桌面
+// `wasmnest-os-contract/wit/notify.wit`（双端 caps 消费），桌面
 // `host-events-desktop` 整 interface 退役；实现按端住宿主
 // （桌面 / 移动各自 `src-tauri/src/plugin/notify.rs`），内核不再持有通知实现。
 
