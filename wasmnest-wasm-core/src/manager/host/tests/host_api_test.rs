@@ -1,120 +1,13 @@
-//! PluginHost 状态与访问器用例（静态注册插件 + 状态机 + 懒激活判据）。
+//! PluginHost 状态与访问器用例（状态机 + 懒激活判据 + 插件列表投影）。
+//!
+//! 静态注册 Rust 插件面已于 2026-12-04 整面退役（issue #16）：相关用例删除，
+//! 本文件只覆盖 WASM 应用插件的宿主状态面。
 
 use super::scaffold::*;
 use super::*;
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_static_builtin_activated_notifies_startup() {
-    let host = setup_host().await;
-    // 未激活（Loaded）时 notify_startup 不得回调 —— 旧行为矛盾点：
-    // 日志称 loaded 却永不激活、on_startup 永不执行
-    host.plugins.write().await.insert(
-        SYNTHETIC_STATIC_ID.to_string(),
-        make_plugin(
-            SYNTHETIC_STATIC_ID,
-            PluginSource::StaticRegistry,
-            PluginState::Loaded,
-        ),
-    );
-    SYNTHETIC_ON_STARTUP_CALLED.store(false, Ordering::SeqCst);
-    host.notify_startup().await;
-    assert!(
-        !SYNTHETIC_ON_STARTUP_CALLED.load(Ordering::SeqCst),
-        "未激活的静态插件不应收到 on_startup 回调"
-    );
-
-    // 置 Activated（模拟 new() 的 builtin 常驻初始化产物）：回调真实发生
-    host.plugins
-        .write()
-        .await
-        .get_mut(SYNTHETIC_STATIC_ID)
-        .unwrap()
-        .state = PluginState::Activated;
-    assert!(host.is_activated(SYNTHETIC_STATIC_ID).await);
-    host.notify_startup().await;
-    assert!(
-        SYNTHETIC_ON_STARTUP_CALLED.load(Ordering::SeqCst),
-        "notify_startup 应回调已激活静态插件的 on_startup"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn test_static_builtin_command_routed_after_activation() {
-    let host = setup_host().await;
-    // 经 register_rust_command_handlers 从合成 inventory 条目注册 handler
-    host.register_rust_command_handlers().await;
-
-    // 未激活：身份门禁拒绝
-    host.plugins.write().await.insert(
-        SYNTHETIC_STATIC_ID.to_string(),
-        make_plugin(
-            SYNTHETIC_STATIC_ID,
-            PluginSource::StaticRegistry,
-            PluginState::Loaded,
-        ),
-    );
-    let err = host
-        .invoke_rust_command(SYNTHETIC_STATIC_ID, "ping", json!({}))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("not activated"));
-
-    // 置 Activated 后命令可达 handler
-    host.plugins
-        .write()
-        .await
-        .get_mut(SYNTHETIC_STATIC_ID)
-        .unwrap()
-        .state = PluginState::Activated;
-    let result = host
-        .invoke_rust_command(SYNTHETIC_STATIC_ID, "ping", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(result, json!({ "pong": true }));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn test_static_builtin_deactivate_and_reactivate() {
-    let host = setup_host().await;
-    host.register_rust_command_handlers().await;
-    host.plugins.write().await.insert(
-        SYNTHETIC_STATIC_ID.to_string(),
-        make_plugin(
-            SYNTHETIC_STATIC_ID,
-            PluginSource::StaticRegistry,
-            PluginState::Activated,
-        ),
-    );
-    assert!(host
-        .invoke_rust_command(SYNTHETIC_STATIC_ID, "ping", json!({}))
-        .await
-        .is_ok());
-
-    // 停用：回落 Deactivated，命令门禁重新关闭
-    host.deactivate_plugin(SYNTHETIC_STATIC_ID, false)
-        .await
-        .unwrap();
-    assert!(!host.is_activated(SYNTHETIC_STATIC_ID).await);
-    assert_eq!(
-        host.get_plugin(SYNTHETIC_STATIC_ID).await.unwrap().state,
-        PluginState::Deactivated
-    );
-    assert!(host
-        .invoke_rust_command(SYNTHETIC_STATIC_ID, "ping", json!({}))
-        .await
-        .is_err());
-
-    // 重启：activate_plugin 对 StaticRegistry 跳过 WASM phase 直接置回 Activated，命令恢复路由
-    host.activate_plugin(SYNTHETIC_STATIC_ID, false)
-        .await
-        .unwrap();
-    assert!(host.is_activated(SYNTHETIC_STATIC_ID).await);
-    let result = host
-        .invoke_rust_command(SYNTHETIC_STATIC_ID, "ping", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(result, json!({ "pong": true }));
-}
+// 静态注册 Rust 插件用例（builtin 常驻激活 / on_startup 回调 / 命令路由 /
+// 停用-重启跳过 WASM phase）随该面整面退役删除（2026-12-04，issue #16）。
 
 // ==================== Accessors ====================
 
@@ -144,22 +37,22 @@ async fn test_list_plugins_and_get_plugin() {
         ),
     );
     host.plugins.write().await.insert(
-        "com.wasmnest.static".to_string(),
+        "com.wasmnest.user".to_string(),
         make_plugin(
-            "com.wasmnest.static",
-            PluginSource::StaticRegistry,
-            PluginState::Loaded,
+            "com.wasmnest.user",
+            PluginSource::UserInstalled,
+            PluginState::Deactivated,
         ),
     );
 
     let list = host.list_plugins().await;
     assert_eq!(list.len(), 2);
-    // 来源映射到前端友好字符串
+    // 来源映射到前端友好字符串（静态 Rust 插件面退役后只剩扫描 / 用户安装 / WASM）
     let scanned = list.iter().find(|p| p.id == TEST_PLUGIN_ID).unwrap();
     assert_eq!(scanned.source, "scanned");
     assert_eq!(scanned.state, PluginState::Activated);
-    let builtin = list.iter().find(|p| p.id == "com.wasmnest.static").unwrap();
-    assert_eq!(builtin.source, "builtin");
+    let user = list.iter().find(|p| p.id == "com.wasmnest.user").unwrap();
+    assert_eq!(user.source, "user-installed");
 
     // get_plugin：命中与未命中
     assert!(host.get_plugin("com.missing").await.is_none());
@@ -238,21 +131,10 @@ async fn test_get_activated_state_excludes_static() {
             PluginState::Deactivated,
         ),
     );
-    // 静态注册插件即使激活也不应进入持久化映射（由应用进程生命周期托管）
-    host.plugins.write().await.insert(
-        "com.wasmnest.static".to_string(),
-        make_plugin(
-            "com.wasmnest.static",
-            PluginSource::StaticRegistry,
-            PluginState::Activated,
-        ),
-    );
-
     let map = host.get_activated_state().await;
     assert_eq!(map.len(), 2);
     assert_eq!(map.get(TEST_PLUGIN_ID), Some(&true));
     assert_eq!(map.get("com.wasmnest.ts"), Some(&false));
-    assert!(!map.contains_key("com.wasmnest.static"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -299,25 +181,4 @@ async fn test_should_lazy_activate_rules() {
         ),
     );
     assert!(!host.should_lazy_activate("com.wasmnest.act").await);
-
-    // 静态注册插件 → false（生命周期由 inventory 注册表托管）
-    let mut static_p = make_plugin(
-        "com.wasmnest.s",
-        PluginSource::StaticRegistry,
-        PluginState::Loaded,
-    );
-    static_p.manifest.contributes = PluginContributes {
-        commands: vec![crate::manifest::CommandContribution {
-            id: "test.cmd".into(),
-            title: "T".into(),
-            icon: None,
-            cli: None,
-        }],
-        ..Default::default()
-    };
-    host.plugins
-        .write()
-        .await
-        .insert("com.wasmnest.s".to_string(), static_p);
-    assert!(!host.should_lazy_activate("com.wasmnest.s").await);
 }

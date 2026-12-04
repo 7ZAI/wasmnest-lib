@@ -90,8 +90,6 @@ pub(super) async fn setup_host() -> PluginHost {
         registry,
         permission,
         storage,
-        rust_command_handlers: Arc::new(RwLock::new(HashMap::new())),
-        rust_terminal_handlers: Arc::new(RwLock::new(Vec::new())),
         wasm_runtime,
         wasm_plugins: Arc::new(RwLock::new(HashMap::new())),
         owner_sink: HostOwnerFailureSink::new(),
@@ -152,66 +150,6 @@ pub(super) fn make_plugin(id: &str, source: PluginSource, state: PluginState) ->
     }
 }
 
-// ==================== 静态注册插件（builtin 常驻语义） ====================
-
-/// 合成静态插件 ID（inventory 条目仅编译进测试二进制，不影响产物）
-pub(super) const SYNTHETIC_STATIC_ID: &str = "com.wasmnest.test-static";
-
-/// 记录 on_startup 是否被宿主回调（inventory 条目进程级唯一，标志跨测试共享）
-pub(super) static SYNTHETIC_ON_STARTUP_CALLED: AtomicBool = AtomicBool::new(false);
-
-/// inventory 条目契约是**绑定层词汇**（`wasmnest_plugin_api::WasmNestPluginEntry` 的
-/// `create_manifest` 返回 SDK 型 manifest）；进机制前的 SDK→中性 JSON 往返
-/// 由生产装配链（`PluginHost::new` 的 `from_sdk_json`）负责，本夹具只构造 SDK 型
-/// 以匹配条目签名——中性构造在 `make_plugin`（LoadedPlugin 直构）处另立。
-fn synthetic_manifest() -> wasmnest_plugin_api::PluginManifest {
-    wasmnest_plugin_api::PluginManifest {
-        id: SYNTHETIC_STATIC_ID.to_string(),
-        name: "Synthetic Static".to_string(),
-        version: "0.1.0".to_string(),
-        // plugin_type 同取 Default：本夹具对 SDK 词汇保持中性（registry 副本与
-        // 工作树副本的词汇档位可不同，同款口径）
-        ..Default::default()
-    }
-}
-
-fn synthetic_on_startup() -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
-    Box::pin(async {
-        SYNTHETIC_ON_STARTUP_CALLED.store(true, Ordering::SeqCst);
-        Ok(())
-    })
-}
-
-fn synthetic_on_shutdown() -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
-    Box::pin(async { Ok(()) })
-}
-
-fn synthetic_noop_lifecycle(
-    _ctx: RustPluginContext,
-) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
-    Box::pin(async { Ok(()) })
-}
-
-fn synthetic_commands() -> Vec<PluginCommand> {
-    vec![PluginCommand::new("ping", |_args| async move {
-        Ok(json!({ "pong": true }))
-    })]
-}
-
-fn synthetic_terminal_handlers() -> Vec<Box<dyn TerminalHandler>> {
-    Vec::new()
-}
-
-// 合成静态注册条目：等价 submit_plugin! 的 inventory 注册链路
-inventory::submit! {
-    wasmnest_plugin_api::WasmNestPluginEntry {
-        id: SYNTHETIC_STATIC_ID,
-        create_manifest: synthetic_manifest,
-        activate: synthetic_noop_lifecycle,
-        deactivate: synthetic_noop_lifecycle,
-        register_commands: synthetic_commands,
-        terminal_handlers: synthetic_terminal_handlers,
-        on_startup: synthetic_on_startup,
-        on_shutdown: synthetic_on_shutdown,
-    }
-}
+// 静态注册 Rust 插件夹具（合成 inventory 条目 / on_startup 标志 / SDK 型 manifest）
+// 随该面整面退役一并删除（2026-12-04，issue #16）：内核不再有静态插件注册链路，
+// 测试夹具只构造 WASM 应用插件记录（见上方 `make_plugin` / `register_user_installed`）。

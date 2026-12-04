@@ -4,60 +4,6 @@
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
 
 use super::*;
-use futures_util::FutureExt;
-use std::pin::Pin;
-
-/// 回调执行结果（M-01 圈护后的分类）
-#[derive(Debug)]
-enum CallbackOutcome {
-    /// 正常完成
-    Done,
-    /// 返回 Err（同步或未来内）
-    Failed(String),
-    /// panic（同步调用段或未来 poll 段）
-    Panicked(String),
-}
-
-/// 圈护静态插件回调（M-01）：`on_startup` / `on_shutdown` 是第三方链接代码，
-/// 同步调用段与未来 poll 段的 panic 都不得 unwind 穿透宿主任务——两段分别
-/// `catch_unwind`，载荷转 [`CallbackOutcome`] 供日志点名。
-fn guarded_callback<F>(
-    invoke: F,
-) -> Pin<Box<dyn std::future::Future<Output = CallbackOutcome> + Send>>
-where
-    F: FnOnce() -> Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send>>
-        + Send
-        + 'static,
-{
-    // 同步调用段（返回 future 之前可能 panic）
-    let invoked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(invoke));
-    match invoked {
-        Ok(fut) => Box::pin(
-            std::panic::AssertUnwindSafe(fut)
-                .catch_unwind()
-                .map(|r| match r {
-                    Ok(Ok(())) => CallbackOutcome::Done,
-                    Ok(Err(e)) => CallbackOutcome::Failed(format!("{e:#}")),
-                    Err(payload) => CallbackOutcome::Panicked(panic_message(&payload)),
-                }),
-        ),
-        Err(payload) => Box::pin(futures_util::future::ready(CallbackOutcome::Panicked(
-            panic_message(&payload),
-        ))),
-    }
-}
-
-/// panic 载荷的人类可读描述（M-01 日志用）：优先 downcast 到 `&str` / `String`，
-/// 其余落类型名——让「插件回调 panic」至少有点名信息可排障
-fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        format!("<non-string panic payload: {:?}>", payload.type_id())
-    }
-}
 
 /// L2 层「静态声明 + 动态就绪」的运行时判据（fail-visible 形态②）
 ///
@@ -74,46 +20,16 @@ fn l2_auth_center_unready(kind: PluginKind, registered_owner: Option<&str>) -> b
 }
 
 impl PluginHost {
-    /// 通知所有已激活的 Rust 插件应用启动完成
+    /// 通知应用启动完成（前端生命周期事件）
+    ///
+    /// **WASM 插件不在这里回调**：它们的 `on_startup` 已在 `activate_plugin()`
+    /// 中自动调用。原「静态注册 Rust 插件的 on_startup 分发」随该面整面退役
+    /// （2026-12-04，issue #16），本方法因此只承担前端 `lifecycle-startup` 通知。
+    ///
+    /// 无头/测试上下文无 AppHandle（`self.wasm_host_ctx().app_handle()` 为
+    /// `None`）：降级为纯日志跳过（与统一异常通道同策略）。
     pub async fn notify_startup(&self) {
-        // 静态注册插件（按 ID 排序，确定性顺序，M-07）
-        let mut static_plugins: Vec<&'static wasmnest_plugin_api::WasmNestPluginEntry> =
-            inventory::iter::<wasmnest_plugin_api::WasmNestPluginEntry>
-                .into_iter()
-                .collect();
-        static_plugins.sort_by_key(|e| e.id);
-        for entry in &static_plugins {
-            if self.is_activated(entry.id).await {
-                tracing::debug!(plugin_id = %entry.id, "Notifying plugin on_startup");
-                // catch_unwind 圈护（M-01）：on_startup 是第三方链接代码，panic 会
-                // unwind 穿透宿主任务（乃至整个宿主）；记录载荷后继续其余插件
-                let result = tokio::time::timeout(
-                    std::time::Duration::from_secs(PLUGIN_CALLBACK_TIMEOUT_SECS),
-                    guarded_callback(entry.on_startup),
-                )
-                .await;
-                match result {
-                    Err(_) => tracing::error!(plugin_id = %entry.id, "Plugin on_startup timed out"),
-                    Ok(CallbackOutcome::Panicked(panic)) => {
-                        tracing::error!(plugin_id = %entry.id, panic = %panic, "Plugin on_startup panicked");
-                    }
-                    Ok(CallbackOutcome::Done) => {}
-                    // v8 契约：启动初始化失败如实记录（静态插件无 Degraded 态，
-                    // 仅日志可观测；builtin 常驻语义见 ticket 03）
-                    Ok(CallbackOutcome::Failed(e)) => {
-                        tracing::error!(plugin_id = %entry.id, error = %e, "Plugin on_startup failed")
-                    }
-                }
-            }
-        }
-
-        // WASM 插件的 on_startup 已在 activate_plugin() 中自动调用，此处不再重复
-
         // TS-only 插件：通过 Tauri 事件通知
-        // 无头/测试上下文无 AppHandle（`self.wasm_host_ctx().app_handle()` 为
-        // None）：降级为纯日志跳过（与统一异常通道同策略），不影响上方静态插件的
-        // 回调分发。整核抽出：不再经 lib `AppContext::try_global()`，直接取
-        // 本 host 的 WasmHostContext（AppHandleScope）。
         if let Some(handle) = self.wasm_host_ctx().app_handle() {
             let _ = handle.emit(LIFECYCLE_STARTUP, serde_json::json!({}));
         }
@@ -121,47 +37,14 @@ impl PluginHost {
         tracing::info!("PluginHost notify_startup completed");
     }
 
-    /// 通知所有已激活的 Rust 插件应用即将关闭
+    /// 通知应用即将关闭（前端生命周期事件）
     ///
-    /// **职责边界（M-08，显式受检契约）**：本方法只通知**静态注册**插件的
-    /// on_shutdown；WASM 插件的 on_shutdown 由 `deactivate_plugin()` 负责。
-    /// 调用方（`system/lifecycle.rs` 的 shutdown 链）必须保证顺序：
-    /// `notify_shutdown`（优先级 15）先于 `deactivate_all`（优先级 20）——
-    /// 静态回调先跑完，WASM 插件随后逐个停用并各跑自己的 on_shutdown。
+    /// **职责边界（M-08）**：WASM 插件的 `on_shutdown` 由 `deactivate_plugin()`
+    /// 负责，不在本方法里；原「静态注册 Rust 插件的 on_shutdown 分发」随该面
+    /// 整面退役（2026-12-04，issue #16）。调用方（`system/lifecycle.rs` 的
+    /// shutdown 链）仍保持 `notify_shutdown`（优先级 15）先于 `deactivate_all`
+    /// （优先级 20）的顺序，语义不变（前者只发前端事件）。
     pub async fn notify_shutdown(&self) {
-        // 静态注册插件（按 ID 排序，确定性顺序，M-07）
-        let mut static_plugins: Vec<&'static wasmnest_plugin_api::WasmNestPluginEntry> =
-            inventory::iter::<wasmnest_plugin_api::WasmNestPluginEntry>
-                .into_iter()
-                .collect();
-        static_plugins.sort_by_key(|e| e.id);
-        for entry in &static_plugins {
-            if self.is_activated(entry.id).await {
-                tracing::debug!(plugin_id = %entry.id, "Notifying plugin on_shutdown");
-                // catch_unwind 圈护（M-01）：on_shutdown panic 不得打断其余插件收尾
-                let result = tokio::time::timeout(
-                    std::time::Duration::from_secs(PLUGIN_CALLBACK_TIMEOUT_SECS),
-                    guarded_callback(entry.on_shutdown),
-                )
-                .await;
-                match result {
-                    Err(_) => {
-                        tracing::error!(plugin_id = %entry.id, "Plugin on_shutdown timed out")
-                    }
-                    Ok(CallbackOutcome::Panicked(panic)) => {
-                        tracing::error!(plugin_id = %entry.id, panic = %panic, "Plugin on_shutdown panicked");
-                    }
-                    Ok(CallbackOutcome::Done) => {}
-                    // 清理失败仅记录：停用流程继续，不影响状态机
-                    Ok(CallbackOutcome::Failed(e)) => {
-                        tracing::error!(plugin_id = %entry.id, error = %e, "Plugin on_shutdown failed")
-                    }
-                }
-            }
-        }
-
-        // WASM 插件的 on_shutdown 已在 deactivate_plugin() 中自动调用，此处不再重复
-
         // TS-only 插件：通过 Tauri 事件通知（无头/测试上下文降级跳过，同 notify_startup）
         if let Some(handle) = self.wasm_host_ctx().app_handle() {
             let _ = handle.emit(LIFECYCLE_SHUTDOWN, serde_json::json!({}));
@@ -190,7 +73,7 @@ impl PluginHost {
                 let plugins = self.plugins.read().await;
                 plugins
                     .values()
-                    .filter(|p| p.manifest.kind == kind && p.source != PluginSource::StaticRegistry)
+                    .filter(|p| p.manifest.kind == kind)
                     .map(|p| p.manifest.id.clone())
                     .collect()
             };
@@ -358,10 +241,7 @@ impl PluginHost {
                         // L3 批 = 业务应用面：角色驱动层（L1/L2）由
                         // `activate_role_driven_components` 按角色激活，其启停不
                         // 持久化（见 `get_activated_state`），故本批不重复激活它们
-                        .map(|p| {
-                            p.source != PluginSource::StaticRegistry
-                                && p.manifest.kind.is_business_app()
-                        })
+                        .map(|p| p.manifest.kind.is_business_app())
                         .unwrap_or(false)
                 })
                 .map(|(id, _)| id.clone())

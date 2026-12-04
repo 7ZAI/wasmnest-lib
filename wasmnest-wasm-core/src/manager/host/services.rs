@@ -348,8 +348,6 @@ impl Clone for PluginHost {
             registry: self.registry.clone(),
             permission: self.permission.clone(),
             storage: self.storage.clone(),
-            rust_command_handlers: self.rust_command_handlers.clone(),
-            rust_terminal_handlers: self.rust_terminal_handlers.clone(),
             wasm_runtime: self.wasm_runtime.clone(),
             wasm_plugins: self.wasm_plugins.clone(),
             owner_sink: self.owner_sink.clone(),

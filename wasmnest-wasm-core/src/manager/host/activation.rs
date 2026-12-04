@@ -1028,18 +1028,16 @@ impl PluginHost {
     /// 2. 重新编译并实例化 WASM 模块
     /// 3. 重新激活插件
 
-    /// 获取当前所有非 StaticRegistry 插件的激活状态映射
+    /// 获取当前所有**可持久化**插件的激活状态映射
     ///
     /// 持久化语义为用户意图：Activated 与 Degraded 均记 true——降级是健康
     /// 快照而非启停意图，下次启动仍按 persisted=true 重试激活；
-    /// Error/Deactivated 等记 false（与既有行为一致）
+    /// Error/Deactivated 等记 false（与既有行为一致）。
+    /// 角色驱动层（L1/L2）不在此表（其启停由角色决定，见下）。
     pub async fn get_activated_state(&self) -> HashMap<String, bool> {
         let plugins = self.plugins.read().await;
         let mut map = HashMap::new();
         for (id, loaded) in plugins.iter() {
-            if loaded.source == PluginSource::StaticRegistry {
-                continue;
-            }
             // core-plugin-manager：角色驱动层（L1 基础服务 / L2 内部
             // 统一业务应用）启动时按角色无条件激活（activate_role_driven_components），
             // 其启停不持久化——持久化真源是「角色」而非用户状态，停用仅对当前会话生效
@@ -1089,9 +1087,6 @@ impl PluginHost {
     pub async fn should_lazy_activate(&self, plugin_id: &str) -> bool {
         let plugins = self.plugins.read().await;
         if let Some(loaded) = plugins.get(plugin_id) {
-            if loaded.source == PluginSource::StaticRegistry {
-                return false;
-            }
             if !matches!(loaded.state, PluginState::Loaded) {
                 return false;
             }

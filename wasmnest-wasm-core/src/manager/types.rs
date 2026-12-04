@@ -22,10 +22,13 @@ pub struct LoadedPlugin {
 }
 
 /// 插件来源
+///
+/// **只描述 WASM 应用插件**（随包内置 / 用户 zip 安装 / 纯前端 TS-only）。
+/// 原 `StaticRegistry`（静态 Rust 插件，inventory 注册）已于 2026-12-04 整面退役
+/// （issue #16）：该面在桌面二进制里既无生产者也无加载路径，且与 WASM 插件的
+/// 插件模型不同构。将来的「Rust 扩展插件」是**另一套机制**，不复用本枚举。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PluginSource {
-    /// 静态注册的 Rust 插件（通过 inventory::collect）
-    StaticRegistry,
     /// 文件系统扫描的 TS-only 插件
     FileScan,
     /// WASM 模块加载的 Rust+TS 插件
@@ -38,7 +41,6 @@ impl PluginSource {
     /// 序列化为前端友好字符串
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::StaticRegistry => "builtin",
             Self::FileScan => "scanned",
             Self::Wasm => "wasm",
             Self::UserInstalled => "user-installed",
@@ -57,7 +59,7 @@ impl PluginSource {
         match self {
             Self::Wasm => true,
             Self::UserInstalled => !rust_library.is_empty(),
-            Self::StaticRegistry | Self::FileScan => false,
+            Self::FileScan => false,
         }
     }
 }
@@ -219,7 +221,6 @@ mod tests {
     /// PluginSource 序列化为前端友好字符串
     #[test]
     fn test_plugin_source_as_str() {
-        assert_eq!(PluginSource::StaticRegistry.as_str(), "builtin");
         assert_eq!(PluginSource::FileScan.as_str(), "scanned");
         assert_eq!(PluginSource::Wasm.as_str(), "wasm");
     }
@@ -227,7 +228,7 @@ mod tests {
     /// `has_wasm_backend` 真值表：激活 / 停用期 guest 门的「有无 wasm 后端」判据
     ///
     /// 钉住口径：内置 `Wasm` 恒真；`UserInstalled` 随 `rust_library` 而变
-    /// （非空 = full 形态 zip 安装，必有 wasm 实例）；`StaticRegistry` / `FileScan`
+    /// （非空 = full 形态 zip 安装，必有 wasm 实例）；`FileScan`（纯前端 TS-only）
     /// 恒假。缺这张表时 `UserInstalled` 会被误判成「无后端」，装上后不跑
     /// `activate()`，命令却照常分发。
     #[test]
@@ -236,7 +237,6 @@ mod tests {
         assert!(PluginSource::Wasm.has_wasm_backend("wasmnest_test.wasm"));
         assert!(PluginSource::UserInstalled.has_wasm_backend("wasmnest_test.wasm"));
         assert!(!PluginSource::UserInstalled.has_wasm_backend(""));
-        assert!(!PluginSource::StaticRegistry.has_wasm_backend("wasmnest_test.wasm"));
         assert!(!PluginSource::FileScan.has_wasm_backend("wasmnest_test.wasm"));
     }
 
@@ -350,11 +350,11 @@ mod tests {
     /// icon 有值时透传并在序列化中保留
     #[test]
     fn test_host_info_serialization_with_icon() {
-        let mut plugin = sample_loaded(PluginSource::StaticRegistry);
+        let mut plugin = sample_loaded(PluginSource::FileScan);
         plugin.manifest.icon = Some("icon.svg".to_string());
         let info = HostPluginInfo::from(&plugin);
         assert_eq!(info.icon.as_deref(), Some("icon.svg"));
-        assert_eq!(info.source, "builtin");
+        assert_eq!(info.source, "scanned");
         let json = serde_json::to_value(&info).unwrap();
         assert_eq!(json["icon"], "icon.svg");
     }

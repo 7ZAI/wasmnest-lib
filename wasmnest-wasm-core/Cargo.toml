@@ -49,11 +49,11 @@ publish = false
 default = ["desktop-assembly"]
 desktop-assembly = [
 
-    # 桌面 SDK（wasmnest-plugin-api）：桌面 Rust 插件体系（PluginCommand /
-    # WasmNestPluginEntry / TerminalHandler，manager::host）+ intercall 词汇
-    #（API_TOPIC_PREFIX）+ 桌面夹具测试的 wire 形状——桌面专属装配面，移动不开。
-    # **verify_abi 不再引用它**（AbiPolicy 由宿主注入，wasm-core 零端 ABI）。
-    "dep:wasmnest-plugin-api",
+    # 桌面专属装配面。**不再包含任何端 SDK**：静态 Rust 插件面已于 2026-12-04
+    # 整面退役（issue #16）——`WasmNestPluginEntry` / `PluginCommand` /
+    # `TerminalHandler` 的消费点全部删除，`wasmnest-plugin-api` 依赖随之摘除。
+    # 将来的 Rust 扩展插件是**独立机制**（不与 WASM 插件同表、不同插件模型），
+    # 重建时另立模块，勿把 SDK 词汇塞回内核。
     # 三个能力域 crate（issue #17）：桌面装配面消费其引擎面 ——
     # `manager/host/register.rs` 的 WS 端点登记、`activation.rs` 的传输计数、
     # `host_api/http.rs` 的 `HttpUnitExecutor`（该模块本就 desktop-assembly 门控）、
@@ -134,24 +134,11 @@ wasmnest-server-websocket = { path = "../wasmnest-server-websocket", version = "
 wasmnest-server-http = { path = "../wasmnest-server-http", version = "0.0.1", optional = true }
 wasmnest-server-peer-net = { path = "../wasmnest-server-peer-net", version = "0.0.1", optional = true }
 
-# 桌面 SDK（wasmnest-plugin-api，desktop-assembly feature；桌面 Rust 插件体系与
-# intercall 词汇的唯一来源——wasm-core 无条件面对其零引用，见 lib.rs facade）
-#
-# **path 依赖 → 已发布版本依赖**。Cargo 在 manifest
-# 装载期即要求 path 依赖的路径存在（即使本 optional 依赖未启用）⇒ 原 path 写法使
-# 能力仓单克隆（无平台仓在场）连 `cargo metadata` 都失败；改为版本依赖后，未启用
-# desktop-assembly 的消费者（移动宿主 / cross-end 两进程模式）零解析，启用的消费者
-# （桌面宿主 / cross-end 单进程）由各自 manifest 的 `[patch.crates-io]` 指回本地
-# SDK，单克隆场景由 crates.io 发布版本解析。
-#
-# **架构债**：本方案与「wasm-core 零端名 / 绑定归位端宿主」的目标相悖——
-# 内核出现对端 SDK 的反向版本依赖；终态是把 desktop-assembly 整体迁
-# 桌面宿主、本依赖随之删除。
-# **版本对齐**：此处 `version` 必须与平台仓
-# `桌面 packages/plugin-sdk-desktop/rust/Cargo.toml` 的 `version` 逐字
-# 一致；升级流程 = 先发布 SDK 新版本（`docs/knowledge/sdk-publish.md` 流程）→ 同票
-# 更新本声明 + 两处宿主 `[patch.crates-io]`（版本不匹配时 patch 不生效、解析失败）。
-wasmnest-plugin-api = { version = "0.0.1", optional = true }
+# 桌面端 SDK（`wasmnest-plugin-api`）依赖已于 2026-12-04 摘除（issue #16）：
+# 它只为「静态 Rust 插件面」（inventory 静态注册 + PluginCommand / TerminalHandler
+# 分派）而存在，而该面在桌面二进制里既无生产者（`wasmnest-apps` 全仓零
+# `submit_plugin!`）也无加载路径（宿主不链接、不 dlopen；生产者本身是 cdylib）。
+# 内核因此回到「零端 SDK」：机制面只依赖共享地基与契约仓。
 
 # 测试组件编码（core module → 组件）依赖随夹具构建器迁平台仓；
 # 能力仓自持夹具均直出组件（wasip2 直出 / wit-bindgen 直出），不再需要本依赖。

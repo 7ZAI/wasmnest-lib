@@ -429,14 +429,6 @@ pub async fn plugin_invoke(
         .await
 }
 
-/// 获取所有 Rust 插件的 command 列表
-#[tauri::command]
-pub async fn plugin_list_rust_commands(
-    plugin_host: State<'_, Arc<PluginHost>>,
-) -> crate::Result<Vec<wasmnest_plugin_api::PluginCommandEntry>> {
-    Ok(plugin_host.list_rust_commands().await)
-}
-
 // ==================== Dev Mode ====================
 
 /// 热重载 WASM 插件（仅开发模式可用）

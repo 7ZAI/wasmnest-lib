@@ -14,9 +14,7 @@ use crate::manager::types::{HostPluginInfo, LoadedPlugin, PluginSource};
 use crate::manifest::{PluginKind, PluginState};
 use crate::permission::PermissionManager;
 use crate::storage::PluginStorage;
-use crate::system::constants::{
-    LIFECYCLE_SHUTDOWN, LIFECYCLE_STARTUP, PLUGIN_CALLBACK_TIMEOUT_SECS, PLUGIN_MANIFEST_FILE,
-};
+use crate::system::constants::{LIFECYCLE_SHUTDOWN, LIFECYCLE_STARTUP, PLUGIN_MANIFEST_FILE};
 use chrono::Utc;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -412,10 +410,6 @@ pub struct PluginHost {
     permission: Arc<PermissionManager>,
     /// 插件存储
     storage: Arc<PluginStorage>,
-    /// Rust 插件的 command handlers（运行时注册，inventory 静态注册插件使用）
-    rust_command_handlers: Arc<RwLock<HashMap<String, wasmnest_plugin_api::PluginCommand>>>,
-    /// Rust 插件的 terminal handlers（运行时注册，inventory 静态注册插件使用）
-    rust_terminal_handlers: Arc<RwLock<Vec<Box<dyn wasmnest_plugin_api::TerminalHandler>>>>,
     /// WASM 运行时（全局共享）
     wasm_runtime: Arc<WasmRuntime>,
     /// WASM 插件实例装配表（plugin_id → 装配条目）
@@ -590,17 +584,11 @@ impl PluginHost {
         // 免得再出现「只在生产装了」的漏装）。
         crate::host_api::install_capability_domain_ports(&wasm_host_ctx);
 
-        // 1. 收集静态注册的 Rust 插件
-        let static_plugins: Vec<&'static wasmnest_plugin_api::WasmNestPluginEntry> =
-            inventory::iter::<wasmnest_plugin_api::WasmNestPluginEntry>
-                .into_iter()
-                .collect();
-        tracing::info!(
-            "[PluginHost] Found {} static plugin(s) from inventory",
-            static_plugins.len()
-        );
+        // 静态 Rust 插件面已整面退役（2026-12-04，issue #16）：不再有
+        // `inventory` 静态注册链路，本表只装 WASM 应用插件（随包内置 / 用户安装 /
+        // 纯前端 TS-only）。将来的「Rust 扩展插件」另立机制，不复用本表。
 
-        // 2. 扫描文件系统的 TS-only 和 WASM 插件：随包内置目录 + 用户插件目录
+        // 1. 扫描文件系统的 TS-only 和 WASM 插件：随包内置目录 + 用户插件目录
         // （zip 安装，可卸载），共用同一套加载与 WASM 实例化逻辑。同 id 冲突由
         // `load_builtin_and_user` 显式裁决：默认内置胜出；唯一例外是「用户副本
         // 声明同一更新源且版本严格更新」的应用更新覆盖（该副本随后走
@@ -616,41 +604,8 @@ impl PluginHost {
             user_plugins.len()
         );
 
-        // 3. 合并所有插件
+        // 2. 合并所有插件
         let mut all_plugins: HashMap<String, LoadedPlugin> = HashMap::new();
-
-        // 添加静态注册的 Rust 插件
-        for entry in static_plugins {
-            // 静态注册的 Rust 插件经 inventory 登记 SDK manifest（绑定面词汇）；
-            // 进机制前 JSON 往返转中性形态（from_sdk_json）
-            let sdk_manifest = (entry.create_manifest)();
-            let plugin_id = sdk_manifest.id.clone();
-
-            // 授权结果只落在 PermissionManager（唯一真源）；LoadedPlugin 不再镜像
-            // 一份 granted 列表（镜像字段只写不读）
-            permission.grant_permissions(&plugin_id, &sdk_manifest.permissions);
-            let manifest: crate::manifest::PluginManifest =
-                crate::manifest::from_sdk_json(&sdk_manifest);
-
-            // 内置常驻语义：随二进制分发、无独立启停，注册即激活。
-            // 直接置 Activated 使 notify_startup 的 on_startup 回调与
-            // invoke_rust_command 的身份门禁对其真实生效（此前停在 Loaded 态、
-            // 永不激活，与 "Static plugin loaded" 日志自相矛盾）
-            let loaded = LoadedPlugin {
-                manifest,
-                state: PluginState::Activated,
-                extension_path: String::new(),
-                activated_at: Some(Utc::now()),
-                source: PluginSource::StaticRegistry,
-            };
-
-            tracing::info!(
-                "Static plugin activated (builtin): {} v{}",
-                loaded.manifest.id,
-                loaded.manifest.version
-            );
-            all_plugins.insert(plugin_id, loaded);
-        }
 
         // 添加文件扫描的插件（包含 TS-only 和 WASM 来源判定）：**记录**先入表；
         // WASM 实例化推迟到 `Arc<Self>` 构造之后——`event-loop` 模型的属主任务
@@ -664,8 +619,6 @@ impl PluginHost {
             registry,
             permission,
             storage,
-            rust_command_handlers: Arc::new(RwLock::new(HashMap::new())),
-            rust_terminal_handlers: Arc::new(RwLock::new(Vec::new())),
             wasm_runtime,
             wasm_plugins: Arc::new(RwLock::new(HashMap::new())),
             owner_sink: HostOwnerFailureSink::new(),
@@ -713,12 +666,6 @@ impl PluginHost {
 
         // 注册所有已加载插件的 manifest contributes 到 registry
         host.register_manifest_contributions().await;
-
-        // 注册 Rust 插件的 command handlers（inventory 静态注册）
-        host.register_rust_command_handlers().await;
-
-        // 注册 Rust 插件的 terminal handlers（inventory 静态注册）
-        host.register_rust_terminal_handlers().await;
 
         // 4. 角色驱动层优先激活（core-plugin-manager）：L1 基础服务
         // → L2 内部统一业务应用，均由 manifest `type` 驱动、先于 L3 业务应用——
@@ -1064,11 +1011,7 @@ mod tests {
     use crate::manifest::{PluginContributes, PluginManifest, PluginType};
     use crate::system::config::AppConfig;
     use serde_json::json;
-    use std::future::Future;
     use std::path::PathBuf;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use wasmnest_plugin_api::{PluginCommand, RustPluginContext, TerminalHandler};
 
     /// 测试用插件 ID（非 WASM 插件）
     const TEST_PLUGIN_ID: &str = "com.wasmnest.test";

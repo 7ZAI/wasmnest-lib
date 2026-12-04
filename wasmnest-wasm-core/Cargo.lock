@@ -7574,18 +7574,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasmnest-plugin-api"
-version = "0.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dfbb6d62dc0504c43a96de143f3839bcece1f8987f24a27f67335d8098ffdb5"
-dependencies = [
- "anyhow",
- "inventory",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "wasmnest-server-base"
 version = "0.0.1"
 dependencies = [
@@ -7738,7 +7726,6 @@ dependencies = [
  "wasmnest-contract",
  "wasmnest-host-api-core",
  "wasmnest-host-kit",
- "wasmnest-plugin-api",
  "wasmnest-server-base",
  "wasmnest-server-http",
  "wasmnest-server-peer-net",
