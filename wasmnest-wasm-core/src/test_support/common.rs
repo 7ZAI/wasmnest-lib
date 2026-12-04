@@ -487,8 +487,8 @@ pub(crate) mod kernel_test_domain_ports {
     pub(crate) fn install(host_ctx: &Arc<WasmHostContext>) {
         let ws: Arc<dyn WsPorts> = Arc::new(TestWsPorts::new(host_ctx.clone()));
         host_ctx.set_domain_ports(
-            wasmnest_server_websocket::plugin_binding::DOMAIN,
-            Arc::new(Arc::clone(&ws)) as Arc<dyn Any + Send + Sync>,
+            wasmnest_server_websocket::plugin_binding::PORTS_KEY,
+            Arc::clone(&ws),
         );
         wasmnest_server_websocket::plugin_binding::install_ports(ws);
 
@@ -496,8 +496,8 @@ pub(crate) mod kernel_test_domain_ports {
             ctx: host_ctx.clone(),
         });
         host_ctx.set_domain_ports(
-            wasmnest_server_http::plugin_binding::DOMAIN,
-            Arc::new(Arc::clone(&http)) as Arc<dyn Any + Send + Sync>,
+            wasmnest_server_http::plugin_binding::PORTS_KEY,
+            Arc::clone(&http),
         );
         wasmnest_server_http::plugin_binding::install_ports(http);
     }

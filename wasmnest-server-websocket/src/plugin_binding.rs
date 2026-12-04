@@ -46,7 +46,7 @@
 use crate::wire::{owned_topic, PERMISSION_WS_CLIENT, PERMISSION_WS_SERVER, WS_CLOSE, WS_ERROR, WS_OPEN};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -66,7 +66,7 @@ use wasmnest_server_base::error_boundary::spawn_with_error_boundary;
 use wasmtime::component::{bindgen, Linker};
 
 use crate::endpoint::EndpointAuth;
-use crate::plugin_binding::ports::{block_on, FrameDispatch, WsFrameTarget, WsPorts};
+use crate::plugin_binding::ports::{block_on, WsFrameTarget, WsPorts};
 use crate::registry::WsSessionRegistry;
 
 /// 宿主能力端口（边界层；见 [`ports`] 模块文档）
@@ -126,11 +126,8 @@ struct ClientEntry {
 /// 全局连接表（句柄 → 连接；句柄带 owner，回收只碰本人）
 static CLIENTS: LazyLock<Mutex<HashMap<String, ClientEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// 未导出 `events-ws` 的插件被丢弃的消息帧计数（core-monitor 之外的本地可见性）
-static WS_FRAMES_DROPPED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// 已就「未导出 events-ws」告警过的插件（首次 warn，后续 debug，防刷屏）
-static WS_DROP_WARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+// 降级计数 / 告警标记的持有者已上移地基层（`wasmnest_server_base::ws_frame`，
+// issue #17）：内核的总线插座与本源函数结算同一套语义，两处共用一份计数。
 
 // ==================== 配置 ====================
 
@@ -780,15 +777,8 @@ pub fn purge_for_plugin(plugin_id: &str, ports: &Arc<dyn WsPorts>) -> usize {
         purged += closed;
     }
 
-    // 降级计数/告警标记随属主回收，避免插件重载后残留旧计数
-    WS_FRAMES_DROPPED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(plugin_id);
-    WS_DROP_WARNED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(plugin_id);
+    // 降级计数/告警标记随属主回收，避免插件重载后残留旧计数（计数本体在地基层）
+    wasmnest_server_base::ws_frame::clear(plugin_id);
     if purged > 0 {
         tracing::info!(plugin_id = %plugin_id, connections = purged, "ws plugin resources purged");
     }
@@ -986,10 +976,60 @@ pub async fn deliver_endpoint_frame(
     .await;
 }
 
+/// 把本域端口包装成**中立窄出口**（`server_base::ports::EndpointFrameSink`，issue #17）
+///
+/// ## 为什么需要这层包装
+///
+/// 内核的总线插座 `HostBusPort` 要在 `BusPort::deliver_endpoint_frame` 里回灌端点帧，
+/// 但它不能持有本域端口类型（那会把 `wasmnest-server-websocket` 拽成内核的无条件
+/// 依赖——移动端解析图因此传递拉入 actix/rusqlite）。`server-base` 里的
+/// [`wasmnest_server_base::ports::EndpointFrameSink`] 只表达「投一帧到某端点对端」
+/// 这一件事，适配器**留在能力域**（降级语义与丢弃计数是域内知识）。
+///
+/// 端宿主装配总线端口时这样注入：
+///
+/// ```ignore
+/// HostBusPort::new(bus, wasmnest_server_websocket::plugin_binding::endpoint_frame_sink(ws_ports))
+/// ```
+///
+/// ## 同步驱动
+///
+/// 内核的 `BusPort::deliver_endpoint_frame` 是 async，但端口 choke point 在宿主的
+/// **同步**总线上；本适配器复用能力域既有的 `block_on`（走宿主 `block_on_any`
+/// 实现，多线程运行时 `block_in_place` / current_thread ambient 兜底），与
+/// `plugin/ws.rs` 的域函数同一份桥，不复制第二份。
+///
+/// 降级语义与 [`deliver_endpoint_frame`] 逐字一致：未导出 → 丢弃 + 首次 warn +
+/// 计数；投递器未注入 → 只记 debug；投递失败 → error 日志由本域统一落。
+pub fn endpoint_frame_sink(ports: Arc<dyn WsPorts>) -> Arc<dyn wasmnest_server_base::ports::EndpointFrameSink> {
+    Arc::new(WsEndpointFrameSink { ports })
+}
+
+/// [`endpoint_frame_sink`] 的载体
+struct WsEndpointFrameSink {
+    ports: Arc<dyn WsPorts>,
+}
+
+impl wasmnest_server_base::ports::EndpointFrameSink for WsEndpointFrameSink {
+    fn deliver_endpoint_frame(&self, owner: &str, endpoint_id: &str, client_id: &str, kind: &str, payload: Vec<u8>) {
+        let ports = Arc::clone(&self.ports);
+        let owner = owner.to_string();
+        let endpoint_id = endpoint_id.to_string();
+        let client_id = client_id.to_string();
+        let kind = kind.to_string();
+        ports::block_on(&self.ports, async move {
+            deliver_endpoint_frame(&ports, &owner, &endpoint_id, &client_id, &kind, payload).await
+        });
+    }
+}
+
 /// 共同投递语义（客户端域 / 服务端域唯一降级路径）
 ///
 /// 宿主投递器未注入（无头/测试的中间态）→ 仅记 debug，不计数也不 panic；
-/// 插件未导出 `events-ws` → 降级（丢弃 + 首次 warn + 计数，宿主不缓存）
+/// 插件未导出 `events-ws` → 降级（丢弃 + 首次 warn + 计数，宿主不缓存）。
+///
+/// 降级动作本体在 `wasmnest_server_base::ws_frame::settle`（issue #17：内核的
+/// 总线插座也结算同一套语义，两边必须共用一份计数与一份告警去重标记）。
 async fn dispatch_frame(
     ports: &Arc<dyn WsPorts>,
     plugin_id: &str,
@@ -998,63 +1038,15 @@ async fn dispatch_frame(
     payload: Vec<u8>,
 ) {
     let label = target.label();
-    match ports.dispatch_frame(plugin_id, target, kind, payload) {
-        FrameDispatch::Delivered => {}
-        FrameDispatch::NotExported => record_dropped_frame(plugin_id, &label),
-        FrameDispatch::Unavailable => {
-            tracing::debug!(
-                plugin_id = %plugin_id,
-                target = %label,
-                "ws frame dispatch skipped: message bus dispatcher not set"
-            );
-        }
-        FrameDispatch::Failed(e) => {
-            // trap 等投递失败由宿主统一记录并触发重载，此处只补上下文
-            tracing::error!(
-                plugin_id = %plugin_id,
-                target = %label,
-                error = %e,
-                "ws frame dispatch failed"
-            );
-        }
-    }
+    let outcome = ports.dispatch_frame(plugin_id, target, kind, payload);
+    wasmnest_server_base::ws_frame::settle(plugin_id, &label, outcome);
 }
 
-/// 未导出 `events-ws`：丢弃 + 首次 `warn!` + 计数（宿主不缓存）
-fn record_dropped_frame(plugin_id: &str, handle: &str) {
-    let total = {
-        let mut counters = WS_FRAMES_DROPPED.lock().unwrap_or_else(|e| e.into_inner());
-        let counter = counters.entry(plugin_id.to_string()).or_insert(0);
-        *counter += 1;
-        *counter
-    };
-    let first = {
-        let mut warned = WS_DROP_WARNED.lock().unwrap_or_else(|e| e.into_inner());
-        warned.insert(plugin_id.to_string())
-    };
-    // 结构化字段：plugin_id 为字段而非消息拼接
-    if first {
-        tracing::warn!(
-            plugin_id = %plugin_id,
-            handle = %handle,
-            dropped_total = total,
-            "ws frame dropped: plugin exports no events-ws (frames are not buffered); subscribe state events via host-bus and query snapshots for self-healing"
-        );
-    }
-    // 后续每帧**不打日志**：这是按帧触发的丢弃路径，高频流下逐帧 debug 即风暴
-    // （与 bus 投递 / fs 放行同一类）。累计量在上面的首次 warn 里带出，
-    // 精确计数经 `dropped_frame_count` 读（本模块测试与排障用）。
-}
-
-/// 该插件的消息帧丢弃计数（对外诊断面；core-monitor / 排障 / 测试取用）
-pub fn dropped_frame_count(plugin_id: &str) -> u64 {
-    WS_FRAMES_DROPPED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(plugin_id)
-        .copied()
-        .unwrap_or(0)
-}
+/// 未导出 `events-ws` 的丢弃记录 / 计数（**唯一实现**在地基层，见模块文档）
+///
+/// 再导出保持既有路径（`plugin_binding::{record_dropped_frame, dropped_frame_count}`）
+/// 与既有诊断面不动。
+pub use wasmnest_server_base::ws_frame::{dropped_frame_count, record_dropped_frame};
 
 /// 发布状态事件到插件消息总线（发送者 = `"host"`；订阅侧按精确 topic 分发）
 ///
@@ -1148,6 +1140,11 @@ inventory::submit! {
 /// 引用它。
 pub const DOMAIN: &str = "websocket";
 
+/// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+#[cfg(feature = "common-host")]
+pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn ports::WsPorts> =
+    wasmnest_host_kit::ports::PortKey::new(DOMAIN);
+
 /// 停用期回调：回收本插件的全部 WS 资源（出站连接 + 服务端端点 + 在线客户端）
 ///
 /// 适配器：域内 [`purge_for_plugin`] 返回回收计数（关停面要用），而钩子契约是
@@ -1203,12 +1200,8 @@ pub use ports::install_ports;
 /// 依赖 `WasmPluginState`（host-kit 类型），随 `common-host` feature 编译。
 #[cfg(feature = "common-host")]
 pub fn ports_for(state: &WasmPluginState) -> Arc<dyn WsPorts> {
-    match state
-        .host
-        .domain_ports(DOMAIN)
-        .and_then(wasmnest_host_kit::ports::downcast_domain_ports::<Arc<dyn WsPorts>>)
-    {
-        Some(ports) => Arc::clone(&ports),
+    match wasmnest_host_kit::ports::domain_ports(state.host.as_ref(), PORTS_KEY) {
+        Some(ports) => ports,
         None => ports::ports(),
     }
 }
@@ -1267,7 +1260,7 @@ impl wasmnest::ws::host_websocket::Host for WasmPluginState {
 /// `host-websocket-server`（桌面扩展服务端域）的 `impl Host`
 /// 已迁桌面宿主 `src-tauri/src/plugin/ws.rs`（路径 B 模块 `ws-server`）——
 /// 本模块不再生成/实现该 trait；引擎 API（`ws_*` 域函数）仍住本 crate，
-/// 被服务器自身（`conn` / `websocket_manager` / 路由）与宿主 e2e 消费。
+/// 被服务器自身（`conn` / 注册表 / 路由）与宿主 e2e 消费。
 
 #[cfg(test)]
 mod tests;

@@ -51,6 +51,11 @@ pub const MODULE_ABI_MIN: u32 = 1;
 /// 能力域名（宿主上下文里的键；`HostPorts::domain_ports`）
 pub const DOMAIN: &str = "stt";
 
+/// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+#[cfg(feature = "common-host")]
+pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn ports::SttPorts> =
+    wasmnest_host_kit::ports::PortKey::new(DOMAIN);
+
 /// 装配端口与引擎的便捷入口（无头测试 / 最小宿主用）
 pub fn install<P: ports::SttPorts + 'static>(ports: P, hub: std::sync::Arc<crate::hub::SttHub>) {
     ports::install_ports(std::sync::Arc::new(ports));
@@ -134,10 +139,8 @@ bindgen!({
 /// 取本插件实例该用的端口：**实例级优先**，未装配则回落到进程级装配
 #[cfg(feature = "common-host")]
 pub fn ports_for(state: &WasmPluginState) -> std::sync::Arc<dyn ports::SttPorts> {
-    match state.host.domain_ports(DOMAIN).and_then(
-        wasmnest_host_kit::ports::downcast_domain_ports::<std::sync::Arc<dyn ports::SttPorts>>,
-    ) {
-        Some(ports) => std::sync::Arc::clone(&ports),
+    match wasmnest_host_kit::ports::domain_ports(state.host.as_ref(), PORTS_KEY) {
+        Some(ports) => ports,
         None => ports::ports(),
     }
 }

@@ -821,6 +821,11 @@ inventory::submit! {
 /// 能力域名（宿主上下文里的键；[`wasmnest_host_kit::ports::HostPorts::domain_ports`]）
 pub const DOMAIN: &str = "peer";
 
+/// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+#[cfg(feature = "common-host")]
+pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn PeerPorts> =
+    wasmnest_host_kit::ports::PortKey::new(DOMAIN);
+
 /// 装配端口的便捷入口（宿主开机期调用）
 pub fn install<P: PeerPorts + 'static>(ports: P) {
     ports::install_ports(Arc::new(ports));
@@ -843,12 +848,8 @@ pub use ports::install_ports;
 /// 依赖 `WasmPluginState`（host-kit 类型），随 `common-host` feature 编译。
 #[cfg(feature = "common-host")]
 fn ports_for(state: &WasmPluginState) -> Arc<dyn PeerPorts> {
-    match state
-        .host
-        .domain_ports(DOMAIN)
-        .and_then(wasmnest_host_kit::ports::downcast_domain_ports::<Arc<dyn PeerPorts>>)
-    {
-        Some(ports) => Arc::clone(&ports),
+    match wasmnest_host_kit::ports::domain_ports(state.host.as_ref(), PORTS_KEY) {
+        Some(ports) => ports,
         None => ports::ports(),
     }
 }

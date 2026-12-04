@@ -20,6 +20,13 @@ use url::Url;
 use crate::error::BrowserError;
 use crate::model::WaitUntil;
 
+/// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+///
+/// 随 `common-host` 编译：`wasmnest-host-kit` 只在绑定层引入（默认形态零 kit）。
+#[cfg(feature = "common-host")]
+pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn BrowserPorts> =
+    wasmnest_host_kit::ports::PortKey::new(crate::MODULE_NAME);
+
 /// 后端渲染结果：状态、最终 URL 与页面脚本返回的 JSON 文本
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedPage {
