@@ -279,6 +279,58 @@ pub fn downcast_host_mut<P: 'static>(ports: &mut dyn HostPorts) -> &mut P {
         ),
     }
 }
+/// 「实例级缺席 → 进程级装配」兜底的**显式登记表**（issue #19 第三条）
+///
+/// ## 为什么允许兜底
+///
+/// 端宿主开机期同时装两条通道：实例级（`PortKey` 槽，与本插件实例同一份上下文
+/// 绑定）与进程级（`<域>::install_ports`，与进程同生命周期，供传输面 / 端点通道 /
+/// 引擎内部等**没有宿主上下文**的调用方使用）。实例级缺席时回落到进程级仍指向
+/// **同一份 adapter**，不会读到别人的权限管理器或总线，故保留；两条都缺席时该域
+/// `ports()` **panic 并点名**（fail-visible），不会静默降级成空实现。
+///
+/// ## 登记要求
+///
+/// 未登记在此的域**不得**回落到进程级：一个不在表里的域若出现 `None => ports::ports()`
+/// 形态，说明它的端口语义与「单例适配器」不同构（可能带实例状态），回落会静默错绑。
+/// 新增域时必须在这里登记 + 写明理由（复审可见）。
+///
+/// 判据：`src/ports.rs` 的 `process_fallback_domains_are_sorted_and_unique` 单测。
+pub const PROCESS_FALLBACK_DOMAINS: &[(&str, &str)] = &[
+    (
+        "audio",
+        "桌面音频采集端口：采集线程走进程级 hub，实例级只补权限判定面",
+    ),
+    (
+        "browser",
+        "渲染后端进程与端口随进程单例（sidecar 句柄），实例级只补闸门",
+    ),
+    (
+        "http",
+        "出站代理 adapter 无实例状态（权限判定在域函数入参里）",
+    ),
+    (
+        "peer",
+        "对等网络引擎状态随进程（libp2p swarm 单例），端口只做请求转发",
+    ),
+    (
+        "pty",
+        "PTY 会话表与读线程随进程，端口只做权限判定与宿主 IO 转发",
+    ),
+    (
+        "stt",
+        "本地识别引擎（模型缓存 / 任务表）随进程单例，端口只转发宿主事实",
+    ),
+    (
+        "tunnel",
+        "隧道管理器随进程单例（服务引用计数），端口只转发宿主事实",
+    ),
+    (
+        "websocket",
+        "出站连接表 / 服务端端点表随进程，端口只做权限判定与帧投递",
+    ),
+];
+
 // ==================== 强类型端口槽判据（issue #19） ====================
 //
 // 三条路径必须各有用例：错名 / 错型 / 重复装配。前两条在**编译期**被 `PortKey<T>`
@@ -353,6 +405,22 @@ mod typed_slot_tests {
         let slots = DomainPortSlots::new();
         slots.install(KEY_A, Arc::new(A) as Arc<dyn PortA>);
         slots.install(KEY_A, Arc::new(A) as Arc<dyn PortA>);
+    }
+
+    /// 兜底登记表：域名升序且不重复（复审可比对；新增域必须登记理由）
+    #[test]
+    fn process_fallback_domains_are_sorted_and_unique() {
+        let domains: Vec<&str> = PROCESS_FALLBACK_DOMAINS.iter().map(|(d, _)| *d).collect();
+        let mut sorted = domains.clone();
+        sorted.sort_unstable();
+        assert_eq!(domains, sorted, "登记表必须按域名升序（便于逐条对表）");
+        let mut deduped = domains.clone();
+        deduped.dedup();
+        assert_eq!(domains, deduped, "登记表不得重复登记同一域");
+        for (domain, reason) in PROCESS_FALLBACK_DOMAINS {
+            assert!(!reason.trim().is_empty(), "域 `{domain}` 必须写明兜底理由");
+        }
+        assert!(domains.contains(&"websocket") && domains.contains(&"http"));
     }
 
     /// 回收后可以重装（无头测试在用例内换端口的口径）
