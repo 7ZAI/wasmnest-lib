@@ -77,6 +77,35 @@ fn register_endpoint_rejects_bad_config() {
     assert_eq!(registry::count_by_owner(&plugin), 0, "失败零副作用");
 }
 
+/// 静态文件伺服声明经 `register-endpoint` 落地 + 声明面约束 fail-visible
+#[test]
+fn register_endpoint_file_serve_declaration_round_trips() {
+    let ports = granting();
+    let plugin = test_plugin(&format!("fs-{}", uuid::Uuid::new_v4()));
+
+    // 合法声明：别名 + none 档 + fileServe → 条目携带声明
+    let endpoint_id = http_register_endpoint(
+        &as_ports(&ports),
+        &plugin,
+        r#"{"path":"terminal-bg","host":"/static/terminal-bg","auth":"none","fileServe":{"filePrefix":"terminal_bg","extensions":["png","jpg"],"maxBytes":10485760}}"#,
+    )
+    .expect("valid file serve declaration");
+    let entry = registry::get(&endpoint_id).expect("entry in table");
+    assert_eq!(entry.file_serve.as_ref().unwrap().file_prefix, "terminal_bg");
+    assert_eq!(entry.file_serve.as_ref().unwrap().max_bytes, 10_485_760);
+    purge_for_plugin(&plugin);
+
+    // 声明但别名不在 /static/ 面 → fail-visible
+    let err = http_register_endpoint(
+        &as_ports(&ports),
+        &plugin,
+        r#"{"path":"x","host":"/api/x","auth":"none","fileServe":{"filePrefix":"f","extensions":["png"],"maxBytes":1}}"#,
+    )
+    .expect_err("alias outside static surface");
+    assert!(err.contains("/static/"), "got: {err}");
+    assert_eq!(registry::count_by_owner(&plugin), 0, "失败零副作用");
+}
+
 /// 入站方向零改动：未记录任何网络授权时，`register-endpoint` 仍照旧注册成功
 /// （出站策略只管出站方向）
 #[test]

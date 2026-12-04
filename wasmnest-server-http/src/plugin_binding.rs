@@ -82,6 +82,10 @@ struct EndpointRegistrationConfig {
     /// 认证档位："jwt"（缺省，最严）| "none"（免凭证）
     #[serde(default)]
     auth: Option<String>,
+    /// 静态文件伺服声明（host 别名端点直接伺服应用数据目录内的匹配文件；
+    /// 约束：无 host 别名 / 非 none 档 / 别名不在 /static/ 面 / 非 GET 均 fail-visible）
+    #[serde(default)]
+    file_serve: Option<crate::registry::FileServeDecl>,
 }
 
 /// 注册插件 HTTP 端点（WIT `host-http.register-endpoint`，ABI v29 服务端域）
@@ -103,7 +107,14 @@ pub fn http_register_endpoint(
     // 未定义取值报错，绝不静默降级为较宽档位
     let auth = EndpointAuth::parse_with(config.auth.as_deref(), EndpointAuth::Jwt)
         .map_err(|e| format!("http register-endpoint: {e}"))?;
-    let entry = crate::registry::register(plugin_id, &config.path, config.host.as_deref(), &config.methods, auth)?;
+    let entry = crate::registry::register(
+        plugin_id,
+        &config.path,
+        config.host.as_deref(),
+        &config.methods,
+        auth,
+        config.file_serve.as_ref(),
+    )?;
     Ok(entry.endpoint_id)
 }
 

@@ -625,7 +625,7 @@ mod tests {
 
         let owner = "com.example.t07-legacy-http";
         let path = "/api/plugin/com.example.t07-legacy-http/sessions";
-        crate::registry::register(owner, "/sessions", None, &[], EndpointAuth::Jwt).expect("测试端点注册失败");
+        crate::registry::register(owner, "/sessions", None, &[], EndpointAuth::Jwt, None).expect("测试端点注册失败");
         crypto::set_app_policy(owner, EncryptionPolicy::Required).unwrap();
 
         let chain = TrafficFilterChain::global();

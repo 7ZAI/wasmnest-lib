@@ -7,7 +7,7 @@ use crate::middleware::auth_gateway::auth_gateway;
 /// 注册一条测试别名（全局注册表跨用例共享：路径带用例唯一段）
 pub(super) fn register_test_alias(owner: &str, path: &str, host: &str, methods: &[&str], auth: EndpointAuth) {
     let methods: Vec<String> = methods.iter().map(|s| s.to_string()).collect();
-    registry::register(owner, path, Some(host), &methods, auth).expect("register test alias");
+    registry::register(owner, path, Some(host), &methods, auth, None).expect("register test alias");
 }
 
 pub(super) fn purge(owner: &str) {
@@ -211,6 +211,7 @@ pub(super) async fn plugin_required_response_keeps_existing_error_shape() {
         Some("/api/configs-shape"),
         &["GET".to_string()],
         EndpointAuth::Jwt,
+        None,
     )
     .expect("register");
     let resp = plugin_unavailable_response(&entry);
@@ -286,6 +287,43 @@ pub(super) async fn fallback_branch_leaves_the_payload_intact() {
     let body: Value = actix_web::test::read_body_json(resp).await;
     assert_eq!(body["echo"]["session_id"], "s-9");
     assert_eq!(body["echo"]["depth"], 3);
+    purge(owner);
+}
+
+/// 静态文件伺服路由接线（声明驱动）：未注册别名 404；已注册 fileServe 别名在无宿主
+/// 端口上下文（无头/单测）时属主激活不可判定 → 保守 404（fail-visible 语义）
+#[actix_web::test]
+pub(super) async fn static_file_route_serves_only_registered_aliases() {
+    let owner = "test-static-file";
+    let decl = registry::FileServeDecl {
+        file_prefix: "terminal_bg".to_string(),
+        extensions: vec!["png".to_string()],
+        max_bytes: 1024,
+    };
+    registry::register(
+        owner,
+        "terminal-bg",
+        Some("/static/terminal-bg"),
+        &[],
+        crate::wire::EndpointAuth::None,
+        Some(&decl),
+    )
+    .expect("register file serve alias");
+
+    let app = actix_web::test::init_service(actix_web::App::new().configure(crate::routes::configure_routes)).await;
+    use actix_service::Service;
+    // 未注册别名：404（不静默占用对外 URL 空间）
+    let resp = actix_web::test::TestRequest::get()
+        .uri("/static/not-registered")
+        .to_request();
+    let resp = app.call(resp).await.unwrap();
+    assert_eq!(resp.status(), actix_web::http::StatusCode::NOT_FOUND);
+    // 已注册 fileServe 别名：无端口上下文 → 保守 404
+    let resp = actix_web::test::TestRequest::get()
+        .uri("/static/terminal-bg")
+        .to_request();
+    let resp = app.call(resp).await.unwrap();
+    assert_eq!(resp.status(), actix_web::http::StatusCode::NOT_FOUND);
     purge(owner);
 }
 
