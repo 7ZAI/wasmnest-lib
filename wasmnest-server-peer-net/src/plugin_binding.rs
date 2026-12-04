@@ -823,8 +823,7 @@ pub const DOMAIN: &str = "peer";
 
 /// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
 #[cfg(feature = "common-host")]
-pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn PeerPorts> =
-    wasmnest_host_kit::ports::PortKey::new(DOMAIN);
+pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn PeerPorts> = wasmnest_host_kit::ports::PortKey::new(DOMAIN);
 
 /// 装配端口的便捷入口（宿主开机期调用）
 pub fn install<P: PeerPorts + 'static>(ports: P) {

@@ -74,14 +74,14 @@ impl UnitExecutor for HttpUnitExecutor {
         // adapter」，但不构造任何 adapter 对象、也不存在多上下文串库的可能。
         let ports: Arc<dyn HttpPorts> =
             match wasmnest_host_kit::ports::domain_ports(host_ctx.as_ref(), HTTP_PORTS_KEY) {
-            Some(ports) => ports,
-            None => {
-                return Err(format!(
-                    "host-http ports unavailable for `{owner}` task unit `http.fetch` — \
+                Some(ports) => ports,
+                None => {
+                    return Err(format!(
+                        "host-http ports unavailable for `{owner}` task unit `http.fetch` — \
                      the host must install its domain ports during boot"
-                ))
-            }
-        };
+                    ))
+                }
+            };
         // may_prompt = false：池线程绝不弹窗（与 fs 任务单元同款约束，见 egress 侧文档）
         match egress::http_fetch(&ports, owner, &params.to_string(), false) {
             Ok(opt) => Ok(opt.map(|v| serde_json::json!(v).to_string())),

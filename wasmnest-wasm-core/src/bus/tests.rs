@@ -11,7 +11,9 @@ use std::sync::mpsc::{Receiver, Sender};
 /// 内核测试二进制里直接以 [`BusBoundWsPorts::new`] 构造。出口类型是**地基层中立
 /// trait**（issue #17），内核不认识能力域端口类型。
 fn test_ws_ports_factory() -> Arc<
-    dyn Fn(&Arc<MessageBus>) -> Arc<dyn wasmnest_server_base::ports::EndpointFrameSink> + Send + Sync,
+    dyn Fn(&Arc<MessageBus>) -> Arc<dyn wasmnest_server_base::ports::EndpointFrameSink>
+        + Send
+        + Sync,
 > {
     Arc::new(|bus: &Arc<MessageBus>| Arc::new(crate::bus::BusBoundWsPorts::new(Arc::clone(bus))))
 }

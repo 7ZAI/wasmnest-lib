@@ -134,14 +134,7 @@ pub trait BusPort: Send + Sync {
 /// （丢弃 + 首次 warn + 计数）。**不得**静默吞掉帧而不留任何信号。
 pub trait EndpointFrameSink: Send + Sync + 'static {
     /// 投递一帧到插件的 `events-ws` 导出（保序由调用方串行保证）
-    fn deliver_endpoint_frame(
-        &self,
-        owner: &str,
-        endpoint_id: &str,
-        client_id: &str,
-        kind: &str,
-        payload: Vec<u8>,
-    );
+    fn deliver_endpoint_frame(&self, owner: &str, endpoint_id: &str, client_id: &str, kind: &str, payload: Vec<u8>);
 }
 
 // ==================== EventSink（前端事件） ====================

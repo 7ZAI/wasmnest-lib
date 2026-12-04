@@ -129,10 +129,7 @@ pub fn clear(plugin_id: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(plugin_id);
-    DROP_WARNED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(plugin_id);
+    DROP_WARNED.lock().unwrap_or_else(|e| e.into_inner()).remove(plugin_id);
 }
 
 #[cfg(test)]
@@ -141,10 +138,7 @@ mod tests {
 
     #[test]
     fn dispatch_result_maps_to_three_states() {
-        assert_eq!(
-            FrameDispatch::from_dispatch_result(Ok(true)),
-            FrameDispatch::Delivered
-        );
+        assert_eq!(FrameDispatch::from_dispatch_result(Ok(true)), FrameDispatch::Delivered);
         assert_eq!(
             FrameDispatch::from_dispatch_result(Ok(false)),
             FrameDispatch::NotExported

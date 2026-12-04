@@ -616,7 +616,10 @@ impl HostBusPort {
     /// AppContext → 装端口」，而总线在 `PluginHost` 构造时创建。装配期把总线钉死
     /// 的话，提前装配出来的那套端口会永远指向占位总线（插件订阅永收不到消息）；
     /// late-bound 让「早装的」与「晚装的」在总线就位后行为一致。
-    pub fn late_bound<F>(resolve: F, frame_sink_for: Arc<dyn Fn(&Arc<MessageBus>) -> Arc<dyn EndpointFrameSink> + Send + Sync>) -> Self
+    pub fn late_bound<F>(
+        resolve: F,
+        frame_sink_for: Arc<dyn Fn(&Arc<MessageBus>) -> Arc<dyn EndpointFrameSink> + Send + Sync>,
+    ) -> Self
     where
         F: Fn() -> Arc<MessageBus> + Send + Sync + 'static,
     {
