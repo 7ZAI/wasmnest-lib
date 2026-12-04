@@ -1,3 +1,4 @@
+
 package wasmnest:clipboard@0.0.1;
 // ======================================================================
 // 剪贴板域共享契约（唯一真源；ADR 0052 D2/D3 · domain-owned-contracts 票 04）
@@ -5,7 +6,8 @@ package wasmnest:clipboard@0.0.1;
 // 本文件是 `host-clipboard` 的单一事实源：
 // - 双端 `compose.json` 的 caps.clipboard 直接指向本文件（pty 先例推广）；
 // - 有实现两端底层机制不同、且都只有几行宿主代码，故本域没有共享引擎，
-//   按 ADR 0052 D2/D4 用**轻量契约房**（`wasmnest-clipboard-engine`）承载；
+//   按 ADR 0052 D2/D4 用**轻量契约房**（`wasmnest-os-contract` 的
+//   `wit/clipboard.wit`）承载；
 //   实现按端住宿主（桌面 / 移动各自 `src-tauri/src/plugin/clipboard.rs`）。
 //
 // ## 功能级口径（票 04 统一）

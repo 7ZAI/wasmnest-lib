@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "wasmnest-notify-engine"
+name = "wasmnest-os-contract"
 version = "0.0.1"
