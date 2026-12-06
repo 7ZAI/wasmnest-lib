@@ -583,6 +583,44 @@ pub struct PluginContributes {
     /// [`PluginManifest::check_global_entry_permission`]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub global_entries: Vec<GlobalEntryContribution>,
+    /// 全局浮层声明（壳级常驻悬浮球；`ui:globalEntry` 权限门控）
+    ///
+    /// 双端同形：壳负责开关、位置持久化与装载应用导出的 `mountOverlay`，
+    /// 浮球外观与点击行为归应用。装载期一致性检查见
+    /// [`PluginManifest::check_global_entry_permission`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_overlay: Option<GlobalOverlayContribution>,
+}
+
+/// 全局浮层声明（`contributes.globalOverlay` 条目）
+///
+/// 只登记 id / title / glyph / icon / order / ballSize；浮层实现由应用包导出
+/// `mountOverlay`，壳按声明装载。一个应用至多声明一个浮球；多应用同时声明时
+/// 壳按 `order` 最小者装载，其余抑制。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalOverlayContribution {
+    /// 声明 id（同一应用内唯一，参与壳偏好键）
+    pub id: String,
+    /// 显示标题
+    pub title: String,
+    /// 壳内置图标名（设置卡用）；具体词表由各端壳定义
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    /// 应用自带图标文件名（壳回退用）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 排序权重（小者靠前；缺省 100，与双端壳排序同口径）
+    #[serde(default = "default_global_overlay_order")]
+    pub order: i32,
+    /// 浮球直径（px；缺省 52，与双端壳渲染同口径）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ball_size: Option<f64>,
+}
+
+/// 浮层缺省排序权重（与双端壳的 `order ?? 100` 一致）
+fn default_global_overlay_order() -> i32 {
+    100
 }
 
 /// 自定义监控面板声明
@@ -1279,15 +1317,17 @@ impl PluginManifest {
             .map(|(_, value)| value.as_str())
     }
 
-    /// 全局入口权限一致性检查
+    /// 全局入口 / 浮层权限一致性检查
     ///
-    /// `contributes.globalEntries` 是 `ui:globalEntry` 门控的纯 manifest 贡献面：
-    /// 声明了入口却没持有权限 = 清单配置缺口。装载期 **warn 不阻断**——壳前端按
-    /// 权限过滤渲染（未声明权限 / 停用 / 用户关闭即消失），本检查让缺口在日志里
-    /// 点名（fail-visible，不静默返回空），与既定口径「任何机制缺失 → 点名缺
-    /// 什么 + 给出路」一致。
+    /// `contributes.globalEntries` 与 `contributes.globalOverlay` 都是
+    /// `ui:globalEntry` 门控的纯 manifest 贡献面：声明了入口 / 浮层却没持有权限
+    /// = 清单配置缺口。装载期 **warn 不阻断**——壳前端按权限过滤渲染（未声明权限 /
+    /// 停用 / 用户关闭即消失），本检查让缺口在日志里点名（fail-visible，不静默
+    /// 返回空），与既定口径「任何机制缺失 → 点名缺什么 + 给出路」一致。
     pub fn check_global_entry_permission(&self) {
-        if self.contributes.global_entries.is_empty() {
+        let entry_count = self.contributes.global_entries.len();
+        let has_overlay = self.contributes.global_overlay.is_some();
+        if entry_count == 0 && !has_overlay {
             return;
         }
         let authorized = self
@@ -1297,8 +1337,9 @@ impl PluginManifest {
         if !authorized {
             tracing::warn!(
                 plugin_id = %self.id,
-                entry_count = self.contributes.global_entries.len(),
-                "[PluginLoader] 应用声明了 contributes.globalEntries 但未持有 {} 权限：全局入口不会渲染（在 manifest permissions 里补声明即可恢复）",
+                entry_count,
+                has_overlay,
+                "[PluginLoader] 应用声明了 contributes.globalEntries / globalOverlay 但未持有 {} 权限：全局入口与浮层不会渲染（在 manifest permissions 里补声明即可恢复）",
                 PERMISSION_UI_GLOBAL_ENTRY
             );
         }
@@ -1347,6 +1388,46 @@ mod global_entry_tests {
         assert!(value["contributes"].get("globalEntries").is_none());
     }
 
+    /// `contributes.globalOverlay` 的 camelCase wire 形状与缺省（order 缺省 100）
+    #[test]
+    fn global_overlay_wire_shape_and_defaults() {
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "contributes": {
+                    "globalOverlay": {
+                        "id": "nest", "title": "Nest", "glyph": "sparkles", "ballSize": 52
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let overlay = manifest
+            .contributes
+            .global_overlay
+            .as_ref()
+            .expect("globalOverlay 应反序列化");
+        assert_eq!(overlay.id, "nest");
+        assert_eq!(overlay.title, "Nest");
+        assert_eq!(overlay.glyph.as_deref(), Some("sparkles"));
+        assert_eq!(overlay.order, 100, "缺省 order = 100");
+        assert_eq!(overlay.ball_size, Some(52.0));
+        assert!(overlay.icon.is_none());
+
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(value["contributes"]["globalOverlay"]["id"], "nest");
+        assert_eq!(value["contributes"]["globalOverlay"]["order"], 100);
+        assert_eq!(value["contributes"]["globalOverlay"]["ballSize"], 52.0);
+    }
+
+    /// 未声明浮层：wire 形状不出现 `globalOverlay` 键（旧 manifest 零迁移）
+    #[test]
+    fn absent_global_overlay_omitted_from_wire() {
+        let manifest = PluginManifest::default();
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert!(value["contributes"].get("globalOverlay").is_none());
+    }
+
     /// 权限一致性检查：声明入口但未持权 / 已持权两条路径都走通（warn 不阻断）
     #[test]
     fn check_global_entry_permission_both_paths() {
@@ -1364,6 +1445,25 @@ mod global_entry_tests {
             ..without
         };
         with.check_global_entry_permission(); // 已持权：静默路径，不 panic
+    }
+
+    /// 浮层同样纳入权限一致性检查：未持权 warn、持权静默
+    #[test]
+    fn check_global_overlay_permission_both_paths() {
+        let without: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "contributes": { "globalOverlay": { "id": "nest", "title": "Nest" } }
+            }"#,
+        )
+        .unwrap();
+        without.check_global_entry_permission();
+
+        let with = PluginManifest {
+            permissions: vec![PERMISSION_UI_GLOBAL_ENTRY.to_string()],
+            ..without
+        };
+        with.check_global_entry_permission();
     }
 }
 
