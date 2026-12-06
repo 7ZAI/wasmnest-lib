@@ -223,6 +223,7 @@ pub(crate) struct OptionalExports {
     pub(crate) on_ws_client_message:
         Option<wasmtime::component::TypedFunc<(String, String, String, Vec<u8>), ()>>,
     pub(crate) on_task_event: Option<wasmtime::component::TypedFunc<(String,), ()>>,
+    pub(crate) on_worker_event: Option<wasmtime::component::TypedFunc<(String,), ()>>,
 }
 
 /// 已加载的组件形态 WASM 插件（阶段 C 后唯一形态）
@@ -393,6 +394,7 @@ impl LoadedWasmPlugin {
             on_ws_message: state.on_ws_message,
             on_ws_client_message: state.on_ws_client_message,
             on_task_event: state.on_task_event,
+            on_worker_event: state.on_worker_event,
         }
     }
 
@@ -535,6 +537,20 @@ impl LoadedWasmPlugin {
                     .ok()
             });
         store.data_mut().on_task_event = on_task_event;
+
+        // 动态探测可选导出 events-worker#on-worker-event（worker job 终态回调）。
+        // 语义同 events-task：未导出 → None，该插件提交的 worker job 终态事件
+        // 丢弃 + warn（宿主不缓存——事件直载输出，没有可回查的快照）。
+        // 同样必须用 ItemName 路径语法（`iface.func` 点号），理由同 events-ws
+        let on_worker_event = crate::contract::export_item("events-worker", "on-worker-event")
+            .parse::<wasmtime::component::wit_parser::ItemName>()
+            .ok()
+            .and_then(|item| {
+                instance
+                    .get_typed_func::<(String,), ()>(&mut *store, &item)
+                    .ok()
+            });
+        store.data_mut().on_worker_event = on_worker_event;
         Ok(())
     }
 
@@ -875,6 +891,26 @@ impl LoadedWasmPlugin {
                 .await
         })
         .map_err(|e| engine::trapped(&self.store, "on_task_event", e))?;
+        Ok(true)
+    }
+
+    /// 调用插件的 worker job 终态事件导出（可选导出动态探测）
+    ///
+    /// 返回 `Ok(true)` = 已投递；`Ok(false)` = 该回调未导出——终态事件丢弃 +
+    /// warn（宿主不缓存）。无返回值（观察型回调，同 `on_task_event`）。
+    pub fn on_worker_event(&mut self, event_json: &str) -> crate::Result<bool> {
+        let _timer = self.track_call();
+        // 燃料续费：不经 exports()，须自带续费
+        self.refill_call_fuel()?;
+        // 句柄是 `Copy`：先取出来再调用，避免与 `&mut self.store` 的借用冲突
+        let Some(func) = self.store.data().on_worker_event else {
+            return Ok(false);
+        };
+        block_on_async(async {
+            func.call_async(&mut self.store, (event_json.to_string(),))
+                .await
+        })
+        .map_err(|e| engine::trapped(&self.store, "on_worker_event", e))?;
         Ok(true)
     }
 

@@ -320,6 +320,10 @@ impl PluginHost {
             /// manifest `contributes.wsEndpoints`——在激活成功阶段登记进宿主
             /// WS 端点注册表（声明驱动的静态路由，expand 阶段与旧硬编码分发并存）
             ws_endpoints: Vec<crate::manifest::WsEndpointContribution>,
+            /// manifest `workers` 块 + 插件包目录：激活时登记进 worker 调度器
+            /// （worker 私属于声明插件，声明随激活生效、随停用撤销）
+            workers: Vec<crate::manifest::WorkerDecl>,
+            extension_path: String,
         }
         let plan = {
             let mut plugins = self.plugins.write().await;
@@ -431,6 +435,8 @@ impl PluginHost {
                 kind: loaded.manifest.kind,
                 dependencies: loaded.manifest.dependencies.clone(),
                 ws_endpoints: loaded.manifest.contributes.ws_endpoints.clone(),
+                workers: loaded.manifest.workers.clone(),
+                extension_path: loaded.extension_path.clone(),
             }
         };
 
@@ -533,6 +539,14 @@ impl PluginHost {
                     plugin_id
                 )));
             }
+
+            // worker 声明登记（无 workers 的插件登记空集，声明始终与 manifest 对齐）。
+            // 早于 guest `activate()`：activate 内提交的 job 已可寻址；上一代实例
+            // 提交的在途 job 随登记一并撤销——新实例不认识旧 job。
+            self.wasm_runtime.workers().declare(
+                plugin_id,
+                crate::manager::worker::WorkerSet::new(&plan.extension_path, plan.workers),
+            );
 
             match self.call_guest(plugin_id, GuestOp::Activate).await {
                 Ok(GuestReply::Code(0)) => {
@@ -812,6 +826,10 @@ impl PluginHost {
                 );
             }
         }
+
+        // worker 声明撤销：在途 job 标记取消且不再投递（主插件实例正在拆除，
+        // 终态事件没有消费方）
+        self.wasm_runtime.workers().forget(plugin_id);
 
         // mDNS 基础能力服务：插件停用即回收其全部浏览 + 广播句柄
         // （只碰本人）。**此后走自报钩子**（见下方

@@ -109,6 +109,7 @@ pub(crate) use crate::manager::runtime::wasi::resolve_preopen_dirs;
 pub(crate) use crate::config::plugin_debug_mode;
 use crate::config::CoreConfig;
 
+use crate::manager::worker::{WorkerRuntimeHandles, WorkerScheduler};
 use crate::storage::PluginStorage;
 // 本模块即其落点（`mod engine` 声明见文件头）；Engine 构建面（build_engine_config
 // 等纯函数）亦在其中——桌面为真源、移动侧消费同一份。`tests/engine_config.rs`
@@ -238,6 +239,13 @@ pub struct WasmRuntime {
     guest_events: Arc<
         std::sync::RwLock<Arc<dyn crate::manager::runtime::guest_events::GuestEventDispatcher>>,
     >,
+    /// worker 调度器（插件内嵌 worker 的受理 / 执行 / 终态投递）
+    ///
+    /// 每个运行时壳一份。worker 与主插件共用同一个 Engine（栈上限 / 内存预留 /
+    /// 燃料开关随同一份引擎配置），worker linker 只注册 WASI。宿主经
+    /// [`WasmHostContext::set_worker_scheduler`] 把它注入宿主上下文之后，
+    /// `host-worker` 入口才可用。
+    workers: Arc<WorkerScheduler>,
 }
 
 /// 引擎定制钩子：宿主在**内核自身设置之后**、`Engine::new` **之前**拿到裸
@@ -402,6 +410,12 @@ impl WasmRuntime {
         // 运行期 `set_config` 改不动（见 set_config 的 warn）
         component::add_to_linker(&mut linker, &core_config.wasi)?;
 
+        // worker linker：只注册 WASI（p2/p3 面随同一份配置）。与主插件 linker 分开
+        // 装配——worker 是零宿主 import 的纯计算组件，携带宿主 import 的产物在实例化
+        // 期即失败，而不是从 job 线程调到只为插件调用线程写的宿主函数。
+        let mut worker_linker = wasmtime::component::Linker::new(&engine);
+        wasi::add_to_linker(&mut worker_linker, &core_config.wasi)?;
+
         // AOT 缓存目录：宿主 cache 目录（非插件目录，见结构体字段注释）。
         // 须在 app_handle move 进 FsAuthChecker 之前取出
         let aot_cache_dir = app_handle
@@ -434,19 +448,36 @@ impl WasmRuntime {
         #[cfg(feature = "desktop-assembly")]
         crate::manager::task::register_task_metrics_source(&monitor);
 
+        let config = Arc::new(std::sync::RwLock::new(core_config));
+        let workers = Arc::new(WorkerScheduler::new(WorkerRuntimeHandles {
+            engine: engine.clone(),
+            linker: worker_linker,
+            aot_cache_dir: aot_cache_dir.clone(),
+            config: config.clone(),
+        })?);
+
         Ok(Self {
             engine,
             linker,
             fs_auth,
             aot_cache_dir,
-            config: Arc::new(std::sync::RwLock::new(core_config)),
+            config,
             monitor,
             abi_policy,
             guest_events: Arc::new(std::sync::RwLock::new(Arc::new(
                 crate::manager::runtime::guest_events::UnwiredGuestEvents,
             )
                 as Arc<dyn crate::manager::runtime::guest_events::GuestEventDispatcher>)),
+            workers,
         })
+    }
+
+    /// worker 调度器句柄
+    ///
+    /// 宿主装配点把它注入 [`WasmHostContext::set_worker_scheduler`]，并在插件激活 /
+    /// 停用时登记 / 撤销各插件的 worker 声明。
+    pub fn workers(&self) -> &Arc<WorkerScheduler> {
+        &self.workers
     }
 
     /// 注入端专属 guest 事件派发器（生产在 `PluginHost::new` / 移动宿主

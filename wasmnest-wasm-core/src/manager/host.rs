@@ -134,6 +134,24 @@ impl WasmInstanceEntry {
         }
     }
 
+    /// 背压版调用：`event-loop` 模型下属主队列满时等待有空位，而不是拒绝
+    ///
+    /// 给不允许丢的投递用（worker 终态事件）。`mutex` 模型本来就等实例锁，与
+    /// [`Self::call_guest`] 同一条路径。
+    pub async fn call_guest_waiting(
+        &self,
+        op: GuestOp,
+    ) -> std::result::Result<GuestReply, GuestCallFailure> {
+        match &self.slot {
+            InstanceSlot::Mutex(instance) => {
+                call_mutex_blocking(self.meta.plugin_id.clone(), instance.clone(), op).await
+            }
+            InstanceSlot::Owner(owner) => {
+                owner.call_waiting(op).await.map_err(GuestCallFailure::new)
+            }
+        }
+    }
+
     /// 带超时兜底的 op 调用（能力转发专用；超时 = 有界失败，见
     /// [`CAPABILITY_FORWARD_TIMEOUT`]）
     fn call_op_with_timeout(&self, op: GuestOp) -> std::result::Result<GuestReply, String> {
@@ -400,6 +418,15 @@ impl OwnerFailureSink for HostOwnerFailureSink {
     }
 }
 
+/// guest 调用的入队策略：属主队列满时拒绝（默认的有界失败）还是等待
+#[derive(Clone, Copy)]
+enum QueuePolicy {
+    /// 队列满即显性失败
+    FailFast,
+    /// 队列满则等到有空位（不允许丢的投递）
+    Wait,
+}
+
 /// 插件宿主
 pub struct PluginHost {
     /// 已加载的插件
@@ -572,6 +599,9 @@ impl PluginHost {
         wasm_host_ctx.net_auth().set_monitor(wasm_runtime.monitor());
         // 对等网络上下文装配端口（整核抽出）：与 monitor 同构的两阶段注入
         wasm_host_ctx.set_peer_ctx_provider(peer_ctx_provider);
+        // worker 调度器（两阶段注入，同 monitor / task engine）：`host-worker` 入口经
+        // 宿主上下文取调度器，必须早于任何插件激活
+        wasm_host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());
 
         // 能力域端口装配（wasm-core 拆 lib 后）：mDNS / WS / peer-net /
         // HTTP / audio / stt 等域的实现已迁进能力 crate，其 `impl Host for
@@ -734,6 +764,29 @@ impl PluginHost {
         plugin_id: &str,
         op: GuestOp,
     ) -> std::result::Result<GuestReply, GuestCallFailure> {
+        self.call_guest_with(plugin_id, op, QueuePolicy::FailFast)
+            .await
+    }
+
+    /// 背压版统一门面：属主队列满时等待有空位
+    ///
+    /// worker 终态事件投递专用——事件直载输出、没有可回查的快照，丢弃即结果永久
+    /// 丢失。其余语义（失败恢复、实例缺失）同 [`Self::call_guest`]。
+    pub(crate) async fn call_guest_waiting(
+        &self,
+        plugin_id: &str,
+        op: GuestOp,
+    ) -> std::result::Result<GuestReply, GuestCallFailure> {
+        self.call_guest_with(plugin_id, op, QueuePolicy::Wait).await
+    }
+
+    /// [`Self::call_guest`] / [`Self::call_guest_waiting`] 的共用实现
+    async fn call_guest_with(
+        &self,
+        plugin_id: &str,
+        op: GuestOp,
+        queue: QueuePolicy,
+    ) -> std::result::Result<GuestReply, GuestCallFailure> {
         let Some(entry) = self.get_instance(plugin_id).await else {
             return Err(GuestCallFailure::new(crate::AppError::Plugin(format!(
                 "WASM plugin {} not found in loaded instances",
@@ -741,7 +794,11 @@ impl PluginHost {
             ))));
         };
         let kind = op.kind();
-        match entry.call_guest(op).await {
+        let called = match queue {
+            QueuePolicy::FailFast => entry.call_guest(op).await,
+            QueuePolicy::Wait => entry.call_guest_waiting(op).await,
+        };
+        match called {
             Ok(reply) => Ok(reply),
             Err(failure) => {
                 // `event-loop` 的实例级失败已由属主 sink 通知 + 调度重载，不重复；
@@ -1035,4 +1092,5 @@ mod tests {
     mod scaffold;
     mod scan_dedup_test;
     mod wasm_flow_test;
+    mod worker_dispatch_test;
 }

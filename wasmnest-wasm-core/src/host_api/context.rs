@@ -99,6 +99,26 @@ pub trait PluginServices: Send + Sync + 'static {
     /// （尽力而为，同 dispatch_process_done）。
     fn dispatch_task_event(&self, plugin_id: String, event: serde_json::Value);
 
+    /// 分发 worker job 终态事件到插件（host-worker）
+    ///
+    /// 由 worker 调度器的投递线程调用：经可选导出 `events-worker#on-worker-event`
+    /// 投递 `{ jobId, state, output? | error? }`。**调用阻塞到主插件消费**（主插件
+    /// 侧队列满则等待）——终态事件直载输出、没有可回查的快照，实现方不得改成
+    /// 队列满即丢弃。插件未导出该接口时事件丢弃 + warn；插件已停用 / 已卸载时
+    /// 调用失败仅记日志（同 `dispatch_task_event`）。
+    ///
+    /// 缺省实现只记 error 日志：宿主没接线时事件不会被静默吞掉。
+    fn dispatch_worker_event(&self, plugin_id: String, event: serde_json::Value) {
+        let job_id = event.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+        let state = event.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        tracing::error!(
+            plugin_id = %plugin_id,
+            job_id = %job_id,
+            state = %state,
+            "[host-worker] terminal event dropped: host did not wire dispatch_worker_event"
+        );
+    }
+
     /// 安装插件随包 CLI（host-app，v8）：复制到用户 bin 目录 + 注册 PATH（幂等）
     ///
     /// 源 = 插件包目录 `cli/<file-name>`（Windows 自动补 .exe）；
@@ -329,6 +349,10 @@ pub struct WasmHostContext {
     /// host-task 执行引擎（两阶段注入：PluginHost 构造后经 [`Self::set_task_engine`] 注入；
     /// host_api/task.rs 只依赖 [`TaskEngine`] 接口，不依赖 manager::task 具体实现）
     task_engine: Arc<RwLock<Option<Arc<dyn TaskEngine>>>>,
+    /// worker 调度器（两阶段注入：`WasmRuntime` 构造完成后由装配点经
+    /// [`Self::set_worker_scheduler`] 写入；`host-worker` 入口只经它受理 job，
+    /// 未注入即显性报错，不静默空转）
+    worker_scheduler: Arc<std::sync::RwLock<Option<Arc<crate::manager::worker::WorkerScheduler>>>>,
     /// 运行中进程注册表（host-process，v8）：run_id → 进程句柄
     ///
     /// 宿主侧 process 域实现（桌面 `src-tauri/src/plugin/process.rs`，
@@ -601,6 +625,7 @@ impl WasmHostContext {
             message_bus,
             plugin_services: Arc::new(RwLock::new(None)),
             task_engine: Arc::new(RwLock::new(None)),
+            worker_scheduler: Arc::new(std::sync::RwLock::new(None)),
             process_registry: Arc::new(ProcessRegistry::new()),
             api_registry,
             security,
@@ -689,6 +714,7 @@ impl WasmHostContext {
             message_bus,
             plugin_services: Arc::new(RwLock::new(None)),
             task_engine: Arc::new(RwLock::new(None)),
+            worker_scheduler: Arc::new(std::sync::RwLock::new(None)),
             process_registry: Arc::new(ProcessRegistry::new()),
             api_registry,
             security,
@@ -942,6 +968,25 @@ impl WasmHostContext {
     /// 获取 host-task 执行引擎引用（注入完成前返回 None）
     pub async fn task_engine(&self) -> Option<Arc<dyn TaskEngine>> {
         self.task_engine.read().await.clone()
+    }
+
+    /// 两阶段初始化：注入 worker 调度器（`WasmRuntime` 构造完成后由装配点调用）
+    ///
+    /// 必须在任何插件激活之前完成，否则 `host-worker.submit` / `cancel` 报
+    /// 「调度器未装配」fail-visible。
+    pub fn set_worker_scheduler(&self, scheduler: Arc<crate::manager::worker::WorkerScheduler>) {
+        *self
+            .worker_scheduler
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scheduler);
+    }
+
+    /// worker 调度器引用（注入完成前返回 None）
+    pub(crate) fn worker_scheduler(&self) -> Option<Arc<crate::manager::worker::WorkerScheduler>> {
+        self.worker_scheduler
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// 获取消息总线引用

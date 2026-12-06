@@ -47,3 +47,59 @@ pub(crate) fn artifact(target: &str, profile: &str, lib_name: &str) -> PathBuf {
         .join(profile)
         .join(format!("{lib_name}.wasm"))
 }
+
+/// 构建 `fixtures/<fixture>` 的 wasip2 组件产物并读回字节（缺 / 陈旧则重编）
+///
+/// 产物落共享夹具 target 的 `wasm32-wasip2/release/<lib_name>.wasm`。新鲜度判据：
+/// 夹具源码、清单、锁文件、夹具自带 WIT、crate 契约真源（`wit/` 全部）里任一
+/// 文件比产物新就重编——契约变了必须重建，否则「测试全绿但跑的是旧产物」。
+///
+/// # Panics
+///
+/// cargo 构建失败或产物读不回时 panic（测试前置条件不满足）。
+pub(crate) fn build_fixture(fixture: &str, lib_name: &str) -> Vec<u8> {
+    const TARGET: &str = "wasm32-wasip2";
+    const PROFILE: &str = "release";
+
+    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixture_dir = crate_dir.join("fixtures").join(fixture);
+    let module_path = artifact(TARGET, PROFILE, lib_name);
+
+    // 新鲜度判据的源文件清单（夹具结构固定为 src/ 与 wit/；契约真源是 crate 的 wit/）
+    let mut sources = vec![
+        fixture_dir.join("src/lib.rs"),
+        fixture_dir.join("Cargo.toml"),
+        fixture_dir.join("Cargo.lock"),
+    ];
+    for wit_dir in [fixture_dir.join("wit"), crate_dir.join("wit")] {
+        if let Ok(entries) = std::fs::read_dir(wit_dir) {
+            sources.extend(
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.path()),
+            );
+        }
+    }
+
+    let module_modified = std::fs::metadata(&module_path)
+        .and_then(|meta| meta.modified())
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let stale = sources.iter().any(|source| {
+        std::fs::metadata(source)
+            .and_then(|meta| meta.modified())
+            .map(|modified| modified > module_modified)
+            .unwrap_or(true)
+    });
+    if !stale {
+        return std::fs::read(&module_path).expect("Failed to read cached fixture component");
+    }
+
+    let status = std::process::Command::new("cargo")
+        .env("CARGO_TARGET_DIR", dir())
+        .args(["build", "--target", TARGET, "--release", "--manifest-path"])
+        .arg(fixture_dir.join("Cargo.toml"))
+        .status()
+        .expect("Failed to run cargo build for fixture");
+    assert!(status.success(), "fixture `{fixture}` WASM build failed");
+    std::fs::read(&module_path).expect("Failed to read fixture component after build")
+}

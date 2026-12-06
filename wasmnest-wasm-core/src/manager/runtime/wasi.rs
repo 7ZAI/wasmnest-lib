@@ -21,7 +21,7 @@
 use wasmtime::component::Linker;
 use wasmtime_wasi::{p2, p3, FsPerms, WasiCtxBuilder};
 
-use super::{WasmHostContext, WasmPluginState};
+use super::WasmHostContext;
 use crate::config::WasiConfig;
 use crate::manifest::WasiPreopenDir;
 use crate::runtime_util::block_on_async;
@@ -31,14 +31,18 @@ use crate::AppError;
 
 /// 将 WASI 接口注册到 component linker（按 [`WasiConfig`]）
 ///
+/// 数据体只要求实现 `WasiView`：主插件 linker（`Linker<WasmPluginState>`）与 worker
+/// linker（只注册 WASI 的 `Linker<WorkerState>`）共用这一份注册，WASI 面随同一份
+/// 配置开 / 关。
+///
 /// - [`WasiConfig::enabled`] 关：p2 / p3 一律不注册——此后任何 import WASI 的插件
 ///   在**实例化**阶段即失败（缺 import 实现），失败可见、不静默降级；
 /// - [`WasiConfig::p2`] / [`WasiConfig::p3`] 分别控制两代接口（版本不同名，可共存）。
 ///
 /// 不 import 对应 WASI 的插件（unknown-unknown 既有产物 / 无 wasi 需求者）不受影响
 /// ——linker 中无对应 import 的注册是惰性的。
-pub(crate) fn add_to_linker(
-    linker: &mut Linker<WasmPluginState>,
+pub(crate) fn add_to_linker<T: wasmtime_wasi::WasiView>(
+    linker: &mut Linker<T>,
     cfg: &WasiConfig,
 ) -> crate::Result<()> {
     if !cfg.enabled {

@@ -27,9 +27,11 @@
 
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-use wasmnest_host_kit::metrics::LifecycleEvent;
+use wasmnest_host_kit::limits::StoreLimits;
+use wasmnest_host_kit::metrics::{LifecycleEvent, PluginMetrics};
 use wasmnest_host_kit::state::WasmPluginState;
 use wasmtime::component::{Component, Instance, Linker};
 use wasmtime::{Cache, CacheConfig, Config, Engine, ResourceLimiter, Store, WasmBacktraceDetails};
@@ -146,17 +148,50 @@ pub(crate) fn compile_component_from_file(
 
 // ==================== Store 装配 ====================
 
+/// Store 数据体的防护参数视图
+///
+/// 主插件实例与 worker job 各有自己的数据体，而 Store 装配与燃料注入只依赖这几
+/// 个量——收成一个 trait 后两种数据体走同一份接线，不各抄一份。
+pub(crate) trait StoreProfile {
+    /// Store 资源上限快照（单次调用燃料预算的来源）
+    fn store_limits(&self) -> &StoreLimits;
+    /// 燃料看门狗是否开启（引擎级开关在数据体上的投影）
+    fn fuel_enabled(&self) -> bool;
+    /// 指标句柄（燃料消耗记账入口）
+    fn store_metrics(&self) -> &Arc<PluginMetrics>;
+    /// 诊断标签：这份 Store 属于哪个插件实例 / worker job
+    fn store_owner(&self) -> &str;
+}
+
+impl StoreProfile for WasmPluginState {
+    fn store_limits(&self) -> &StoreLimits {
+        &self.limits
+    }
+
+    fn fuel_enabled(&self) -> bool {
+        self.fuel_enabled
+    }
+
+    fn store_metrics(&self) -> &Arc<PluginMetrics> {
+        &self.metrics
+    }
+
+    fn store_owner(&self) -> &str {
+        &self.plugin_id
+    }
+}
+
 /// 建 Store 并接好防护（双端唯一一份）
 ///
 /// 两件防护在此处、且只在此处接线：
-/// - [`ResourceLimiter`]：单插件线性内存 / 表上限（实现体在 host-kit 的 state 上）
+/// - [`ResourceLimiter`]：单实例线性内存 / 表上限（实现体在数据体上）
 /// - 燃料看门狗：注入**首调用预算**（实例化可能执行 guest 静态构造器）；
 ///   `fuel_enabled = false` 时整条注入链跳过（Engine 未开 `consume_fuel` 时
 ///   `set_fuel` 不可用）
-pub(crate) fn new_store(
-    engine: &Engine,
-    state: WasmPluginState,
-) -> crate::Result<Store<WasmPluginState>> {
+pub(crate) fn new_store<T>(engine: &Engine, state: T) -> crate::Result<Store<T>>
+where
+    T: ResourceLimiter + StoreProfile + 'static,
+{
     let mut store = Store::new(engine, state);
     store.limiter(|state| state as &mut dyn ResourceLimiter);
     inject_call_fuel(&mut store)?;
@@ -169,18 +204,24 @@ pub(crate) fn new_store(
 /// - 实例化后 ABI 协商（[ `new_store` ] 已注入一次，此处是协商前的第二次注入）
 /// - 运行时壳在需要重新建立预算时（如协商失败重试路径）直接复用
 ///
-/// 预算取 [`wasmnest_host_kit::limits::StoreLimits::fuel_budget_for`]（debug 构建下
-/// 按调用处传入的 [`plugin_debug_mode`] 套放大倍率），**不**取裸常量——双端必须
-/// 同口径，否则移动宿主 debug 构建会按 release 预算被过早 trap。
-pub(crate) fn inject_call_fuel(store: &mut Store<WasmPluginState>) -> crate::Result<()> {
-    if !store.data().fuel_enabled {
+/// 预算取 [`StoreLimits::fuel_budget_for`]（debug 构建下按调用处传入的
+/// [`plugin_debug_mode`] 套放大倍率），**不**取裸常量——双端必须同口径，
+/// 否则移动宿主 debug 构建会按 release 预算被过早 trap。
+pub(crate) fn inject_call_fuel<T>(store: &mut Store<T>) -> crate::Result<()>
+where
+    T: StoreProfile + 'static,
+{
+    if !store.data().fuel_enabled() {
         return Ok(());
     }
-    let budget = store.data().limits.fuel_budget_for(plugin_debug_mode());
+    let budget = store
+        .data()
+        .store_limits()
+        .fuel_budget_for(plugin_debug_mode());
     store.set_fuel(budget).map_err(|e| {
         crate::AppError::Plugin(format!(
-            "Failed to set fuel for plugin '{}': {}",
-            store.data().plugin_id,
+            "Failed to set fuel for wasm store of '{}': {}",
+            store.data().store_owner(),
             e
         ))
     })
@@ -192,14 +233,19 @@ pub(crate) fn inject_call_fuel(store: &mut Store<WasmPluginState>) -> crate::Res
 /// → Store 中毒 → 自动重载。宿主调用阻塞期间不消耗燃料（预算只约束单次调用内的
 /// guest 计算量），故此处的按调用重置与宿主延迟解耦。
 ///
-/// 不经 [`Self::inject_call_fuel`]：本函数额外做消耗记账，注入点不需要记账。
-pub(crate) fn refill_call_fuel(store: &mut Store<WasmPluginState>) -> crate::Result<()> {
-    let state = store.data();
-    if !state.fuel_enabled {
+/// 不经 [`inject_call_fuel`]：本函数额外做消耗记账，注入点不需要记账。
+pub(crate) fn refill_call_fuel<T>(store: &mut Store<T>) -> crate::Result<()>
+where
+    T: StoreProfile + 'static,
+{
+    if !store.data().fuel_enabled() {
         return Ok(());
     }
-    let budget = state.limits.fuel_budget_for(plugin_debug_mode());
-    let metrics = state.metrics.clone();
+    let budget = store
+        .data()
+        .store_limits()
+        .fuel_budget_for(plugin_debug_mode());
+    let metrics = Arc::clone(store.data().store_metrics());
     if let Ok(remaining) = store.get_fuel() {
         // `remaining <= budget` 排除「上一区间未消耗」的情形：那种情况下的差额
         // 不是本次调用花掉的，记进去会虚高指标
@@ -239,12 +285,15 @@ pub(crate) enum InstantiateMode {
 /// （桌面要在失败时拼「该产物按旧版插件 SDK 构建，请用当前 SDK 重建」的指引，移动
 /// 形态不带该指引）。构造带操作描述的 [`crate::AppError`] 是调用方的责任
 /// （错误构造 / 转换处必须带操作描述）。
-pub(crate) fn instantiate(
-    store: &mut Store<WasmPluginState>,
-    linker: &Linker<WasmPluginState>,
+pub(crate) fn instantiate<T>(
+    store: &mut Store<T>,
+    linker: &Linker<T>,
     component: &Component,
     mode: InstantiateMode,
-) -> Result<Instance, wasmtime::Error> {
+) -> Result<Instance, wasmtime::Error>
+where
+    T: Send + 'static,
+{
     match mode {
         InstantiateMode::Sync => linker.instantiate(store, component),
         InstantiateMode::Async => {

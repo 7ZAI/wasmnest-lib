@@ -160,6 +160,9 @@ pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<Wa
         for entry in crate::host_api::unit_executor::collected_unit_executors() {
             register_unit_executor((entry.make)());
         }
+        // worker 调度器（与 PluginHost 生产装配同构的两阶段注入）：`host-worker`
+        // 入口经宿主上下文取调度器，无头用例不注入即全部命中「调度器未装配」
+        host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());
 
         (wasm_runtime, host_ctx)
     })

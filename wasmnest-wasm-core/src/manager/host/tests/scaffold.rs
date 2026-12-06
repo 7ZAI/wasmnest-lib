@@ -76,6 +76,9 @@ pub(super) async fn setup_host() -> PluginHost {
         "wasmnest-hosttest-pluginroot-{}",
         std::process::id()
     ))));
+    // worker 调度器（与 `PluginHost::new` 的两阶段注入同构）：本 harness 直接拼
+    // `PluginHost` 结构体字面量，必须做同一件事，否则 `host-worker` 入口报未装配
+    wasm_host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());
 
     // 能力域端口（lib-split 分批迁出）：迁出 `wasm_core` 的能力域
     // （mdns / ws / peer-net / http）经端口取宿主能力，生产在 `PluginHost::new` 的装配链里装；
