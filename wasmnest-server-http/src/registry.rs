@@ -18,6 +18,7 @@
 //! [`PLUGIN_HTTP_MAX_ENDPOINTS_PER_PLUGIN`]）。
 
 use crate::wire::EndpointAuth;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use wasmnest_server_base::constants::PLUGIN_HTTP_MAX_ENDPOINTS_PER_PLUGIN;
@@ -34,6 +35,23 @@ pub struct HostMatch {
     pub entry: HttpRouteEntry,
     /// 模板段捕获值（`{id}` → 请求路径对应段；精确命中时为空）
     pub params: HashMap<String, String>,
+}
+
+/// 静态文件伺服声明（host 别名端点直接伺服应用数据目录内的匹配文件）
+///
+/// 传输面零业务语义：只按声明伺服 `<file_prefix>.<ext>` 文件（扩展名白名单 +
+/// 字节上限全部由插件声明），不解读文件内容。声明面约束（fail-visible）：
+/// 必须有 host 别名、档位必须为 `none`（静态资源经 CSS 等无法携带凭证的通道
+/// 消费）、host 别名必须落在宿主静态路由面 `/static/` 前缀内。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileServeDecl {
+    /// 文件名前缀（伺服 `app_data_dir/<file_prefix>.<ext>`）
+    pub file_prefix: String,
+    /// 允许的扩展名（小写；伺服时按声明白名单匹配）
+    pub extensions: Vec<String>,
+    /// 单文件字节上限（超限 413，不截断）
+    pub max_bytes: u64,
 }
 
 /// 已注册端点
@@ -53,6 +71,8 @@ pub struct HttpRouteEntry {
     pub methods: Vec<String>,
     /// 认证档位（路由侧据此决定是否要求宿主已验签）
     pub auth: EndpointAuth,
+    /// 静态文件伺服声明（None = 普通插件端点转发）
+    pub file_serve: Option<FileServeDecl>,
 }
 
 /// 端点表：按句柄索引 + 内部路径反查 + host 别名（路径,方法）反查
@@ -157,6 +177,7 @@ pub fn register(
     host_path: Option<&str>,
     methods: &[String],
     auth: EndpointAuth,
+    file_serve: Option<&FileServeDecl>,
 ) -> Result<HttpRouteEntry, String> {
     let mut table = lock();
 
@@ -215,6 +236,38 @@ pub fn register(
         host = Some(h.to_string());
     }
 
+    // 静态文件伺服声明的形状约束（fail-visible，不静默降级为普通转发端点）：
+    // 必须有 host 别名（伺服面按 host 别名命中）；档位必须 none（静态资源经
+    // CSS 等无法携带凭证的通道消费，jwt 档在消费侧不可满足）；host 别名必须落在
+    // 宿主静态路由面 `/static/` 前缀内（该前缀由传输面统一伺服，其余别名走插件转发）。
+    if let Some(decl) = file_serve {
+        let host = host_path.ok_or_else(|| "http register-endpoint: file serve requires a host alias".to_string())?;
+        if auth != EndpointAuth::None {
+            return Err(
+                "http register-endpoint: file serve requires auth \"none\" (static assets cannot carry credentials)"
+                    .to_string(),
+            );
+        }
+        if !host.starts_with("/static/") {
+            return Err(format!(
+                "http register-endpoint: file serve host alias must be under /static/: {host}"
+            ));
+        }
+        // 伺服面只实现 GET：非 GET 声明在路由层不可达，注册成功反而藏住配置错误
+        let serves_get = methods.is_empty() || methods.iter().all(|m| m.eq_ignore_ascii_case("GET"));
+        if !serves_get {
+            return Err(format!(
+                "http register-endpoint: file serve only allows GET, got: {methods:?}"
+            ));
+        }
+        if decl.file_prefix.trim().is_empty() || decl.extensions.is_empty() || decl.max_bytes == 0 {
+            return Err(
+                "http register-endpoint: file serve declaration needs non-empty prefix, extensions and max-bytes"
+                    .to_string(),
+            );
+        }
+    }
+
     let entry = HttpRouteEntry {
         endpoint_id: format!("{ENDPOINT_HANDLE_PREFIX}{}", uuid::Uuid::new_v4()),
         owner: owner.to_string(),
@@ -223,6 +276,7 @@ pub fn register(
         host_path: host.clone(),
         methods: effective_methods.clone(),
         auth,
+        file_serve: file_serve.cloned(),
     };
 
     table.by_id.insert(entry.endpoint_id.clone(), entry.clone());
@@ -422,7 +476,7 @@ mod tests {
     }
 
     fn register_path(owner: &str, path: &str) -> Result<HttpRouteEntry, String> {
-        register(owner, path, None, &[], EndpointAuth::Jwt)
+        register(owner, path, None, &[], EndpointAuth::Jwt, None)
     }
 
     fn register_alias(
@@ -433,7 +487,7 @@ mod tests {
         auth: EndpointAuth,
     ) -> Result<HttpRouteEntry, String> {
         let methods: Vec<String> = methods.iter().map(|s| s.to_string()).collect();
-        register(owner, path, Some(host), &methods, auth)
+        register(owner, path, Some(host), &methods, auth, None)
     }
 
     #[test]
@@ -632,6 +686,60 @@ mod tests {
         assert!(err.contains("reserved"), "got: {err}");
         // 前缀相似但不同（/api/healthx）不误伤
         assert!(register_alias(&plugin, "x", "/api/healthx", &["GET"], EndpointAuth::Jwt).is_ok());
+        purge_for_plugin(&plugin);
+    }
+
+    #[test]
+    fn file_serve_declaration_is_validated_and_round_trips() {
+        let plugin = owner("fileserve");
+        let decl = FileServeDecl {
+            file_prefix: "terminal_bg".to_string(),
+            extensions: vec!["png".to_string()],
+            max_bytes: 1024,
+        };
+        // 合法：/static/ 前缀 + none 档 + GET 缺省
+        let entry = register(
+            &plugin,
+            "terminal-bg",
+            Some("/static/terminal-bg"),
+            &[],
+            EndpointAuth::None,
+            Some(&decl),
+        )
+        .expect("valid file serve");
+        assert_eq!(entry.file_serve.as_ref().unwrap().file_prefix, "terminal_bg");
+        purge_for_plugin(&plugin);
+
+        // 无 host 别名 → fail-visible
+        let err = register(&plugin, "x", None, &[], EndpointAuth::None, Some(&decl)).expect_err("no host alias");
+        assert!(err.contains("host alias"), "got: {err}");
+        // jwt 档 → fail-visible（静态资源无法携带凭证）
+        let err = register(&plugin, "x", Some("/static/x"), &[], EndpointAuth::Jwt, Some(&decl)).expect_err("jwt tier");
+        assert!(err.contains("none"), "got: {err}");
+        // host 别名不在 /static/ 面 → fail-visible
+        let err = register(&plugin, "x", Some("/api/x"), &[], EndpointAuth::None, Some(&decl))
+            .expect_err("alias outside static surface");
+        assert!(err.contains("/static/"), "got: {err}");
+        // 非 GET 方法 → fail-visible
+        let err = register(
+            &plugin,
+            "x",
+            Some("/static/x"),
+            &["POST".to_string()],
+            EndpointAuth::None,
+            Some(&decl),
+        )
+        .expect_err("non-GET method");
+        assert!(err.contains("GET"), "got: {err}");
+        // 声明字段空 → fail-visible
+        let bad = FileServeDecl {
+            file_prefix: String::new(),
+            extensions: vec!["png".to_string()],
+            max_bytes: 1,
+        };
+        let err = register(&plugin, "x", Some("/static/x"), &[], EndpointAuth::None, Some(&bad))
+            .expect_err("empty declaration");
+        assert!(err.contains("prefix"), "got: {err}");
         purge_for_plugin(&plugin);
     }
 

@@ -29,7 +29,7 @@
 //! host-platform-desktop / abi-form），其 **WIT impl 落宿主**
 //! `src-tauri/src/plugin/{fs,platform}.rs`（路径 B；abi-form 是 guest 导出，
 //! SDK 宏与宿主 verify_abi 消费）。`notify` 本体已按功能级交集统一进共享域契约
-//! `wasmnest-notify-engine/wit/notify.wit`（实现按端住宿主 `plugin/notify.rs`）；
+//! `wasmnest-os-contract/wit/notify.wit`（实现按端住宿主 `plugin/notify.rs`）；
 //! 桌面 `host-platform-desktop.pick-folders` 并入 core `host-platform.pick-folders`。
 //! 本目录只留交集子集的域实现：`events` 只剩 `emit_event`；`platform` 只剩
 //! `pick-files` / `pick-folders`（含 `authorize_picked` 授权链）；`fs` 的交集 6
@@ -62,10 +62,9 @@
 // 移动适配面：`ports`（端口词汇，双端常编译）。`http_engine` / `sql_guard` /
 // `bare_context` 三个 fork 垫片均已退役（执行本体上移能力域 crate / 零消费者 / 上下文合一）。**既定裁决**：`context`（双端唯一宿主上下文，原
 // `bare_context` 已并入超集删除）与 `ports`（统一上下文 `ports`/`fs_auth` 槽的
-// trait 载体）**常编译**——桌面 / 移动 / 无 feature 三态都编译。其余域维持桌面
-// 装配面门控（`desktop-assembly`；执行本体经桌面装配面的单元执行器 / 回复道编排
-// 消费，移动侧对应面在宿主自报）。
-#[cfg(feature = "desktop-assembly")]
+// trait 载体）**常编译**——桌面 / 移动 / 无 feature 三态都编译。`api`（插件互调
+// 回复道编排）同样常编译：桌面经 PluginHost 转发、移动经宿主自报域转发，两端消费
+// 同一份编排。其余域维持桌面装配面门控（`desktop-assembly`）。
 pub mod api;
 #[cfg(feature = "desktop-assembly")]
 pub mod auth_center;
@@ -197,7 +196,7 @@ pub use crate::manager::capability::{
 
 /// 装**全部**能力域的宿主端口——生产与每个测试夹具的**唯一**装配入口
 ///
-/// 四域的实现已迁进 `packages/` 的能力 crate，`impl Host for WasmPluginState`
+/// 四域的实现已迁进**仓库根**的能力 crate，`impl Host for WasmPluginState`
 /// 住在那边，只能经本 crate 的端口 trait 反取宿主实现，于是形成「开机装一次」的
 /// 进程级单向装配。**漏装的后果是运行期 panic 而不是编译错**：域的 `ports()`
 /// 取不到时 fail-visible 崩，且只在 guest 首次调该域原语时才触发。

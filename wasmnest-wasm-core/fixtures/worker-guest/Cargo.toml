@@ -1,0 +1,22 @@
+[package]
+name = "wasmnest-fixture-worker-guest"
+version = "0.0.1"
+license = "MIT"
+description = "worker 调度器夹具：world worker-guest 的被测 worker（能力仓自持，仅供 wasm-core 测试套件使用）"
+authors = ["binblink"]
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# 绑定能力仓契约真源 `wit/worker.wit` 的 `world worker-guest`（零宿主 import）：
+# 本夹具是 worker 调度器的被测载体，不需要任何端 cap——绑定能力仓自己的 WIT 即自足。
+wit-bindgen = { version = "=0.60.0", features = ["macros"] }
+serde_json = "1"
+
+[profile.release]
+# 与其它夹具对齐：wasm 产物尺寸优先（宿主测试加载）
+opt-level = "s"
+lto = true

@@ -8,6 +8,7 @@
 //!   host-* 能力路由与 host-side 转发）
 //! - [`types`] / [`validation`]：类型与校验；
 //! - [`task`]：host-task 执行引擎（core-task：专用 OS 线程池 + 任务注册表 + 事件管道）
+//! - [`worker`]：内嵌 worker 调度器（host-worker：一 job 一线程一 Store，用完即弃）
 //!
 //! 宿主对外接口（host-* 原语实现与前端命令桥）已归位到 `crate::host_api`；
 //! 插件存储（`PluginStorage`）中立化到 `crate::storage`。
@@ -32,3 +33,6 @@ pub mod types;
 pub mod validation;
 #[cfg(all(debug_assertions, feature = "desktop-assembly"))]
 pub mod watcher;
+// worker 调度器属双端机制层（常编译）：主插件的 `host-worker` 入口在 core 绑定层，
+// 两端共用；终态投递经 `PluginServices` 端口回到各端宿主。
+pub mod worker;

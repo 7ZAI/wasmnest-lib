@@ -82,6 +82,10 @@ struct EndpointRegistrationConfig {
     /// 认证档位："jwt"（缺省，最严）| "none"（免凭证）
     #[serde(default)]
     auth: Option<String>,
+    /// 静态文件伺服声明（host 别名端点直接伺服应用数据目录内的匹配文件；
+    /// 约束：无 host 别名 / 非 none 档 / 别名不在 /static/ 面 / 非 GET 均 fail-visible）
+    #[serde(default)]
+    file_serve: Option<crate::registry::FileServeDecl>,
 }
 
 /// 注册插件 HTTP 端点（WIT `host-http.register-endpoint`，ABI v29 服务端域）
@@ -103,7 +107,14 @@ pub fn http_register_endpoint(
     // 未定义取值报错，绝不静默降级为较宽档位
     let auth = EndpointAuth::parse_with(config.auth.as_deref(), EndpointAuth::Jwt)
         .map_err(|e| format!("http register-endpoint: {e}"))?;
-    let entry = crate::registry::register(plugin_id, &config.path, config.host.as_deref(), &config.methods, auth)?;
+    let entry = crate::registry::register(
+        plugin_id,
+        &config.path,
+        config.host.as_deref(),
+        &config.methods,
+        auth,
+        config.file_serve.as_ref(),
+    )?;
     Ok(entry.endpoint_id)
 }
 
@@ -209,6 +220,11 @@ inventory::submit! {
 /// 引用它。
 pub const DOMAIN: &str = "http";
 
+/// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+#[cfg(feature = "common-host")]
+pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn ports::HttpPorts> =
+    wasmnest_host_kit::ports::PortKey::new(DOMAIN);
+
 /// 停用期回调：清空本插件的全部动态路由（含对外 URL 别名与内部路径，只碰本人）
 ///
 /// 适配器：域内 [`purge_for_plugin`] 返回回收计数（关停面要用），而钩子契约是
@@ -261,12 +277,8 @@ pub use ports::install_ports;
 /// 依赖 `WasmPluginState`（host-kit 类型），随 `common-host` feature 编译。
 #[cfg(feature = "common-host")]
 pub fn ports_for(state: &WasmPluginState) -> Arc<dyn HttpPorts> {
-    match state
-        .host
-        .domain_ports(DOMAIN)
-        .and_then(wasmnest_host_kit::ports::downcast_domain_ports::<Arc<dyn HttpPorts>>)
-    {
-        Some(ports) => Arc::clone(&ports),
+    match wasmnest_host_kit::ports::domain_ports(state.host.as_ref(), PORTS_KEY) {
+        Some(ports) => ports,
         None => ports::ports(),
     }
 }

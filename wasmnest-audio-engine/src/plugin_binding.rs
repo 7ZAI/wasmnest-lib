@@ -71,6 +71,11 @@ pub const MODULE_ABI_MIN: u32 = 1;
 /// 能力域名（宿主上下文里的键；`HostPorts::domain_ports`）
 pub const DOMAIN: &str = "audio";
 
+/// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+#[cfg(feature = "common-host")]
+pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn ports::AudioPorts> =
+    wasmnest_host_kit::ports::PortKey::new(DOMAIN);
+
 /// 装配端口与引擎的便捷入口（无头测试 / 最小宿主用；真实宿主分别调用两个 install）
 pub fn install<P: ports::AudioPorts + 'static>(ports: P, hub: Arc<AudioHub>) {
     ports::install_ports(Arc::new(ports));
@@ -250,12 +255,8 @@ bindgen!({
 /// kit 与宿主都不能把它裸存进表），故这里向下转型后克隆内层 `Arc`。
 #[cfg(feature = "common-host")]
 pub fn ports_for(state: &WasmPluginState) -> Arc<dyn ports::AudioPorts> {
-    match state
-        .host
-        .domain_ports(DOMAIN)
-        .and_then(wasmnest_host_kit::ports::downcast_domain_ports::<Arc<dyn ports::AudioPorts>>)
-    {
-        Some(ports) => Arc::clone(&ports),
+    match wasmnest_host_kit::ports::domain_ports(state.host.as_ref(), PORTS_KEY) {
+        Some(ports) => ports,
         None => ports::ports(),
     }
 }

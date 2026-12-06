@@ -101,6 +101,42 @@ pub trait BusPort: Send + Sync {
     );
 }
 
+// ==================== EndpointFrameSink（WS 端点帧 → 插件的窄出口） ====================
+
+/// 端点帧投递的**中立窄出口**（issue #17）
+///
+/// ## 为什么需要它
+///
+/// 内核（`wasmnest-wasm-core`）的总线插座 `HostBusPort` 必须在
+/// [`BusPort::deliver_endpoint_frame`] 里把入站端点帧回灌给插件的 `events-ws`
+/// 导出。真正的投递器与降级语义（未导出 → 丢弃 + 首次 warn + 计数）属于
+/// **ws 能力域**（`wasmnest-server-websocket::plugin_binding`），而内核不持有能力域
+/// 端口类型——所以内核原先直接依赖能力域 crate 的 `WsPorts` trait，把
+/// `wasmnest-server-websocket` 拽成无条件依赖（移动端解析图因此传递拉入
+/// actix/rusqlite）。
+///
+/// 本 trait 把内核真正需要的那一件事抽出来：**投一帧到某插件的某端点对端**。
+/// 能力域在自己的 crate 里提供适配器（`plugin_binding::endpoint_frame_sink`），
+/// 端宿主装配时注入；内核侧零能力域词汇 ⇒ 依赖边可摘。
+///
+/// ## 与 [`BusPort::deliver_endpoint_frame`] 的分工
+///
+/// - [`BusPort`] 是**能力域 → 宿主**的总线面（能力域拿它发布/订阅/回灌）；
+/// - 本 trait 是**内核 → 能力域**的窄出口（内核拿它把帧交给自己持有的投递器）。
+///
+/// 两者形状相近但不是同一件事：前者由宿主实现给能力域用，后者由能力域实现给
+/// 内核用。合并会让内核重新认识能力域的端口 trait，正是本票要拆掉的耦合。
+///
+/// ## 缺席语义
+///
+/// 实现方必须 fail-visible：投递器未注入（无头 / 两阶段初始化中间态）时只记
+/// debug、不计数不 panic；插件未导出 `events-ws` 时按各域既定降级口径处理
+/// （丢弃 + 首次 warn + 计数）。**不得**静默吞掉帧而不留任何信号。
+pub trait EndpointFrameSink: Send + Sync + 'static {
+    /// 投递一帧到插件的 `events-ws` 导出（保序由调用方串行保证）
+    fn deliver_endpoint_frame(&self, owner: &str, endpoint_id: &str, client_id: &str, kind: &str, payload: Vec<u8>);
+}
+
 // ==================== EventSink（前端事件） ====================
 
 /// 前端事件投递（替代 `AppHandle::emit`；失败只记日志不上抛）
@@ -170,18 +206,17 @@ pub trait MdnsAdvertiserPort: Send + Sync {
 
 // ==================== ServerLifecyclePort（服务器生命周期桥） ====================
 
-/// 服务器生命周期事件（supervisor 崩溃监控判据；宿主壳由
-/// `WebSocketManager::ServerEvent` 映射）
+/// 服务器生命周期事件（supervisor 崩溃监控判据；宿主服务器运行时发送）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerLifecycleEvent {
     Started,
     Stopped,
 }
 
-/// supervisor → WS 传输面的生命周期桥（替代对 `WebSocketManager` 的直接引用）
+/// 服务器生命周期桥（宿主 supervisor 经此启停组合根服务器运行时）
 ///
-/// 宿主壳实现包装 `WebSocketManager::global()`（start/stop/subscribe）与
-/// `WsSessionRegistry::global().client_count()`（指标采样连接数）。
+/// 宿主壳实现持有 Actix `ServerHandle` 与崩溃监控（start/stop/subscribe），
+/// 连接数取 WS 会话注册表（指标采样）。
 #[async_trait]
 pub trait ServerLifecyclePort: Send + Sync {
     /// 启动 Actix Web 服务器（HTTP + WS 统一端口）
@@ -190,8 +225,19 @@ pub trait ServerLifecyclePort: Send + Sync {
     async fn stop_server(&self) -> Result<()>;
     /// 当前在册连接数（指标采样）
     async fn connections_snapshot(&self) -> usize;
-    /// 订阅服务器生命周期事件（`Stopped` 仅崩溃路径发送，语义同 WebSocketManager）
+    /// 订阅服务器生命周期事件（`Stopped` 仅崩溃路径发送）
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<ServerLifecycleEvent>;
+}
+
+// ==================== ServerStatusPort（只读状态） ====================
+
+/// 服务器状态只读查询（健康检查与宿主诊断面）
+///
+/// 状态真源住宿主 supervisor；传输面只读消费，不直接引用宿主类型。
+#[async_trait]
+pub trait ServerStatusPort: Send + Sync {
+    /// 当前服务器状态快照
+    async fn status_info(&self) -> crate::status::ServerStatusInfo;
 }
 
 // ==================== RuntimePort（ambient 运行时） ====================
@@ -302,6 +348,7 @@ pub struct ServerPorts {
     pub power: Arc<dyn PowerPort>,
     pub mdns_advertiser: Arc<dyn MdnsAdvertiserPort>,
     pub lifecycle: Arc<dyn ServerLifecyclePort>,
+    pub status: Arc<dyn ServerStatusPort>,
     pub runtime: Arc<dyn RuntimePort>,
     pub config: Arc<dyn ConfigPort>,
     /// mDNS 发现守护接入（`mdns` feature；不消费 mDNS 的宿主不构造此字段）

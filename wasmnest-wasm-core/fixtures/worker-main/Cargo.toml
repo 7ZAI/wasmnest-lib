@@ -1,0 +1,22 @@
+[package]
+name = "wasmnest-fixture-worker-main"
+version = "0.0.1"
+license = "MIT"
+description = "worker 调度器夹具的主插件侧（能力仓自持） — 导入 host-worker、导出 events-worker，经宿主提交 job 并收集终态（仅供 wasm-core 测试套件使用）"
+authors = ["binblink"]
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# 绑定能力仓契约真源：先加载 crate `wit/`（core.wit），再加载夹具 `wit/`
+# （`worker-fixture` = core + 可选导出 events-worker）。零端 cap、零 SDK 依赖。
+wit-bindgen = { version = "=0.60.0", features = ["macros"] }
+serde_json = "1"
+
+[profile.release]
+# 与其它夹具对齐：wasm 产物尺寸优先（宿主测试加载）
+opt-level = "s"
+lto = true

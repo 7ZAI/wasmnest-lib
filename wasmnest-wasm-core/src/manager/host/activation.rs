@@ -320,6 +320,10 @@ impl PluginHost {
             /// manifest `contributes.wsEndpoints`——在激活成功阶段登记进宿主
             /// WS 端点注册表（声明驱动的静态路由，expand 阶段与旧硬编码分发并存）
             ws_endpoints: Vec<crate::manifest::WsEndpointContribution>,
+            /// manifest `workers` 块 + 插件包目录：激活时登记进 worker 调度器
+            /// （worker 私属于声明插件，声明随激活生效、随停用撤销）
+            workers: Vec<crate::manifest::WorkerDecl>,
+            extension_path: String,
         }
         let plan = {
             let mut plugins = self.plugins.write().await;
@@ -431,6 +435,8 @@ impl PluginHost {
                 kind: loaded.manifest.kind,
                 dependencies: loaded.manifest.dependencies.clone(),
                 ws_endpoints: loaded.manifest.contributes.ws_endpoints.clone(),
+                workers: loaded.manifest.workers.clone(),
+                extension_path: loaded.extension_path.clone(),
             }
         };
 
@@ -533,6 +539,14 @@ impl PluginHost {
                     plugin_id
                 )));
             }
+
+            // worker 声明登记（无 workers 的插件登记空集，声明始终与 manifest 对齐）。
+            // 早于 guest `activate()`：activate 内提交的 job 已可寻址；上一代实例
+            // 提交的在途 job 随登记一并撤销——新实例不认识旧 job。
+            self.wasm_runtime.workers().declare(
+                plugin_id,
+                crate::manager::worker::WorkerSet::new(&plan.extension_path, plan.workers),
+            );
 
             match self.call_guest(plugin_id, GuestOp::Activate).await {
                 Ok(GuestReply::Code(0)) => {
@@ -813,6 +827,10 @@ impl PluginHost {
             }
         }
 
+        // worker 声明撤销：在途 job 标记取消且不再投递（主插件实例正在拆除，
+        // 终态事件没有消费方）
+        self.wasm_runtime.workers().forget(plugin_id);
+
         // mDNS 基础能力服务：插件停用即回收其全部浏览 + 广播句柄
         // （只碰本人）。**此后走自报钩子**（见下方
         // `DomainHooksRegistry::on_plugin_purge`；域侧钩子在
@@ -1028,18 +1046,16 @@ impl PluginHost {
     /// 2. 重新编译并实例化 WASM 模块
     /// 3. 重新激活插件
 
-    /// 获取当前所有非 StaticRegistry 插件的激活状态映射
+    /// 获取当前所有**可持久化**插件的激活状态映射
     ///
     /// 持久化语义为用户意图：Activated 与 Degraded 均记 true——降级是健康
     /// 快照而非启停意图，下次启动仍按 persisted=true 重试激活；
-    /// Error/Deactivated 等记 false（与既有行为一致）
+    /// Error/Deactivated 等记 false（与既有行为一致）。
+    /// 角色驱动层（L1/L2）不在此表（其启停由角色决定，见下）。
     pub async fn get_activated_state(&self) -> HashMap<String, bool> {
         let plugins = self.plugins.read().await;
         let mut map = HashMap::new();
         for (id, loaded) in plugins.iter() {
-            if loaded.source == PluginSource::StaticRegistry {
-                continue;
-            }
             // core-plugin-manager：角色驱动层（L1 基础服务 / L2 内部
             // 统一业务应用）启动时按角色无条件激活（activate_role_driven_components），
             // 其启停不持久化——持久化真源是「角色」而非用户状态，停用仅对当前会话生效
@@ -1089,9 +1105,6 @@ impl PluginHost {
     pub async fn should_lazy_activate(&self, plugin_id: &str) -> bool {
         let plugins = self.plugins.read().await;
         if let Some(loaded) = plugins.get(plugin_id) {
-            if loaded.source == PluginSource::StaticRegistry {
-                return false;
-            }
             if !matches!(loaded.state, PluginState::Loaded) {
                 return false;
             }

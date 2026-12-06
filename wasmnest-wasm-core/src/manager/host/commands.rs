@@ -3,8 +3,6 @@
 //! 从 `host.rs` 拆出的 `impl PluginHost` 块：Rust command 路由（WASM /
 //! 静态注册）、trap 自动重载、TerminalHandler 输入/输出管道。
 
-use wasmnest_plugin_api::PluginCommandEntry;
-
 use super::owner::{GuestOp, GuestReply};
 use super::{PluginHost, PLUGIN_AUTO_RELOAD_MIN_INTERVAL_SECS};
 use crate::manager::types::PluginSource;
@@ -96,10 +94,6 @@ impl PluginHost {
             // 纯前端用户插件无后端命令，wasm 实例缺失时报错
             PluginSource::UserInstalled => {
                 self.invoke_wasm_command(plugin_id, command_name, args)
-                    .await
-            }
-            PluginSource::StaticRegistry => {
-                self.invoke_static_command(plugin_id, command_name, args)
                     .await
             }
             PluginSource::FileScan => Err(crate::AppError::user_facing(
@@ -256,75 +250,13 @@ impl PluginHost {
         Ok(value)
     }
 
-    /// 调用静态注册插件的 command handler
-    pub(super) async fn invoke_static_command(
-        &self,
-        plugin_id: &str,
-        command_name: &str,
-        args: serde_json::Value,
-    ) -> crate::Result<serde_json::Value> {
-        let handlers = self.rust_command_handlers.read().await;
-        let full_name = format!("{}::{}", plugin_id, command_name);
-        let cmd = handlers
-            .get(&full_name)
-            .ok_or_else(|| crate::AppError::Plugin(format!("Command not found: {}", full_name)))?;
-
-        let result = (cmd.handler)(args)
-            .await
-            .map_err(|e| crate::AppError::Plugin(format!("Command execution error: {}", e)))?;
-
-        Ok(result)
-    }
-
-    /// 获取所有 Rust 插件的 command 列表
-    pub async fn list_rust_commands(&self) -> Vec<PluginCommandEntry> {
-        let handlers = self.rust_command_handlers.read().await;
-        handlers
-            .iter()
-            .map(|(full_name, cmd)| {
-                let parts: Vec<&str> = full_name.splitn(2, "::").collect();
-                let plugin_id = parts.first().map(|s| s.to_string()).unwrap_or_default();
-                let command_name = parts.get(1).map(|s| s.to_string()).unwrap_or_default();
-                PluginCommandEntry {
-                    plugin_id,
-                    command_name,
-                    title: cmd.title.clone(),
-                }
-            })
-            .collect()
-    }
-
-    // ==================== Terminal Handler Pipeline ====================
-
-    /// 是否有已注册的 Rust terminal handler
-    pub async fn has_terminal_handlers(&self) -> bool {
-        !self.rust_terminal_handlers.read().await.is_empty()
-    }
-
-    /// 通过插件 TerminalHandler 管道处理终端输出
-    pub async fn process_terminal_output(&self, session_id: &str, data: &str) -> String {
-        let handlers = self.rust_terminal_handlers.read().await;
-        let mut result = data.to_string();
-        for handler in handlers.iter() {
-            if let Some(modified) = handler.on_output(session_id, &result) {
-                tracing::debug!(
-                    "Terminal output modified by plugin handler: session_id={}, original_len={}, modified_len={}",
-                    session_id,
-                    result.len(),
-                    modified.len()
-                );
-                result = modified;
-            }
-        }
-        result
-    }
-
-    // 删除的两条输入侧管道：
-    // - `process_terminal_input`（逐帧修饰链）——宿主不再修改用户键入的字节；
-    //   终端输入由 `com.wasmnest.bedcode` 经 `host-pty.write` 原样写入。
-    // - `process_input_submitted`（提交行观察分发）——行重建与任务域分发都在插件内。
-    // 输出侧 `process_terminal_output` / `has_terminal_handlers` 暂留：它服务的是
-    // 业务输出环（`session/session_output.rs`），随内核会话目录一并退役。
+    // 静态 Rust 插件面（command handler 分派 / terminal handler 管道 /
+    // command 列表）已于 2026-12-04 整面退役（issue #16）：
+    // - `invoke_static_command` / `list_rust_commands` → 随 `rust_command_handlers` 表删除；
+    // - `process_terminal_output` / `has_terminal_handlers` → 随 `rust_terminal_handlers`
+    //   表删除（原注释里「暂留」的业务输出环 `session/session_output.rs` 已不在本仓）；
+    // - 输入侧管道（`process_terminal_input` / `process_input_submitted`）此前已退役。
+    // 将来的「Rust 扩展插件」是独立机制，不复用本模块。
 }
 
 #[cfg(test)]
@@ -374,22 +306,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not activated"), "实际: {err}");
-    }
-
-    /// list_rust_commands：返回的条目 plugin_id 非空（静态注册表可能含内置项）
-    #[tokio::test]
-    async fn list_rust_commands_entries_have_plugin_ids() {
-        let host = test_plugin_host().await;
-        let commands = host.list_rust_commands().await;
-        assert!(commands.iter().all(|c| !c.plugin_id.is_empty()));
-    }
-
-    /// 终端 handler 管道：输出处理无 handler 时原样返回
-    #[tokio::test]
-    async fn process_terminal_output_without_handlers_passthrough() {
-        let host = test_plugin_host().await;
-        let out = host.process_terminal_output("sess-1", "out-data").await;
-        assert_eq!(out, "out-data", "无 handler 时应原样返回输出");
     }
 
     // ==================== 插件错误信封 ====================

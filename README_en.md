@@ -13,10 +13,10 @@ English | [简体中文](README.md)
 
 ## 1. Project Shape
 
-- **No root workspace**: 23 independent crates (each with its own `Cargo.toml` and tracked `Cargo.lock`) plus 4 fixture crates. All commands run inside a crate directory; there is no repository-level `cargo test`.
+- **No root workspace**: 22 independent crates (each with its own `Cargo.toml` and tracked `Cargo.lock`) plus 4 fixture crates. All commands run inside a crate directory; there is no repository-level `cargo test`.
 - **Version line**: every crate restarts at `0.0.1`; the contract version `wasmnest:plugin@0.1.0` has a single handwritten source of truth in `wasmnest-contract` (which is also the **zero-dependency shared vocabulary** crate: package name / version + cross-layer guard constants).
 - **WIT is split per package**: `wasmnest:plugin@0.1.0` (core imports + guest exports) plus independently versioned domain packages (`wasmnest:{mdns,pty,audio,stt,peer,tunnel,http,ws,notify,clipboard,browser}@0.0.1`). Bump only the package you change; the platform `release-manifest.json` pins each package in `contract.packages`.
-- **Consumption**: the platform's two hosts and the test repo depend on this working tree directly through sibling paths (no copies, no registry publication). The only exception is `wasmnest-wasm-core`'s `desktop-assembly` dependency on the published desktop SDK `wasmnest-plugin-api`, which consumers redirect back to the SDK working tree with `[patch.crates-io]`.
+- **Consumption**: the platform's two hosts and the test repo depend on this working tree directly through sibling paths (no copies, no registry publication). The library depends on **no end-side SDK** either — the former reverse version dependency on `wasmnest-plugin-api` was removed together with the static Rust plugin surface.
 
 ## 2. Dependency Layering
 
@@ -60,14 +60,11 @@ desktop / mobile host src-tauri/src/ (composition root · thin shell) — platfo
 | `wasmnest-stt-engine` | Local speech-recognition capability domain + recognition engine (fixed catalog / PCM sessions / async jobs / model download and import); `backend-whisper` adds the whisper.cpp backend and `model-download` adds HTTP download (both off by default) | `[]+ch`; `backend-whisper`; `model-download`; `test-util` | `wit/stt.wit` | desktop (common-host), headless probe |
 | `wasmnest-ws-client-engine` | WS **outbound client** domain: handle table / two tasks / heartbeat / backoff reconnect / reclaim on disable | no features | `wit/ws.wit` (shared contract source) | mobile host, test repo |
 | `wasmnest-cli-engine` | CLI mechanism skeleton: built-in command catalog (vocabulary source) / argv parsing / help and completion / local IPC wire frames; zero internal crate dependencies | no features | — (no guest face for CLI) | platform CLI / headless bin (not implemented yet), headless probe (link-only) |
-| `wasmnest-clipboard-engine` | Clipboard **contract room**: holds only WIT, zero Rust implementation | no features | `wit/clipboard.wit` | both hosts' `compose.json` — **no Rust consumer** |
+| `wasmnest-os-contract` | **OS capability contract room** (clipboard / notify): holds only WIT, zero Rust implementation; both domains remain independent WIT packages (`wasmnest:clipboard@0.0.1` / `wasmnest:notify@0.0.1`) versioned separately | no features | `wit/{clipboard,notify}.wit` | both hosts' `compose.json` — **no Rust consumer** |
 | `wasmnest-crypto-engine` | Neutral cryptographic primitives (aes_gcm/chacha/hybrid/kdf/rsa/x25519) + name-addressed registry + its own `CryptoError`; zero internal crate dependencies | no features | — (WIT face lives in host `plugin/crypto.rs`) | desktop host, server-core |
-| `wasmnest-notify-engine` | Notification **contract room**: holds only WIT + port vocabulary (currently no ports), zero Rust implementation | no features | `wit/notify.wit` | both hosts' `compose.json` — **no Rust consumer** |
-| `link-crypto` (`wasmnest-link-crypto`) | Link-message encryption protocol core: HTTP envelope / WS handshake IKM / binary frames | no features | — | wasm-core (`link_crypto`), both hosts |
+| `wasmnest-link-crypto` | Link-message encryption protocol core: HTTP envelope / WS handshake IKM / binary frames | no features | — | `wasmnest-server-core` (module `link_crypto`), both hosts |
 | `wasmnest-relay` | **WAN-traversal relay daemon**: libp2p Circuit Relay v2 server + quotas / metrics / enrollment tokens + `init`/`run`/`doctor`/`print-addrs`; standalone Linux binary + Docker + Compose (`deploy/relay/`), zero internal crate dependencies | no features | — | public relay deployments only (**never enters host dependency lists**) |
 | `wasmnest-headless-host-probe` | Headless-host probe: references every capability domain in non-desktop form, proving "default shape needs no plugin-host mechanism" | no features (never enables `common-host`), zero dev-deps | — | gate only — **must not enter any host dependency list** |
-
-> The only directory name that differs from its package name is `link-crypto` (package `wasmnest-link-crypto`).
 
 ## 4. Group Details
 
@@ -93,7 +90,7 @@ Default shape = **pure engine mechanisms + port abstractions**, with zero WIT / 
 
 ### 4.3 Server Layering (`base` / `core` / transports)
 
-- **`wasmnest-server-base`** is the leaf foundation: its default dependency tree depends only on the zero-dependency contract crate (no tauri / rusqlite / notify / link-crypto / mdns-sd / sysinfo). The three features `tauri-compat` / `mdns` / `system-info` are **off by default** and must be enabled explicitly by consumers (the desktop host enables all three; `server-peer-net` enables `mdns`); when off, boundaries use explicit `map_err` (orphan rule). Changing its dependency surface affects the whole repo (including the headless host).
+- **`wasmnest-server-base`** is the leaf foundation: its default dependency tree depends only on the zero-dependency contract crate (no tauri / rusqlite / notify / wasmnest-link-crypto / mdns-sd / sysinfo). The three features `tauri-compat` / `mdns` / `system-info` are **off by default** and must be enabled explicitly by consumers (the desktop host enables all three; `server-peer-net` enables `mdns`); when off, boundaries use explicit `map_err` (orphan rule). Changing its dependency surface affects the whole repo (including the headless host).
 - **`wasmnest-server-core`** is cross-transport (**not** transport-agnostic): supervisor / filter chain / link_crypto / metrics / `TransportFace` + actix composition runtime `serve`, with dependency inversion. http / ws depend only downward on it, have zero horizontal imports between them, and must not know about hosts. Its default dependency tree still contains actix / rusqlite (P1 follow-up).
 - Capability domains in default shape must not pull actix; transports, `server-core` (composition runtime) and `wasm-core` are the exceptions.
 
@@ -101,10 +98,10 @@ Default shape = **pure engine mechanisms + port abstractions**, with zero WIT / 
 
 - **Peer-to-peer base mechanisms** (absorbed from the former `wasmnest-peer-net` crate into `wasmnest-server-peer-net`'s `base/`): reinstalling means a new identity (deliberately separate from device identity); libp2p noise identity public key = node public key, fingerprint = identity (`node_id = hex(SHA-256(raw ed25519 key))`, PeerId cross-verified through `identity_bridge`); untrusted inbound connections stop at an application-layer confirmation gate; `_wasmnest-peer._tcp.local.` is completely independent of the legacy terminal link service `_wasmnest._tcp`.
 - **`wasmnest-p2p-engine`**: libp2p mechanism engine (peer-net's transport stack since P1) — how connections are built, streams opened, identities verified and the admission gate enforced; trust lists, wire semantics and the `host-peer` WIT domain stay in peer-net. Zero internal crate dependencies; optional `relay` feature (Circuit Relay v2 client).
-- **`link-crypto`**: link-message encryption protocol core, pure byte protocol only. Constants and algorithms are a compatibility surface and must match the mobile TypeScript implementation byte for byte — changing a constant is a cross-end breaking change.
+- **`wasmnest-link-crypto`**: link-message encryption protocol core, pure byte protocol only. Constants and algorithms are a compatibility surface and must match the mobile TypeScript implementation byte for byte — changing a constant is a cross-end breaking change.
 - **`wasmnest-ws-client-engine`**: WS outbound client domain (`host-websocket` client subset, 5 primitives + reclaim on disable). Platform differences (permission gate / delivery / background tasks / jwt issuance / backoff) are injected through `WsClientPorts`; the production dependency list contains zero internal crates.
 - **`wasmnest-crypto-engine`**: exposes only neutral algorithm primitives with no business semantics; no authentication orchestration, negotiation or key policy; key material is always supplied by the caller, and host identity keys are never touched. It carries its own `CryptoError` (`Display` returns the legacy message verbatim) with zero internal crate dependencies — mapping back to envelope errors is the consumer's explicit boundary responsibility.
-- **`wasmnest-notify-engine`** / **`wasmnest-clipboard-engine`**: **contract rooms** holding only WIT, zero Rust implementation. Unsupported platform capabilities (such as no vibration on desktop) are documented as silently ignored; implementations must not turn that into an error.
+- **`wasmnest-os-contract`**: **OS capability contract room** (clipboard + notify), holding only WIT with zero Rust implementation; both domains remain independent WIT packages (each bumping on its own), the merge only removes one crate shell. Unsupported platform capabilities (such as no vibration on desktop) are documented as silently ignored; implementations must not turn that into an error.
 - **`wasmnest-cli-engine`**: CLI mechanism skeleton (command catalog / argv parsing / help and completion / local IPC wire frames) with zero internal crate dependencies; `WireError` is a pure wire type, and host-error → semantic-code mapping lives in the host.
 
 ### 4.5 Gate Probe
@@ -146,7 +143,7 @@ cd ../wasmnest-server-base && cargo test --offline
 cd ../wasmnest-headless-host-probe && cargo test --offline
 ```
 
-- `wasmnest-wasm-core` cannot be tested directly: `desktop-assembly` depends on the unpublished `wasmnest-plugin-api`, so use the `--config patch.crates-io...` escape hatch from AGENTS §4.2 (it rewrites `Cargo.lock`; restore it before committing).
+- Every crate (including `wasmnest-wasm-core`) can be tested directly with `cargo test --offline`; no patch / escape hatch is needed any more (the SDK version dependency is gone).
 - The root `.cargo/config.toml` forces `rustc-wrapper = "sccache"`; without it cargo fails immediately. This is intentional; do not bypass it.
 - `jobs = 4` is a memory fallback; override it with `CARGO_BUILD_JOBS` when memory allows. **Never set `CARGO_INCREMENTAL=1`**, because sccache refuses to run.
 - Cross-repo contracts and real interop are verified in the test repo's `wasmnest-test/cross-end-tests` (wire / permission-vocabulary / mDNS locks + cross-end scenarios).

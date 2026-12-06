@@ -4,9 +4,9 @@
 //! 插件代理控制器（`controllers`）、请求/响应 DTO 契约锚点（`dtos`）、中间件链
 //! （`middleware`）与路由装配（`routes`：两个公开端点 + `/api` scope 及其 `wrap` 链）。
 //!
-//! 依赖方向（不变量 I2）：本 crate 只**向下**依赖 `wasmnest-server-core`（过滤器链 /
-//! 链路加密 / 指标）与 `wasmnest-server-base`（错误/常量/端口 traits），与
-//! `wasmnest-server-websocket` 之间零横向 import（I1）。
+//! 依赖方向（不变量 I2）：本 crate 只**向下**依赖 `wasmnest-server-core`（组合装配
+//! 契约 `TransportFace` / 链路加密）与 `wasmnest-server-base`（错误/常量/端口 traits/
+//! 过滤链/指标/服务器状态形状），与 `wasmnest-server-websocket` 之间零横向 import（I1）。
 //!
 //! **不依赖宿主 crate**：面内所有「要宿主做的事」经 `wasmnest_server_base::ports::get()`
 //! 取注入的端口实现——`PluginInvoker`（转发插件 `_http_endpoint` / 激活判定）、
@@ -21,12 +21,10 @@
 //! 副本与桌面 SDK 原版逐字一致由测试仓漂移锁
 //! `wasmnest-test/cross-end-tests/tests/wire_drift_locks.rs` 钉死（漂移即红）。
 //!
-//! DTO 口径（业务字段的合法残留）：`dtos` 进生产构建的只有 `common_dto`
-//! （通用 API 信封 + 两个业务码）。会话 / 文件 / git 三组是「移动端看到的字节」这一
-//! 跨端 wire 契约的**黄金样本**，已整组 `#[cfg(test)]` 门控——门控即锁，生产代码引用
-//! 它们会编译失败（细节见 `dtos` 模块头）。路由真身已在插件侧（ABI v29）。
-//! `config_dto` 暂因 `wasmnest-wasm-core` 的跨 crate 黄金比对未门控（已知方向性耦合）。
-//! 改这些形状 = 改跨端 wire 契约，必须两端同步评估。
+//! DTO 口径：`dtos` 只收传输面自用的机制类型（通用 `ApiResponse` 信封 + 两个业务码）。
+//! 业务端点（会话 / 配置 / 文件 / git）的路由真身已在插件侧，其跨端 wire 字节形状由
+//! 宿主侧集成测试对真实插件回包锁定；本 crate 不持有业务 DTO 副本（细节见 `dtos`
+//! 模块头）。改这些形状 = 改跨端 wire 契约，必须两端同步评估。
 //!
 //! **插件绑定层**：[`plugin_binding`] 是本 crate 的
 //! `host-http` 能力域——入站端点注册 / 注销两条引擎 API 与服务端域注册表同住，

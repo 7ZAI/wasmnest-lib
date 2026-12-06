@@ -40,6 +40,11 @@ pub type OnWsClientMessageExport = TypedFunc<(String, String, String, Vec<u8>), 
 /// 可选导出 `events-task#on-task-event`（宿主并发任务进度/终态回调）的探测句柄类型
 pub type OnTaskEventExport = TypedFunc<(String,), ()>;
 
+/// 可选导出 `events-worker#on-worker-event`（worker job 终态回调）的探测句柄类型
+///
+/// （事件 JSON）→ ()
+pub type OnWorkerEventExport = TypedFunc<(String,), ()>;
+
 /// 实例化一个插件 Store 所需的全部配置与埋点句柄
 ///
 /// 由宿主 `core-config` × `core-monitor` 交汇产出；本 crate 只收结构不收来源。
@@ -88,6 +93,10 @@ pub struct WasmPluginState {
     /// 探测句柄。未导出 → None：宿主按降级语义处理（事件丢弃 + 首次 warn +
     /// 计数，不缓存），离线查询原语自愈
     pub on_task_event: Option<OnTaskEventExport>,
+    /// 可选导出 `events-worker#on-worker-event`（worker job 终态回调）的
+    /// 探测句柄。未导出 → None：该插件提交的 worker job 终态事件丢弃 + warn
+    /// （宿主不缓存——事件直载输出，没有可回查的快照）
+    pub on_worker_event: Option<OnWorkerEventExport>,
 }
 
 impl WasmPluginState {
@@ -116,6 +125,7 @@ impl WasmPluginState {
             on_ws_message: None,
             on_ws_client_message: None,
             on_task_event: None,
+            on_worker_event: None,
         }
     }
 }

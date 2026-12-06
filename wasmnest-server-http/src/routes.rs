@@ -1,9 +1,9 @@
 //! HTTP 传输面路由装配：公开端点 + `/api` scope
 //!
-//! 从 `core/app.rs` 拆出：两个公开 HTTP 端点（`health_check` /
-//! `terminal_bg_image`）与 `/api` scope（含其 `wrap` 链）整块搬入——注册顺序与
-//! `wrap` 相对次序**一字不改**（`Scope::wrap` 后注册者先执行，网关写在验签之前
-//! 是硬约束，见 `configure_routes` 内注释）。此后 HTTP 面的路由改动只落在本文件。
+//! 从 `core/app.rs` 拆出：公开端点（`health_check` / 静态文件伺服）与 `/api` scope
+//! （含其 `wrap` 链）整块搬入——注册顺序与 `wrap` 相对次序**一字不改**
+//! （`Scope::wrap` 后注册者先执行，网关写在验签之前是硬约束，见 `configure_routes`
+//! 内注释）。此后 HTTP 面的路由改动只落在本文件。
 //!
 //! 常量语义分工：`API_HEALTH_PATH` 归本面（`/api/health` 健康检查路由）；
 //! `WS_EVENT_PATH` 归 WS 面（`wasmnest-server-websocket` 的 `routes.rs`）——端点常量不留在
@@ -20,8 +20,12 @@ use wasmnest_server_base::constants::API_HEALTH_PATH;
 
 /// 健康检查端点 — 移动端 WS 连接前探测桌面端是否可达
 async fn health_check() -> HttpResponse {
-    let supervisor = wasmnest_server_core::supervisor::ServerSupervisor::global();
-    let status_info = supervisor.get_status_info().await;
+    // 状态真源住宿主 supervisor，经只读端口取快照；无头 / 单测无端口时取
+    // 保守默认值（stopped / 默认端口），与既有「无 supervisor 全局」语义一致
+    let status_info = match wasmnest_server_base::ports::get() {
+        Some(ports) => ports.status.status_info().await,
+        None => wasmnest_server_base::status::ServerStatusInfo::default(),
+    };
     HttpResponse::Ok().json(json!({
         "status": "ok",
         "port": status_info.port,
@@ -36,8 +40,8 @@ async fn health_check() -> HttpResponse {
     }))
 }
 
-/// 背景图片扩展名 → Content-Type 映射
-fn terminal_bg_content_type(ext: &str) -> &'static str {
+/// 扩展名 → Content-Type 映射（静态文件伺服用；未知扩展名走二进制流）
+fn static_content_type(ext: &str) -> &'static str {
     match ext {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -50,22 +54,27 @@ fn terminal_bg_content_type(ext: &str) -> &'static str {
     }
 }
 
-/// 终端背景图片静态端点 — 公开，无需 JWT（CSS background-image 无法携带认证头）
+/// 静态文件伺服端点 — 应用数据目录内 `<file_prefix>.<ext>` 的**声明驱动**通用伺服
 ///
-/// **ABI v29 下沉（HTTP 路由代码注册）**：URL 归属由插件注册声明（`/static/terminal-bg`，
-/// auth:none），本路由按动态注册表门控——插件未注册 / 属主未激活 → 404（URL 生命周期
-/// 归插件）。文件读取保留宿主：背景图在宿主应用数据目录，而
-/// host-fs 只有文本读取（`fs:read` 返回 String，图像二进制不可经插件读），故「宿主读
-/// 文件」是二进制通道缺口下的引擎残留，渲染逻辑（URL 声明 / 档位 / 生命周期）归插件。
+/// **ABI v29 下沉（HTTP 路由代码注册）**：URL 归属与伺服参数（文件名前缀 / 扩展名
+/// 白名单 / 字节上限）全部由插件注册声明（host 别名 `/static/<alias>` + `fileServe`
+/// 声明，auth:none——静态资源经 CSS 等无法携带凭证的通道消费），传输面只按声明伺服，
+/// 零业务语义。插件未注册 / 属主未激活 / 目录无匹配文件 → 404（fail-visible）。
 ///
-/// 返回应用数据目录中的 `terminal_bg.<ext>`；未设置时返回 404。
-/// 仅扫描白名单扩展名的固定前缀文件，不接受任意路径参数，无目录穿越风险。
-/// 图片为用户自选的壁纸，不含敏感信息，局域网可见可接受。
-async fn terminal_bg_image() -> HttpResponse {
-    use wasmnest_server_base::constants::{TERMINAL_BG_EXTENSIONS, TERMINAL_BG_FILE_PREFIX};
-
-    // 注册表门控（ABI v29）：URL 由插件注册归属；未注册 / 属主未激活 → 404
-    let Some(host_match) = crate::registry::find_by_host("/static/terminal-bg", "GET") else {
+/// 文件读取保留宿主：资产在应用数据目录，而 host-fs 只有文本读取（`fs:read` 返回
+/// String，图像二进制不可经插件读），故「宿主读文件」是二进制通道缺口下的机制形态——
+/// 读哪个文件、读多少由声明决定，传输面不解读内容。
+///
+/// 字节上限按声明执行：文件大于 `maxBytes` → 413（不截断、不静默降级）。
+async fn serve_static_file(path: web::Path<String>) -> HttpResponse {
+    // `{path:.*}` 捕获的是 /static/ 之后的剩余段（不含前缀），按路由面拼回完整别名
+    let alias = format!("/static/{}", path.into_inner());
+    // 注册表门控（ABI v29）：URL 由插件注册归属；未注册 → 404
+    let Some(host_match) = crate::registry::find_by_host(&alias, "GET") else {
+        return HttpResponse::NotFound().finish();
+    };
+    // 无 fileServe 声明的别名不是静态伺服面（普通插件端点走 /api 网关转发）
+    let Some(decl) = host_match.entry.file_serve.as_ref() else {
         return HttpResponse::NotFound().finish();
     };
     // 宿主壳注入的 PluginInvoker 端口；无端口（无头/测试上下文）→ 插件面不可判定
@@ -78,7 +87,7 @@ async fn terminal_bg_image() -> HttpResponse {
         return HttpResponse::NotFound().finish();
     }
 
-    // 宿主壳注入的 PathsPort；无端口（无头/测试上下文无 AppHandle）→ 视为未设置背景图
+    // 宿主壳注入的 PathsPort；无端口（无头/测试上下文无 AppHandle）→ 视为无静态资产
     let data_dir = match wasmnest_server_base::ports::get() {
         Some(ports) => match ports.paths.app_data_dir() {
             Ok(dir) => dir,
@@ -90,19 +99,19 @@ async fn terminal_bg_image() -> HttpResponse {
         None => return HttpResponse::NotFound().finish(),
     };
 
-    // 扫描目录找到当前背景图片（扩展名在选图时可能变化，不能写死）
+    // 扫描目录找到声明前缀 + 白名单扩展名的文件（选图时扩展名可能变化，不能写死）
     let entries = match tokio::fs::read_dir(&data_dir).await {
         Ok(entries) => entries,
         Err(_) => return HttpResponse::NotFound().finish(),
     };
 
-    let prefix = format!("{TERMINAL_BG_FILE_PREFIX}.");
+    let prefix = format!("{}.", decl.file_prefix);
     let mut found: Option<std::path::PathBuf> = None;
     let mut iter = entries;
     while let Ok(Some(entry)) = iter.next_entry().await {
         let name = entry.file_name().to_string_lossy().to_string();
         if let Some(ext) = name.strip_prefix(&prefix) {
-            if TERMINAL_BG_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
+            if decl.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
                 found = Some(entry.path());
                 break;
             }
@@ -119,14 +128,27 @@ async fn terminal_bg_image() -> HttpResponse {
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
 
+    // 声明字节上限：超限 413（不读入超限文件、不截断）
+    if let Ok(meta) = tokio::fs::metadata(&path).await {
+        if meta.len() > decl.max_bytes {
+            tracing::warn!(
+                path = %path.display(),
+                size = meta.len(),
+                limit = decl.max_bytes,
+                "static file exceeds declared max-bytes"
+            );
+            return HttpResponse::PayloadTooLarge().finish();
+        }
+    }
+
     match tokio::fs::read(&path).await {
         Ok(bytes) => HttpResponse::Ok()
-            .content_type(terminal_bg_content_type(&ext))
+            .content_type(static_content_type(&ext))
             // 前端通过 ?t= 时间戳防缓存，服务端不额外下发长缓存头
             .insert_header(("Cache-Control", "no-cache"))
             .body(bytes),
         Err(e) => {
-            tracing::error!("读取终端背景图片失败 {}: {e}", path.display());
+            tracing::error!("读取静态文件失败 {}: {e}", path.display());
             HttpResponse::InternalServerError().finish()
         }
     }
@@ -137,9 +159,9 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     // 健康检查（公开，无需 JWT，供移动端探测连通性）
     cfg.route(API_HEALTH_PATH, web::get().to(health_check));
 
-    // 终端背景图片（公开，无需 JWT；CSS background-image 无法携带认证头）——
-    // ABI v29 起按动态注册表门控（URL 由插件注册归属）
-    cfg.route("/static/terminal-bg", web::get().to(terminal_bg_image));
+    // 静态文件伺服（公开，无需 JWT；CSS background-image 无法携带认证头）——
+    // 声明驱动：插件注册 `/static/<alias>` + fileServe 声明，传输面通用伺服
+    cfg.route("/static/{path:.*}", web::get().to(serve_static_file));
 
     // /api scope — 中间件顺序即请求顺序：JWT 验签 → HTTP 协议网关 → 路由
     // 顺序是硬约束：网关只能在验签之后介入，业务 JWT 的验签执行点不下沉；

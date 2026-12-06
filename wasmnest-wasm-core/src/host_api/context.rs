@@ -35,6 +35,14 @@ use wasmnest_host_kit::state::WasmPluginState;
 /// 对等网络上下文装配端口（整核抽出的唯一端口）：lib 实现 `peer_ctx(&AppHandle)`
 /// 构造 `Arc<PeerCtx>`（读 tauri managed state + server 端口装配）；无头/测试传 `None`
 /// → `HEADLESS_UNAVAILABLE` 语义不变。
+///
+/// **桌面装配面专属（issue #17）**：唯一的写入方是 `manager::host::PluginHost::new`
+/// （本就在 `desktop-assembly` 下），读取方是桌面宿主的 `plugin/{peer,mdns}.rs`；
+/// 移动宿主既不用 `HostBusPort` 也不注册对等上下文提供者（它自持 `peer/ports.rs`
+/// 的总线端口实现）。因此本类型随 `desktop-assembly` 一起门控——这样内核不再为
+/// 一个端专属类型无条件依赖 `wasmnest-server-peer-net`（移动解析图因此不再传递
+/// 拉入 actix / rusqlite）。
+#[cfg(feature = "desktop-assembly")]
 pub type PeerCtxProvider =
     dyn Fn(&tauri::AppHandle) -> Arc<wasmnest_server_peer_net::PeerCtx> + Send + Sync;
 
@@ -90,6 +98,26 @@ pub trait PluginServices: Send + Sync + 'static {
     /// `status` / `list-jobs` 自愈）。插件未激活/已卸载时调用失败仅记日志
     /// （尽力而为，同 dispatch_process_done）。
     fn dispatch_task_event(&self, plugin_id: String, event: serde_json::Value);
+
+    /// 分发 worker job 终态事件到插件（host-worker）
+    ///
+    /// 由 worker 调度器的投递线程调用：经可选导出 `events-worker#on-worker-event`
+    /// 投递 `{ jobId, state, output? | error? }`。**调用阻塞到主插件消费**（主插件
+    /// 侧队列满则等待）——终态事件直载输出、没有可回查的快照，实现方不得改成
+    /// 队列满即丢弃。插件未导出该接口时事件丢弃 + warn；插件已停用 / 已卸载时
+    /// 调用失败仅记日志（同 `dispatch_task_event`）。
+    ///
+    /// 缺省实现只记 error 日志：宿主没接线时事件不会被静默吞掉。
+    fn dispatch_worker_event(&self, plugin_id: String, event: serde_json::Value) {
+        let job_id = event.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+        let state = event.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        tracing::error!(
+            plugin_id = %plugin_id,
+            job_id = %job_id,
+            state = %state,
+            "[host-worker] terminal event dropped: host did not wire dispatch_worker_event"
+        );
+    }
 
     /// 安装插件随包 CLI（host-app，v8）：复制到用户 bin 目录 + 注册 PATH（幂等）
     ///
@@ -321,6 +349,10 @@ pub struct WasmHostContext {
     /// host-task 执行引擎（两阶段注入：PluginHost 构造后经 [`Self::set_task_engine`] 注入；
     /// host_api/task.rs 只依赖 [`TaskEngine`] 接口，不依赖 manager::task 具体实现）
     task_engine: Arc<RwLock<Option<Arc<dyn TaskEngine>>>>,
+    /// worker 调度器（两阶段注入：`WasmRuntime` 构造完成后由装配点经
+    /// [`Self::set_worker_scheduler`] 写入；`host-worker` 入口只经它受理 job，
+    /// 未注入即显性报错，不静默空转）
+    worker_scheduler: Arc<std::sync::RwLock<Option<Arc<crate::manager::worker::WorkerScheduler>>>>,
     /// 运行中进程注册表（host-process，v8）：run_id → 进程句柄
     ///
     /// 宿主侧 process 域实现（桌面 `src-tauri/src/plugin/process.rs`，
@@ -338,23 +370,27 @@ pub struct WasmHostContext {
     /// 能力注册表（core-plugin-manager）：能力名 → 宿主原语/系统组件
     /// 实例（二选一装配）；宿主侧域函数内经此路由
     capabilities: Arc<dyn CapabilityProvider>,
-    /// 实例级能力域端口表（域名 → 端口对象）
+    /// 实例级能力域端口表（强类型槽，issue #19）
     ///
     /// 迁出 `wasm_core` 的能力域（ws 等）在自己的 crate 里
     /// 实现 `impl … Host for WasmPluginState`，拿不到本上下文，于是经
-    /// [`wasmnest_host_kit::ports::HostPorts::domain_ports`] 从这里取回**与本实例同一份
-    /// 上下文绑定**的端口（权限管理器 / 消息总线 / 异步桥都取自它）。
+    /// [`wasmnest_host_kit::ports::domain_ports`] + 该域的 `PortKey` 从这里取回
+    /// **与本实例同一份上下文绑定**的端口（权限管理器 / 消息总线 / 异步桥都取自它）。
     ///
     /// 为什么要表而不是全局单例：一个进程可以有多份宿主上下文（无头测试每个用例一份、
     /// 多实例并行），各有各的权限与总线；全局只有一格 ⇒ 能力域会读到别的上下文的端口。
     /// 装配点：生产经 `PluginHost::new`、无头测试经 `setup_wasm_runtime`，都在持有
     /// `Arc<WasmHostContext>` 之后调 [`Self::set_domain_ports`]。
-    domain_ports: Arc<
-        std::sync::RwLock<std::collections::HashMap<String, Arc<dyn std::any::Any + Send + Sync>>>,
-    >,
+    ///
+    /// 表本体是 `DomainPortSlots`：装配 / 取用两侧由 `PortKey<T>` 在编译期对齐类型，
+    /// 重复装配显性 panic（不再是「后写覆盖 + 注释约定」）。
+    domain_ports: Arc<wasmnest_host_kit::ports::DomainPortSlots>,
     /// 对等网络上下文装配端口（整核抽出的唯一端口）：lib 注入 `peer_net_cmds::peer_ctx`，
     /// 无头/测试为 `None` → `HEADLESS_UNAVAILABLE` 语义不变。两阶段注入（同
     /// [`Self::set_task_engine`]），`PluginHost::new` 构造后写入。
+    ///
+    /// **桌面装配面专属**（issue #17，与 [`PeerCtxProvider`] 同门控）。
+    #[cfg(feature = "desktop-assembly")]
     peer_ctx_provider: Arc<std::sync::RwLock<Option<Arc<PeerCtxProvider>>>>,
     /// 应用作用域共享服务注册表（宿主机制）：由宿主在
     /// [`crate::manager::host::PluginHost::new`] 构造参数注入（在任何激活之前写入）；
@@ -589,6 +625,7 @@ impl WasmHostContext {
             message_bus,
             plugin_services: Arc::new(RwLock::new(None)),
             task_engine: Arc::new(RwLock::new(None)),
+            worker_scheduler: Arc::new(std::sync::RwLock::new(None)),
             process_registry: Arc::new(ProcessRegistry::new()),
             api_registry,
             security,
@@ -597,8 +634,9 @@ impl WasmHostContext {
             // 无头测试在构造后经 `set_plugin_db_root` 注入（见 setup_wasm_runtime）
             plugin_db_root: Arc::new(std::sync::RwLock::new(None)),
             // 能力域端口表：构造时为空，由持有 `Arc<WasmHostContext>` 的装配点注入
-            domain_ports: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            domain_ports: Arc::new(wasmnest_host_kit::ports::DomainPortSlots::new()),
             // 对等网络上下文装配端口：两阶段注入（PluginHost::new 写入），构造时 None
+            #[cfg(feature = "desktop-assembly")]
             peer_ctx_provider: Arc::new(std::sync::RwLock::new(None)),
             // 应用作用域服务注册表：两阶段注入（宿主装配写入），无头不注入
             service_registry: Arc::new(std::sync::RwLock::new(None)),
@@ -676,11 +714,13 @@ impl WasmHostContext {
             message_bus,
             plugin_services: Arc::new(RwLock::new(None)),
             task_engine: Arc::new(RwLock::new(None)),
+            worker_scheduler: Arc::new(std::sync::RwLock::new(None)),
             process_registry: Arc::new(ProcessRegistry::new()),
             api_registry,
             security,
             capabilities: Arc::new(NoopCapabilityProvider),
-            domain_ports: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            domain_ports: Arc::new(wasmnest_host_kit::ports::DomainPortSlots::new()),
+            #[cfg(feature = "desktop-assembly")]
             peer_ctx_provider: Arc::new(std::sync::RwLock::new(None)),
             service_registry: Arc::new(std::sync::RwLock::new(None)),
             ports,
@@ -718,15 +758,21 @@ impl WasmHostContext {
 
     /// 为某能力域装配**实例级**端口（生产与无头测试共用此入口）
     ///
-    /// 端口对象应是 `Arc<dyn 该域的端口 trait>`（擦除成 `Arc<dyn Any + Send + Sync>`
-    /// 存表，能力域侧经 `downcast_domain_ports` 还原）。幂等：重复装配同一域时
-    /// **后写覆盖**（与 `set_plugin_db_root` 同风格）——装配点只有一个，
-    /// 重复调用是同形重放而非并存两套。
-    pub fn set_domain_ports(&self, domain: &str, ports: Arc<dyn std::any::Any + Send + Sync>) {
-        self.domain_ports
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(domain.to_string(), ports);
+    /// 端口对象类型由 [`wasmnest_host_kit::ports::PortKey`] 钉死（每个能力域在自己
+    /// crate 里声明一条 `PORTS_KEY: PortKey<dyn 该域端口>`）——装错类型**编译不过**，
+    /// 不再靠 `Arc<dyn Any>` + 运行期下转型。
+    ///
+    /// # Panics
+    ///
+    /// 同一域重复装配 panic 并点名（装配期编程错误）。旧实现是「后写覆盖」，
+    /// 依赖「装配点只有一个」的注释约定；多上下文 / 双装配点场景下静默错绑比
+    /// 启动即炸难诊断得多。无头测试要在用例内换端口，先
+    /// [`wasmnest_host_kit::ports::DomainPortSlots::clear`]。
+    pub fn set_domain_ports<T>(&self, key: wasmnest_host_kit::ports::PortKey<T>, ports: Arc<T>)
+    where
+        T: ?Sized + Send + Sync + 'static,
+    {
+        self.domain_ports.install(key, ports);
     }
 
     /// 插件私有库根目录覆盖：生产为 `None`（走 `app_handle` 的
@@ -924,6 +970,25 @@ impl WasmHostContext {
         self.task_engine.read().await.clone()
     }
 
+    /// 两阶段初始化：注入 worker 调度器（`WasmRuntime` 构造完成后由装配点调用）
+    ///
+    /// 必须在任何插件激活之前完成，否则 `host-worker.submit` / `cancel` 报
+    /// 「调度器未装配」fail-visible。
+    pub fn set_worker_scheduler(&self, scheduler: Arc<crate::manager::worker::WorkerScheduler>) {
+        *self
+            .worker_scheduler
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scheduler);
+    }
+
+    /// worker 调度器引用（注入完成前返回 None）
+    pub(crate) fn worker_scheduler(&self) -> Option<Arc<crate::manager::worker::WorkerScheduler>> {
+        self.worker_scheduler
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// 获取消息总线引用
     pub fn message_bus(&self) -> &Arc<crate::bus::MessageBus> {
         &self.message_bus
@@ -932,6 +997,7 @@ impl WasmHostContext {
     /// 两阶段注入：`PluginHost::new` 构造后写入对等网络上下文装配端口
     /// （整核抽出的唯一端口）。无头/测试传 `None` → `HEADLESS_UNAVAILABLE`
     /// 语义不变；重复写入覆盖（无头测试可在用例内替换提供者）。
+    #[cfg(feature = "desktop-assembly")]
     pub fn set_peer_ctx_provider(&self, provider: Option<Arc<PeerCtxProvider>>) {
         *self
             .peer_ctx_provider
@@ -940,6 +1006,7 @@ impl WasmHostContext {
     }
 
     /// 取对等网络上下文装配端口（注入完成前返回 None）
+    #[cfg(feature = "desktop-assembly")]
     pub fn peer_ctx_provider(&self) -> Option<Arc<PeerCtxProvider>> {
         self.peer_ctx_provider
             .read()
@@ -1209,13 +1276,13 @@ impl wasmnest_host_kit::ports::HostPorts for WasmHostContext {
         self
     }
 
-    /// 实例级能力域端口下发（未装配该域 ⇒ `None`，由能力域按自己的兜底口径处理）
+    /// 实例级能力域端口下发（擦除视图；未装配该域 ⇒ `None`，由能力域按自己的兜底口径处理）
+    ///
+    /// 能力域**不直接**用它：一律走 [`wasmnest_host_kit::ports::domain_ports`] +
+    /// 本域的 `PortKey`（强类型，issue #19）。本方法只做擦除视图，供 kit 的
+    /// 类型化还原与诊断使用。
     fn domain_ports(&self, domain: &str) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        self.domain_ports
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(domain)
-            .cloned()
+        self.domain_ports.raw(domain)
     }
 }
 

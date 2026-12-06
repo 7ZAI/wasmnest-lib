@@ -440,6 +440,10 @@ mod wit_layer {
 
     /// 能力模块名（宿主白名单键）
     pub const MODULE_NAME: &str = "tunnel";
+
+    /// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+    pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn super::TunnelPorts> =
+        wasmnest_host_kit::ports::PortKey::new(MODULE_NAME);
     /// 本域提供的 WIT 接口（必须与分片逐字一致）
     pub const MODULE_INTERFACES: &[&str] = &["wasmnest:tunnel@0.0.1/host-tunnel"];
     /// 本域读写的权限位（三位：serve / connect / probe）
@@ -480,12 +484,8 @@ mod wit_layer {
     }
 
     fn ports_for(state: &WasmPluginState) -> Arc<dyn TunnelPorts> {
-        match state
-            .host
-            .domain_ports(MODULE_NAME)
-            .and_then(wasmnest_host_kit::ports::downcast_domain_ports::<Arc<dyn TunnelPorts>>)
-        {
-            Some(ports) => Arc::clone(&ports),
+        match wasmnest_host_kit::ports::domain_ports(state.host.as_ref(), PORTS_KEY) {
+            Some(ports) => ports,
             None => super::ports(),
         }
     }

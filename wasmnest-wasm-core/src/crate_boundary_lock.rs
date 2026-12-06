@@ -13,8 +13,8 @@
 /// 拆分产物清单（`(crate 名, 相对本 crate manifest 目录的父目录的路径)`）——**单一事实源**。
 ///
 /// **路径列现在只有一类**：能力域 / 传输面 crate、机制内核 `wasmnest-host-kit` 与
-/// 本 crate `wasmnest-wasm-core` 自身全部落**仓库根 `packages/`**（2026-10-08
-/// 整核本体迁根，与 2026-10-07 迁根的 8 个能力域 crate 同根），记作裸 crate 名。
+/// 本 crate `wasmnest-wasm-core` 自身全部落**仓库根**（2026-10-08 整核本体迁根，
+/// 与 2026-10-07 迁根的 8 个能力域 crate 同根；无 `packages/` 中转目录），记作裸 crate 名。
 /// 基准目录两种写法都必须能解析到真实目录——
 /// 断言① 会逐条扫 `src`，路径写错会退化成「扫不到即无命中」的假绿灯。
 ///
@@ -50,9 +50,8 @@ pub const SPLIT_CRATES: &[(&str, &str)] = &[
 
 /// 拆分产物的 `src` 扫描根（供 crate / lib 两侧退役面防回接锁共用）
 ///
-/// 基准 = 本 crate 的 manifest 目录（`packages/wasmnest-wasm-core`，2026-10-08 迁根）
-/// 的**父目录**（=`packages/` 仓库根，与 lib 侧 `crate_root().join("..").join("..")`
-/// `.join("packages")` 同一落点）；表内的裸 crate 名条目即由此直接解析。
+/// 基准 = 本 crate 的 manifest 目录（`wasmnest-wasm-core`，2026-10-08 迁根）的
+/// **父目录**（= 仓库根；表中裸 crate 名条目据此直接解析，无中间目录）。
 /// lib 侧 `server_lib_src_roots()` 输出相同路径集合。
 pub fn server_lib_src_roots() -> Vec<std::path::PathBuf> {
     let packages_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

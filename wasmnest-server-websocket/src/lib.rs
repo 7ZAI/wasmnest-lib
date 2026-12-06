@@ -1,8 +1,8 @@
 //! WebSocket 传输面
 //!
 //! 连接骨架（`conn`）、插件端点通道（`channel`）、连接/端点注册表（`registry` /
-//! `endpoint`）、生命周期与优雅停机（`websocket_manager`）与路由装配
-//! （`routes`：`/ws/plugin/{plugin_id}/{path}` 通用插件端点 + 帧上限）。
+//! `endpoint`）与路由装配（`routes`：`/ws/plugin/{plugin_id}/{path}` 通用插件端点 +
+//! 帧上限）。服务器启动与优雅停机归宿主组合根（本 crate 只提供 face 与连接事实）。
 //!
 //! **终态**：本 crate 只剩通用传输能力——连接生命周期、
 //! 认证策略、帧过滤、限流、端点/连接注册表与按属主回收；旧 `/ws/event` 与
@@ -10,15 +10,15 @@
 //! 输出订阅器与终端协议模块已整体删除（协议归 `com.wasmnest.bedcode` 插件，
 //! 宿主只转原始 text/binary 帧）。
 //!
-//! 依赖方向：只**向下**依赖 `wasmnest-server-core`（过滤器链 / 链路加密 / 指标 /
-//! 组合装配）与 `wasmnest-server-base`（错误 / 常量 / 端口 traits），与 HTTP 面
-//! `wasmnest-server-http` 之间零横向依赖——两向都由 crate 依赖清单静态钉死
+//! 依赖方向：只**向下**依赖 `wasmnest-server-core`（组合装配契约 `TransportFace` /
+//! 链路加密）与 `wasmnest-server-base`（错误 / 常量 / 端口 traits / 过滤链 / 指标），
+//! 与 HTTP 面 `wasmnest-server-http` 之间零横向依赖——两向都由 crate 依赖清单静态钉死
 //! （见 `dependency_direction_lock`），本 crate 亦不依赖宿主 crate。
 //!
 //! **不依赖宿主类型**：需要宿主做的事全部经 `wasmnest_server_base::ports::get()` 取注入
 //! 端口——`BusPort`（总线发布/订阅 + 插件端点帧投递）、`EventSink`（前端事件）、
-//! `ConfigPort`（网络配置）、`RuntimePort`（ambient AppHandle）。服务器启动所需的
-//! faces 由宿主组合根经 [`WebSocketManager::start`] 传入（本面不认识 HTTP 面）。
+//! `ConfigPort`（网络配置）、`RuntimePort`（ambient AppHandle）。服务器启动与生命周期
+//! 由宿主组合根持有（本面只提供 [`WebSocketTransportFace`] 与连接注册表）。
 //!
 //! 认证档位词汇 `EndpointAuth`、权限位 `ws:client` / `ws:server` 与 WS 状态事件
 //! 名 / topic 构造为本 crate **自持副本**（[`wire`] 模块；能力域脱绑 P3：默认形态
@@ -40,14 +40,12 @@ pub mod endpoint;
 pub mod plugin_binding;
 pub mod registry;
 pub mod routes;
-pub mod websocket_manager;
 pub mod wire;
 
 use actix_web::web;
 use wasmnest_server_core::TransportFace;
 
 pub use routes::configure_routes;
-pub use websocket_manager::{ServerEvent, WebSocketManager};
 
 /// WS 面：只装配路由
 ///

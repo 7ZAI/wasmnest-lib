@@ -170,6 +170,72 @@ impl PluginServices for PluginHost {
         }
     }
 
+    fn dispatch_worker_event(&self, plugin_id: String, event: serde_json::Value) {
+        // worker 调度器的终态投递线程调用：同步门面，**队列满时等待**（背压版门面）
+        // ——终态事件直载输出、没有可回查的快照，不能像 task 事件那样丢弃。
+        let job_id = event
+            .get("jobId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let event_str = match serde_json::to_string(&event) {
+            Ok(s) => s,
+            Err(e) => {
+                self.wasm_runtime.workers().record_events_dropped();
+                tracing::error!(
+                    plugin_id = %plugin_id,
+                    job_id = %job_id,
+                    error = %e,
+                    "[PluginHost] dispatch_worker_event: serialize event failed"
+                );
+                return;
+            }
+        };
+        let workers = self.wasm_runtime.workers().clone();
+        let host = self.clone();
+        let pid = plugin_id.clone();
+        crate::runtime_util::block_on_async(async move {
+            match host
+                .call_guest_waiting(
+                    &pid,
+                    GuestOp::OnWorkerEvent {
+                        event_json: event_str,
+                    },
+                )
+                .await
+            {
+                Ok(GuestReply::Bool(true)) => {}
+                // 插件未导出 events-worker：事件丢弃（宿主不缓存）
+                Ok(GuestReply::Bool(false)) => {
+                    workers.record_events_dropped();
+                    tracing::warn!(
+                        plugin_id = %pid,
+                        job_id = %job_id,
+                        "[PluginHost] worker event dropped (plugin lacks events-worker export)"
+                    );
+                }
+                Ok(other) => {
+                    workers.record_events_dropped();
+                    tracing::error!(
+                        plugin_id = %pid,
+                        job_id = %job_id,
+                        reply = ?other,
+                        "[PluginHost] dispatch_worker_event: unexpected guest reply"
+                    );
+                }
+                Err(e) => {
+                    workers.record_events_dropped();
+                    tracing::error!(
+                        plugin_id = %pid,
+                        job_id = %job_id,
+                        error = %e,
+                        "[PluginHost] dispatch_worker_event failed (plugin inactive or unloaded?)"
+                    );
+                }
+            }
+        });
+    }
+
     fn install_cli(
         &self,
         plugin_id: String,
@@ -348,8 +414,6 @@ impl Clone for PluginHost {
             registry: self.registry.clone(),
             permission: self.permission.clone(),
             storage: self.storage.clone(),
-            rust_command_handlers: self.rust_command_handlers.clone(),
-            rust_terminal_handlers: self.rust_terminal_handlers.clone(),
             wasm_runtime: self.wasm_runtime.clone(),
             wasm_plugins: self.wasm_plugins.clone(),
             owner_sink: self.owner_sink.clone(),

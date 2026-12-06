@@ -1,0 +1,19 @@
+[package]
+name = "wasmnest-fixture-worker-host-import"
+version = "0.0.1"
+license = "MIT"
+description = "worker 调度器夹具：违规携带宿主 import 的 worker（能力仓自持）— 证明 worker linker 只注册 WASI（仅供 wasm-core 测试套件使用）"
+authors = ["binblink"]
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "=0.60.0", features = ["macros"] }
+
+[profile.release]
+# 与其它夹具对齐：wasm 产物尺寸优先（宿主测试加载）
+opt-level = "s"
+lto = true

@@ -568,6 +568,9 @@ pub struct PluginContributes {
     /// 自定义监控面板声明（monitor 统一壳消费；面板实现住提供方应用工程）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub monitor_panels: Vec<MonitorPanelContribution>,
+    /// 应用设置面板声明（宿主设置页「应用设置」模块区域；面板实现住提供方应用工程）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_panel: Option<SettingsPanelContribution>,
     /// 助手能力描述符（通用应用调用桥）：本应用声明「可被系统助手
     /// 调用」的命令。宿主据此在 `AppControlAPI.list()` 暴露给持有 `apps:control` 的应用，
     /// 并在 `invoke()` 做白名单校验。描述符不含任何 AI / 人格 / 会话 / 模型字段。
@@ -580,6 +583,44 @@ pub struct PluginContributes {
     /// [`PluginManifest::check_global_entry_permission`]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub global_entries: Vec<GlobalEntryContribution>,
+    /// 全局浮层声明（壳级常驻悬浮球；`ui:globalEntry` 权限门控）
+    ///
+    /// 双端同形：壳负责开关、位置持久化与装载应用导出的 `mountOverlay`，
+    /// 浮球外观与点击行为归应用。装载期一致性检查见
+    /// [`PluginManifest::check_global_entry_permission`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_overlay: Option<GlobalOverlayContribution>,
+}
+
+/// 全局浮层声明（`contributes.globalOverlay` 条目）
+///
+/// 只登记 id / title / glyph / icon / order / ballSize；浮层实现由应用包导出
+/// `mountOverlay`，壳按声明装载。一个应用至多声明一个浮球；多应用同时声明时
+/// 壳按 `order` 最小者装载，其余抑制。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalOverlayContribution {
+    /// 声明 id（同一应用内唯一，参与壳偏好键）
+    pub id: String,
+    /// 显示标题
+    pub title: String,
+    /// 壳内置图标名（设置卡用）；具体词表由各端壳定义
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    /// 应用自带图标文件名（壳回退用）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 排序权重（小者靠前；缺省 100，与双端壳排序同口径）
+    #[serde(default = "default_global_overlay_order")]
+    pub order: i32,
+    /// 浮球直径（px；缺省 52，与双端壳渲染同口径）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ball_size: Option<f64>,
+}
+
+/// 浮层缺省排序权重（与双端壳的 `order ?? 100` 一致）
+fn default_global_overlay_order() -> i32 {
+    100
 }
 
 /// 自定义监控面板声明
@@ -600,6 +641,31 @@ pub struct MonitorPanelContribution {
 
 /// 面板缺省排序权重（与 TS SDK 文档 / monitor 壳的 `order ?? 100` 一致）
 fn default_monitor_panel_order() -> i32 {
+    100
+}
+
+/// 应用设置面板声明
+///
+/// 只登记元数据（id / 标题 / 排序）；面板 UI 与业务设置由提供方应用导出
+/// `mountSettings`，宿主设置页按需装载，壳不直接 import 他人 bundle。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPanelContribution {
+    /// 面板 id（同一应用内唯一）
+    pub id: String,
+    /// 入口标题（缺省由壳使用应用显示名）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 排序权重（小者靠前；缺省 100，与双端 SDK 镜像 / 前端排序同口径）
+    #[serde(default = "default_settings_panel_order")]
+    pub order: i32,
+    /// 入口摘要（设置入口副标题）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// 应用设置面板缺省排序权重（与 TS SDK 文档 / 壳的 `order ?? 100` 一致）
+fn default_settings_panel_order() -> i32 {
     100
 }
 
@@ -1050,43 +1116,56 @@ mod name_i18n_tests {
     }
 }
 
-#[cfg(all(test, feature = "desktop-assembly"))]
-mod drift_lock {
+#[cfg(test)]
+mod wire_shape_lock {
     use super::*;
 
-    /// 中性 PluginManifest 与桌面 SDK 副本 JSON 形状逐字段一致（漂移锁）：
-    /// 两份 manifest（含端差异字段）序列化结果必须完全同形——机制层解析
-    /// plugin.json 的字段名/命名规则不得漂移（SDK 是 guest 面 wire 真源）。
+    /// plugin.json 的 **wire 形状锁**（无 SDK 对照版）
+    ///
+    /// 原判据是「中性 manifest 序列化 == 桌面 SDK manifest 序列化」（双侧同形）。
+    /// 静态 Rust 插件面退役后（2026-12-04，issue #16）内核不再依赖端 SDK，
+    /// 对照物因此改为**形状不变量本身**：
+    /// - 键名一律 camelCase，出现任何 `snake_case` 键即红（改名 = 破坏 guest 面契约）；
+    /// - 契约必填键必须在场；
+    /// - opt-in 字段（`backgroundTransport`）缺省不得出现在 wire 形状里。
+    ///
+    /// 这些不变量与 SDK 侧逐字一致的要求仍由测试仓 wire 漂移锁
+    /// （`wasmnest-test/cross-end-tests/tests/wire_drift_locks.rs`）对副本侧钉住。
     #[test]
-    fn neutral_manifest_json_shape_matches_desktop_sdk() {
-        let mut sdk = wasmnest_plugin_api::PluginManifest {
+    fn neutral_manifest_wire_shape_is_camel_case_and_opt_in_omits_defaults() {
+        let manifest = PluginManifest {
             id: "com.wasmnest.drift".to_string(),
             name: "Drift".to_string(),
             version: "1.0.0".to_string(),
             ..Default::default()
         };
-        let neutral = from_sdk_json::<_, PluginManifest>(&sdk);
-        assert_eq!(
-            serde_json::to_value(&sdk).unwrap(),
-            serde_json::to_value(&neutral).unwrap(),
-            "中性 manifest 与桌面 SDK 的 JSON 形状漂移——改一侧必须双侧同步"
-        );
+        let json = serde_json::to_value(&manifest).unwrap();
+        let obj = json.as_object().expect("manifest 必须序列化为对象");
 
-        // opt-in 形态：`backgroundTransport` 的字段名与省略规则也必须双侧同形
-        sdk.background_transport = true;
-        let neutral = from_sdk_json::<_, PluginManifest>(&sdk);
-        assert_eq!(
-            serde_json::to_value(&sdk).unwrap(),
-            serde_json::to_value(&neutral).unwrap(),
-            "backgroundTransport 的 wire 形状漂移（中性 manifest 与桌面 SDK 不一致）"
+        for key in ["id", "name", "version", "pluginType", "main", "permissions"] {
+            // 必填项 id / name / version 恒在场；其余由 #[serde(default)] 决定是否省略，
+            // 故只在场时校验大小写（键名规则本身由下一条断言统一钉）
+            if obj.contains_key(key) || matches!(key, "id" | "name" | "version") {
+                assert!(obj.contains_key(key), "wire 形状缺必填键 `{key}`");
+            }
+        }
+        assert!(
+            obj.keys().all(|k| !k.contains('_')),
+            "wire 形状出现 snake_case 键（guest 面契约破坏）：{:?}",
+            obj.keys().filter(|k| k.contains('_')).collect::<Vec<_>>()
         );
         assert!(
-            serde_json::to_value(&neutral)
-                .unwrap()
-                .get("backgroundTransport")
-                .is_some(),
-            "opt-in 声明必须出现在 wire 形状里"
+            !obj.contains_key("backgroundTransport"),
+            "opt-in 字段缺省不得出现在 wire 形状里"
         );
+
+        // opt-in 声明：写 true 后必须出现在 wire 形状（字段名仍是 camelCase）
+        let opted_in = PluginManifest {
+            background_transport: true,
+            ..manifest
+        };
+        let json = serde_json::to_value(&opted_in).unwrap();
+        assert_eq!(json["backgroundTransport"], serde_json::json!(true));
     }
 }
 
@@ -1238,15 +1317,17 @@ impl PluginManifest {
             .map(|(_, value)| value.as_str())
     }
 
-    /// 全局入口权限一致性检查
+    /// 全局入口 / 浮层权限一致性检查
     ///
-    /// `contributes.globalEntries` 是 `ui:globalEntry` 门控的纯 manifest 贡献面：
-    /// 声明了入口却没持有权限 = 清单配置缺口。装载期 **warn 不阻断**——壳前端按
-    /// 权限过滤渲染（未声明权限 / 停用 / 用户关闭即消失），本检查让缺口在日志里
-    /// 点名（fail-visible，不静默返回空），与既定口径「任何机制缺失 → 点名缺
-    /// 什么 + 给出路」一致。
+    /// `contributes.globalEntries` 与 `contributes.globalOverlay` 都是
+    /// `ui:globalEntry` 门控的纯 manifest 贡献面：声明了入口 / 浮层却没持有权限
+    /// = 清单配置缺口。装载期 **warn 不阻断**——壳前端按权限过滤渲染（未声明权限 /
+    /// 停用 / 用户关闭即消失），本检查让缺口在日志里点名（fail-visible，不静默
+    /// 返回空），与既定口径「任何机制缺失 → 点名缺什么 + 给出路」一致。
     pub fn check_global_entry_permission(&self) {
-        if self.contributes.global_entries.is_empty() {
+        let entry_count = self.contributes.global_entries.len();
+        let has_overlay = self.contributes.global_overlay.is_some();
+        if entry_count == 0 && !has_overlay {
             return;
         }
         let authorized = self
@@ -1256,8 +1337,9 @@ impl PluginManifest {
         if !authorized {
             tracing::warn!(
                 plugin_id = %self.id,
-                entry_count = self.contributes.global_entries.len(),
-                "[PluginLoader] 应用声明了 contributes.globalEntries 但未持有 {} 权限：全局入口不会渲染（在 manifest permissions 里补声明即可恢复）",
+                entry_count,
+                has_overlay,
+                "[PluginLoader] 应用声明了 contributes.globalEntries / globalOverlay 但未持有 {} 权限：全局入口与浮层不会渲染（在 manifest permissions 里补声明即可恢复）",
                 PERMISSION_UI_GLOBAL_ENTRY
             );
         }
@@ -1306,6 +1388,46 @@ mod global_entry_tests {
         assert!(value["contributes"].get("globalEntries").is_none());
     }
 
+    /// `contributes.globalOverlay` 的 camelCase wire 形状与缺省（order 缺省 100）
+    #[test]
+    fn global_overlay_wire_shape_and_defaults() {
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "contributes": {
+                    "globalOverlay": {
+                        "id": "nest", "title": "Nest", "glyph": "sparkles", "ballSize": 52
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let overlay = manifest
+            .contributes
+            .global_overlay
+            .as_ref()
+            .expect("globalOverlay 应反序列化");
+        assert_eq!(overlay.id, "nest");
+        assert_eq!(overlay.title, "Nest");
+        assert_eq!(overlay.glyph.as_deref(), Some("sparkles"));
+        assert_eq!(overlay.order, 100, "缺省 order = 100");
+        assert_eq!(overlay.ball_size, Some(52.0));
+        assert!(overlay.icon.is_none());
+
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(value["contributes"]["globalOverlay"]["id"], "nest");
+        assert_eq!(value["contributes"]["globalOverlay"]["order"], 100);
+        assert_eq!(value["contributes"]["globalOverlay"]["ballSize"], 52.0);
+    }
+
+    /// 未声明浮层：wire 形状不出现 `globalOverlay` 键（旧 manifest 零迁移）
+    #[test]
+    fn absent_global_overlay_omitted_from_wire() {
+        let manifest = PluginManifest::default();
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert!(value["contributes"].get("globalOverlay").is_none());
+    }
+
     /// 权限一致性检查：声明入口但未持权 / 已持权两条路径都走通（warn 不阻断）
     #[test]
     fn check_global_entry_permission_both_paths() {
@@ -1323,5 +1445,61 @@ mod global_entry_tests {
             ..without
         };
         with.check_global_entry_permission(); // 已持权：静默路径，不 panic
+    }
+
+    /// 浮层同样纳入权限一致性检查：未持权 warn、持权静默
+    #[test]
+    fn check_global_overlay_permission_both_paths() {
+        let without: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "contributes": { "globalOverlay": { "id": "nest", "title": "Nest" } }
+            }"#,
+        )
+        .unwrap();
+        without.check_global_entry_permission();
+
+        let with = PluginManifest {
+            permissions: vec![PERMISSION_UI_GLOBAL_ENTRY.to_string()],
+            ..without
+        };
+        with.check_global_entry_permission();
+    }
+}
+
+#[cfg(test)]
+mod settings_panel_tests {
+    //! 应用设置面板贡献面：wire 形状与缺省
+    use super::*;
+
+    /// `contributes.settingsPanel` 的 camelCase wire 形状与缺省（order 缺省 100）
+    #[test]
+    fn settings_panel_wire_shape_and_defaults() {
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
+                "contributes": {
+                    "settingsPanel": { "id": "nest", "title": "Nest", "description": "模型与对话" }
+                }
+            }"#,
+        )
+        .unwrap();
+        let panel = manifest.contributes.settings_panel.as_ref().unwrap();
+        assert_eq!(panel.id, "nest");
+        assert_eq!(panel.title.as_deref(), Some("Nest"));
+        assert_eq!(panel.description.as_deref(), Some("模型与对话"));
+        assert_eq!(panel.order, 100, "缺省 order = 100");
+
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(value["contributes"]["settingsPanel"]["id"], "nest");
+        assert_eq!(value["contributes"]["settingsPanel"]["order"], 100);
+    }
+
+    /// 未声明设置面板：wire 形状不出现 `settingsPanel` 键（旧 manifest 零迁移）
+    #[test]
+    fn absent_settings_panel_omitted_from_wire() {
+        let manifest = PluginManifest::default();
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert!(value["contributes"].get("settingsPanel").is_none());
     }
 }

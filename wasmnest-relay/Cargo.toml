@@ -12,7 +12,7 @@
 
 [package]
 name = "wasmnest-relay"
-version = "0.1.0"
+version = "0.1.1"
 description = "WasmNest 中继节点：libp2p Circuit Relay v2 服务端（配额 / 指标 / 一键配置 / 一键运行），独立 Linux 守护进程；不是 wasm、不是宿主内嵌服务，reservation 不代表授权"
 authors = ["binblink"]
 license = "MIT"
@@ -26,29 +26,11 @@ path = "src/main.rs"
 [dependencies]
 # 中继服务端本体。relay = Circuit Relay v2 的 HOP 服务端面（`Behaviour::set_status(Enable)`
 # 才会对外通告 HOP；默认 Disable 时客户端收到 `Reservation(Unsupported)`）。
-libp2p = { version = "0.57.1", default-features = false, features = [
-    "tokio",
-    "tcp",
-    "noise",
-    "yamux",
-    "ping",
-    "macros",
-    "ed25519",
-    "relay",
-] }
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "tcp", "noise", "yamux", "ping", "macros", "ed25519", "relay"] }
 # 控制协议（`/wasmnest/relay-control/1`）：版本/模式查询 + enrollment token 兑换。
 # 0.5.0-alpha 与 libp2p 0.57.1 同锁步（libp2p-core 0.44 / libp2p-swarm 0.48）。
 libp2p-stream = "0.5.0-alpha"
-tokio = { version = "1", features = [
-    "rt-multi-thread",
-    "macros",
-    "sync",
-    "time",
-    "net",
-    "signal",
-    "io-util",
-    "fs",
-] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "io-util", "fs"] }
 # 事件泵驱动 swarm（`select_next_some`）与控制流的 async IO 组合
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "io"] }
 serde = { version = "1", features = ["derive"] }

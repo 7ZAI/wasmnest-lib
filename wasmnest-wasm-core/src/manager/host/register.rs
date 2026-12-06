@@ -23,42 +23,6 @@ impl PluginHost {
         }
     }
 
-    /// 注册 Rust 插件的 command handlers 到运行时注册表（inventory 静态注册）
-    pub(crate) async fn register_rust_command_handlers(&self) {
-        let static_plugins: Vec<&'static wasmnest_plugin_api::WasmNestPluginEntry> =
-            inventory::iter::<wasmnest_plugin_api::WasmNestPluginEntry>
-                .into_iter()
-                .collect();
-
-        let mut handlers = self.rust_command_handlers.write().await;
-        for entry in static_plugins {
-            let commands = (entry.register_commands)();
-            let plugin_id = entry.id;
-            for cmd in commands {
-                let full_name = format!("{}::{}", plugin_id, cmd.name);
-                tracing::info!("Registered Rust command: {}", full_name);
-                handlers.insert(full_name, cmd);
-            }
-        }
-    }
-
-    /// 注册 Rust 插件的 terminal handlers 到运行时注册表（inventory 静态注册）
-    pub(crate) async fn register_rust_terminal_handlers(&self) {
-        let static_plugins: Vec<&'static wasmnest_plugin_api::WasmNestPluginEntry> =
-            inventory::iter::<wasmnest_plugin_api::WasmNestPluginEntry>
-                .into_iter()
-                .collect();
-
-        let mut handlers = self.rust_terminal_handlers.write().await;
-        for entry in static_plugins {
-            let plugin_handlers = (entry.terminal_handlers)();
-            for handler in plugin_handlers {
-                tracing::info!(plugin_id = %entry.id, "Registered Rust terminal handler");
-                handlers.push(handler);
-            }
-        }
-    }
-
     // ==================== manifests 扩展点注册 ====================
 
     /// 注册单个插件的 manifest contributes 扩展点（唯一实现：启动期 / 安装 / 热重载共用）
@@ -114,10 +78,10 @@ impl PluginHost {
         plugin_id: &str,
         endpoints: &[crate::manifest::WsEndpointContribution],
     ) {
-        if !self.permission.check(
-            plugin_id,
-            wasmnest_plugin_api::permission::PERMISSION_WS_SERVER,
-        ) {
+        if !self
+            .permission
+            .check(plugin_id, crate::permission::PERMISSION_WS_SERVER)
+        {
             tracing::warn!(
                 plugin_id = %plugin_id,
                 "manifest declared ws endpoints skipped: missing ws:server permission"

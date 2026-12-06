@@ -1,8 +1,8 @@
 [package]
 name = "wasmnest-server-base"
-version = "0.1.1"
+version = "0.2.0"
 license = "MIT"
-description = "WasmNest 桌面 server 基础层：错误信封/常量/错误边界/系统信息 DTO/网络配置形状/连接身份/端口 traits。默认依赖树只依赖零依赖契约仓（无 tauri / rusqlite / notify / link-crypto / mdns-sd / sysinfo）；`tauri-compat` / `mdns` / `system-info` 为可选 feature 且默认关，由消费方显式开启，保证默认形态的依赖边界最小"
+description = "WasmNest 桌面 server 基础层：错误信封/常量/错误边界/系统信息 DTO/网络配置形状/连接身份/流量过滤责任链/指标形状/服务器状态形状/端口 traits。默认依赖树只依赖零依赖契约仓（无 tauri / actix / rusqlite / notify / link-crypto / mdns-sd / sysinfo）；`tauri-compat` / `mdns` / `system-info` 为可选 feature 且默认关，由消费方显式开启，保证默认形态的依赖边界最小"
 authors = ["binblink"]
 edition = "2021"
 

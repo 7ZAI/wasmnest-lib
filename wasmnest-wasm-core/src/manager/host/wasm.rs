@@ -4,6 +4,10 @@
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
 
 use super::*;
+
+/// 扫描实例化同时编译的插件上限（编译峰值内存高，避免按插件数无限起线程）
+const MAX_PARALLEL_INSTANTIATIONS: usize = 4;
+
 impl PluginHost {
     /// 插件 WASM 实例化的**唯一实现**
     ///
@@ -150,6 +154,14 @@ impl PluginHost {
     ///
     /// 必须在 `Arc<Self>` 构造之后调用（属主失败端口必须先绑定）；zip 安装路径
     /// 单独经 [`Self::instantiate_wasm_plugin`] 落表。
+    ///
+    /// **限流并行编译**：wasmtime 编译 + 实例化是 CPU 密集的同步调用，串行跑会让 boot
+    /// 装配耗时随应用数线性累加（10 个随包应用实测 8.4s，其中单个大组件 3.5s）。
+    /// 这里用作用域线程并行跑（`&self` 跨线程借用安全：`PluginHost` 是 `Send + Sync`），
+    /// 再按扫描顺序串行落表——写锁不跨 await 持有，记录 / 实例一一对应，语义与串行版
+    /// 一致。线程内显式 `enter` 当前 runtime：实例化路径可能 `tokio::spawn`，而
+    /// `std::thread` 不继承 runtime 上下文。并发度按 CPU 数与
+    /// [`MAX_PARALLEL_INSTANTIATIONS`] 取小，避免编译峰值内存按插件数叠加。
     pub(crate) async fn instantiate_scanned_wasm_plugins(&self) {
         let candidates: Vec<LoadedPlugin> = {
             let plugins = self.plugins.read().await;
@@ -159,9 +171,41 @@ impl PluginHost {
                 .cloned()
                 .collect()
         };
-        for loaded in candidates {
-            let plugin_id = loaded.manifest.id.clone();
-            let (record, instance) = self.instantiate_wasm_plugin(&loaded);
+        if candidates.is_empty() {
+            return;
+        }
+
+        let runtime = tokio::runtime::Handle::current();
+        let max_parallel = std::thread::available_parallelism()
+            .map(|parallelism| parallelism.get())
+            .unwrap_or(1)
+            .min(MAX_PARALLEL_INSTANTIATIONS)
+            .min(candidates.len());
+        let mut instantiated = Vec::with_capacity(candidates.len());
+        for chunk in candidates.chunks(max_parallel) {
+            let batch: Vec<(String, LoadedPlugin, Option<Arc<WasmInstanceEntry>>)> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = chunk
+                        .iter()
+                        .map(|loaded| {
+                            let runtime = runtime.clone();
+                            scope.spawn(move || {
+                                let _guard = runtime.enter();
+                                let plugin_id = loaded.manifest.id.clone();
+                                let (record, instance) = self.instantiate_wasm_plugin(loaded);
+                                (plugin_id, record, instance)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| handle.join().expect("wasm instantiation thread panicked"))
+                        .collect()
+                });
+            instantiated.extend(batch);
+        }
+
+        for (plugin_id, record, instance) in instantiated {
             if let Some(instance) = instance {
                 self.wasm_plugins
                     .write()

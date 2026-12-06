@@ -97,7 +97,7 @@ pub fn host_module_whitelist() -> Vec<&'static str> {
     wasmnest_host_kit::expected_host_modules()
 }
 
-// 强制引用行（无条件保留）：三个能力域 crate 的 **rlib 静态必须进最终二进制**
+// 强制引用行（**桌面装配面**）：三个能力域 crate 的 **rlib 静态必须进最终二进制**
 // ——不只 HostModule 自报（那是 `common-host` feature 门控、由宿主决定开不开），
 // 还有 **DomainHooks 停用回收钩子**（server-websocket 的 HOOKS，host 的
 // deactivate 经 `DomainHooksRegistry::collected().on_plugin_purge` 遍历——漏了
@@ -109,8 +109,17 @@ pub fn host_module_whitelist() -> Vec<&'static str> {
 // 不自报（用自有 `host_domains/{http,ws,peer,mdns}` 实现）。
 // （`wasmnest-discovery-engine` 的强制引用行随端口 adapter 迁宿主
 //  `src-tauri/src/plugin/mdns.rs`；本 crate 不依赖该 crate。）
+//
+// **随 `desktop-assembly` 门控（issue #17）**：三个 crate 现在是内核的**可选**
+// 依赖，只由 Desktop 装配面 / 测试面开启。移动形态（`default-features = false`）
+// 既不链接它们的引擎面、也不需要它们的 DomainHooks（移动的域实现住自有
+// `host_domains/*`），故这里不能无条件引用——否则依赖边又被拽回来，第三条判据
+// （移动解析图零 actix）恒红。
+#[cfg(feature = "desktop-assembly")]
 use wasmnest_server_http as _;
+#[cfg(feature = "desktop-assembly")]
 use wasmnest_server_peer_net as _;
+#[cfg(feature = "desktop-assembly")]
 use wasmnest_server_websocket as _;
 
 /// 收集已自报的能力模块并与白名单双向比对
@@ -214,6 +223,7 @@ pub(crate) struct OptionalExports {
     pub(crate) on_ws_client_message:
         Option<wasmtime::component::TypedFunc<(String, String, String, Vec<u8>), ()>>,
     pub(crate) on_task_event: Option<wasmtime::component::TypedFunc<(String,), ()>>,
+    pub(crate) on_worker_event: Option<wasmtime::component::TypedFunc<(String,), ()>>,
 }
 
 /// 已加载的组件形态 WASM 插件（阶段 C 后唯一形态）
@@ -384,6 +394,7 @@ impl LoadedWasmPlugin {
             on_ws_message: state.on_ws_message,
             on_ws_client_message: state.on_ws_client_message,
             on_task_event: state.on_task_event,
+            on_worker_event: state.on_worker_event,
         }
     }
 
@@ -526,6 +537,20 @@ impl LoadedWasmPlugin {
                     .ok()
             });
         store.data_mut().on_task_event = on_task_event;
+
+        // 动态探测可选导出 events-worker#on-worker-event（worker job 终态回调）。
+        // 语义同 events-task：未导出 → None，该插件提交的 worker job 终态事件
+        // 丢弃 + warn（宿主不缓存——事件直载输出，没有可回查的快照）。
+        // 同样必须用 ItemName 路径语法（`iface.func` 点号），理由同 events-ws
+        let on_worker_event = crate::contract::export_item("events-worker", "on-worker-event")
+            .parse::<wasmtime::component::wit_parser::ItemName>()
+            .ok()
+            .and_then(|item| {
+                instance
+                    .get_typed_func::<(String,), ()>(&mut *store, &item)
+                    .ok()
+            });
+        store.data_mut().on_worker_event = on_worker_event;
         Ok(())
     }
 
@@ -866,6 +891,26 @@ impl LoadedWasmPlugin {
                 .await
         })
         .map_err(|e| engine::trapped(&self.store, "on_task_event", e))?;
+        Ok(true)
+    }
+
+    /// 调用插件的 worker job 终态事件导出（可选导出动态探测）
+    ///
+    /// 返回 `Ok(true)` = 已投递；`Ok(false)` = 该回调未导出——终态事件丢弃 +
+    /// warn（宿主不缓存）。无返回值（观察型回调，同 `on_task_event`）。
+    pub fn on_worker_event(&mut self, event_json: &str) -> crate::Result<bool> {
+        let _timer = self.track_call();
+        // 燃料续费：不经 exports()，须自带续费
+        self.refill_call_fuel()?;
+        // 句柄是 `Copy`：先取出来再调用，避免与 `&mut self.store` 的借用冲突
+        let Some(func) = self.store.data().on_worker_event else {
+            return Ok(false);
+        };
+        block_on_async(async {
+            func.call_async(&mut self.store, (event_json.to_string(),))
+                .await
+        })
+        .map_err(|e| engine::trapped(&self.store, "on_worker_event", e))?;
         Ok(true)
     }
 

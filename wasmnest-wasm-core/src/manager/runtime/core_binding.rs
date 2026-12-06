@@ -16,7 +16,7 @@
 //!
 //! ## 为什么交集绑定留内核而不整体上移（裁决依据）
 //!
-//! 本模块承载的 8 个 interface 实现体是**对共享机制 `host_api::*` 的薄转发**，两端
+//! 本模块承载的 10 个 interface 实现体是**对共享机制 `host_api::*` 的薄转发**，两端
 //! 逐字同构（桌面直调、移动经宿主侧 `host_domains/` 同形转发到同一处）。整体上移
 //! 宿主会在两个宿主各写一份，重新制造差异代码——正撞「wasm-core 就应该是统一的，
 //! 不应该有差异代码」的裁决。
@@ -32,8 +32,8 @@
 //! | `events.*` / `abi-form` | 各端宿主自有绑定 | cap 导出 |
 //!
 //! 可选导出一律实例化后用原生 `TypedFunc` 探测，不经绑定（见 `WasmPluginState`
-//! 的可选导出字段）：`events-binary` / `events-ws` / `events-task` 已接线；
-//! `events-worker` 的契约面在本票就位，探测随 worker 运行时端到端票接线。
+//! 的可选导出字段）：`events-binary` / `events-ws` / `events-task` / `events-worker`
+//! 均已接线（探测点在 `component` 壳的实例化校验里）。
 
 use crate::host_api::check_permission;
 use crate::host_api::context::HostCtxOf;
@@ -65,7 +65,7 @@ bindgen!({
 // 已迁宿主 / 迁能力域（不在本文件，见各段注释）：host-auth / host-crypto /
 // host-process / host-app / host-timer / host-connection-registry / host-task /
 // host-api-call（桌面 `src-tauri/src/plugin/` 路径 B 域）；host-notify（共享域契约
-// `wasmnest-notify-engine/wit/notify.wit`，实现按端住宿主 `plugin/notify.rs`）；
+// `wasmnest-os-contract/wit/notify.wit`，实现按端住宿主 `plugin/notify.rs`）；
 // host-pty / host-http-endpoint / host-websocket-server（能力域 crate 的端扩展面，
 // T-03 起迁桌面宿主）；host-peer / host-mdns / host-http / host-websocket（双端功能级
 // 交集，契约真源已迁各能力域 crate 的 `wit/<domain>.wit`，由 caps
@@ -207,20 +207,19 @@ impl wasmnest::plugin::host_metrics::Host for WasmPluginState {
 
 // ==================== host-worker ====================
 //
-// worker 调度契约面（调度器机制的契约真源）。
-// 机制本体（调度器 / worker 实例化 / 终态事件投递）随 worker 运行时端到端票
-// （issue #11）落地——契约面票（issue #10）先落**权限门 + fail-visible 桩**：
-// manifest 已可声明 `workers` 块与 `worker:run` 权限，submit / cancel 走到的是
-// 显性 `Err` 而非静默无操作。权限门在**调用点首行**（词汇漂移锁按 `PERMISSION_*`
-// 引用还原门禁落点，与 host-metrics 同范式）；submit / cancel 同门
-// （`worker:run`，WIT 头注的准入门判据）。
+// worker 调度的入口面：权限门 + 薄转发，机制本体在 `manager::worker`（调度器 /
+// worker 实例化 / 终态事件投递）。
 //
-// 桩的 Err 文案是 **guest 面词汇**：只说明「调度未启用、此路不通」，票据号与实施
-// 阶段进 host-log——guest 拿到的是稳定可判的错误，不随内部排期漂移。
+// - 权限门在**调用点首行**（词汇漂移锁按 `PERMISSION_*` 引用还原门禁落点，与
+//   host-metrics 同范式）；submit / cancel 同门（`worker:run`，占用宿主并行资源
+//   的准入门）。
+// - 调度器由宿主装配点注入宿主上下文（`WasmHostContext::set_worker_scheduler`）；
+//   未注入即显性 `Err`——宿主没装配 worker 机制时，调用方拿到的是可判的错误，
+//   不是静默空转。
 
-/// 桩的统一 guest 面错误（两条调用同文案：都走到同一个未接线的调度器）
-const WORKER_NOT_WIRED: &str =
-    "worker 调度未启用：宿主 host-worker 未接线（submit / cancel 暂不可用）";
+/// 宿主未把 worker 调度器注入宿主上下文时的 guest 面错误（两条调用同文案）
+const WORKER_SCHEDULER_UNWIRED: &str =
+    "worker 调度不可用：宿主未装配 worker 调度器（submit / cancel 暂不可用）";
 
 impl wasmnest::plugin::host_worker::Host for WasmPluginState {
     fn submit(&mut self, worker: String, input: String) -> Result<String, String> {
@@ -235,13 +234,16 @@ impl wasmnest::plugin::host_worker::Host for WasmPluginState {
                 PERMISSION_WORKER_RUN
             ));
         }
-        tracing::warn!(
-            plugin_id = %self.plugin_id,
-            worker = %worker,
-            input_bytes = input.len(),
-            "[host-worker] submit 命中未接线桩（调度器随 worker 运行时端到端票 #11 落地）"
-        );
-        Err(WORKER_NOT_WIRED.to_string())
+        let scheduler = self
+            .host_ctx()
+            .worker_scheduler()
+            .ok_or_else(|| WORKER_SCHEDULER_UNWIRED.to_string())?;
+        scheduler.submit(crate::manager::worker::WorkerRequest {
+            plugin_id: &self.plugin_id,
+            worker: &worker,
+            input,
+            host: self.host.clone(),
+        })
     }
 
     fn cancel(&mut self, job_id: String) -> Result<(), String> {
@@ -256,12 +258,11 @@ impl wasmnest::plugin::host_worker::Host for WasmPluginState {
                 PERMISSION_WORKER_RUN
             ));
         }
-        tracing::warn!(
-            plugin_id = %self.plugin_id,
-            job_id = %job_id,
-            "[host-worker] cancel 命中未接线桩（调度器随 worker 运行时端到端票 #11 落地）"
-        );
-        Err(WORKER_NOT_WIRED.to_string())
+        let scheduler = self
+            .host_ctx()
+            .worker_scheduler()
+            .ok_or_else(|| WORKER_SCHEDULER_UNWIRED.to_string())?;
+        scheduler.cancel(&self.plugin_id, &job_id)
     }
 }
 
@@ -277,7 +278,7 @@ impl wasmnest::plugin::host_events::Host for WasmPluginState {
 }
 
 // 2026-10-13 功能级统一：`notify` 本体迁共享域契约
-// `wasmnest-notify-engine/wit/notify.wit`（双端 caps 消费），桌面
+// `wasmnest-os-contract/wit/notify.wit`（双端 caps 消费），桌面
 // `host-events-desktop` 整 interface 退役；实现按端住宿主
 // （桌面 / 移动各自 `src-tauri/src/plugin/notify.rs`），内核不再持有通知实现。
 

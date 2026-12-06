@@ -392,7 +392,7 @@ pub const REMOTE_CLIENT_TIMEOUT_SECS: u64 = 45;
 
 /// WebSocket 事件广播容量
 ///
-/// 用于 WebSocketManager 内部 ServerEvent 广播
+/// 用于宿主服务器运行时的生命周期事件广播
 pub const WS_EVENT_BROADCAST_CAPACITY: usize = 16;
 
 /// 服务器重启等待时间（毫秒）
@@ -421,15 +421,6 @@ pub const MAX_PORT: u16 = 65535;
 pub const PORT_SEARCH_MAX_ATTEMPTS: u16 = 10;
 
 // ==================== 终端 ====================
-
-/// 终端背景图片文件名前缀（复制后的文件统一命名为 `<前缀>.<ext>`）
-pub const TERMINAL_BG_FILE_PREFIX: &str = "terminal_bg";
-
-/// 支持的终端背景图片扩展名
-pub const TERMINAL_BG_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"];
-
-/// 背景图片文件大小上限（20MB）
-pub const TERMINAL_BG_MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 /// 提交输入行缓冲区的字节上限（每会话）
 ///

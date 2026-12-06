@@ -39,7 +39,7 @@ interface host-storage {
 /// 退役——插件事件走 bus/emit，宿主不再持同步广播面）
 ///
 /// 双端交集切片：原桌面独有 `notify` 已按功能级交集统一进共享域契约
-/// `host-notify`（真源 `packages/wasmnest-notify-engine/wit/notify.wit`，ADR 0052 D3；
+/// `host-notify`（真源 `wasmnest-os-contract/wit/notify.wit`，ADR 0052 D3；
 /// 桌面 `host-events-desktop` 随之退役），本接口只剩双端交集 `emit`。
 interface host-events {
     emit: func(event-name: string, payload-json: string);

@@ -1,0 +1,15 @@
+// 测试专用 world（能力仓自持夹具）：一个**违规**的 worker——导出契约的
+// `worker` 接口，但同时 import 一个宿主接口 `host-log`。
+//
+// worker 契约要求 worker 组件零宿主 import（纯计算，仅 WASI 内建）。本夹具用来
+// 证明宿主的 worker linker 只注册了 WASI：携带宿主 import 的产物在实例化期就因
+// 缺实现而失败，而不是被成功实例化后从 job 线程调到宿主函数。
+//
+// world 本体住独立 package，成员全部引用契约真源 package：产物里的 import /
+// export 名逐字等于生产契约（`wasmnest:plugin@0.1.0/...`）。
+package wasmnest:fixture-worker-import@0.0.1;
+
+world worker-import-fixture {
+    import wasmnest:plugin/host-log@0.1.0;
+    export wasmnest:plugin/worker@0.1.0;
+}

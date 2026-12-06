@@ -37,8 +37,10 @@ use wasmnest_crypto_engine::provider::{
 };
 use wasmnest_crypto_engine::registry::{resolve_aead, resolve_kdf, resolve_key_agreement};
 
-use crate::filter::{Direction, FilterContext, TrafficChannel, TrafficFilter, TrafficFilterChain, Verdict};
 use wasmnest_server_base::error::{AppError, Result};
+use wasmnest_server_base::filter::{
+    Direction, FilterContext, TrafficChannel, TrafficFilter, TrafficFilterChain, Verdict,
+};
 
 // ==================== 错误边界映射（2026-11-08，P0 默认形态依赖边界） ====================
 //
@@ -1112,12 +1114,12 @@ impl LinkEncryptionFilter {
         };
         match result {
             Ok(sealed) => {
-                crate::metrics::MetricsCollector::global().inc_encrypted_frame();
+                wasmnest_server_base::metrics::MetricsCollector::global().inc_encrypted_frame();
                 ctx.data = sealed;
                 Verdict::Continue
             }
             Err(e) => {
-                crate::metrics::MetricsCollector::global().inc_decrypt_failure();
+                wasmnest_server_base::metrics::MetricsCollector::global().inc_decrypt_failure();
                 Verdict::Reject(coded_reason(
                     CODE_ENCRYPTION_REQUIRED,
                     format!("ws frame crypto failed: {e}"),
@@ -1211,12 +1213,12 @@ impl LinkEncryptionFilter {
                 // 仅实际解封了请求体才计加密帧：空 body 协商只派生响应密钥，
                 // 计帧会高估加密吞吐（指标语义：成功处理帧/请求）
                 if had_body {
-                    crate::metrics::MetricsCollector::global().inc_encrypted_frame();
+                    wasmnest_server_base::metrics::MetricsCollector::global().inc_encrypted_frame();
                 }
                 Verdict::Continue
             }
             Err(e) => {
-                crate::metrics::MetricsCollector::global().inc_decrypt_failure();
+                wasmnest_server_base::metrics::MetricsCollector::global().inc_decrypt_failure();
                 Verdict::Reject(coded_reason(
                     CODE_ENCRYPTION_REQUIRED,
                     format!("http request decrypt failed: {e}"),
@@ -1235,7 +1237,7 @@ impl LinkEncryptionFilter {
             return Verdict::Continue;
         };
         let Some(keys) = take_http_keys(ctx.peer, ek_b64) else {
-            crate::metrics::MetricsCollector::global().inc_response_key_miss();
+            wasmnest_server_base::metrics::MetricsCollector::global().inc_response_key_miss();
             if policy == EncryptionPolicy::Required {
                 return Verdict::Reject(coded_reason(
                     CODE_ENCRYPTION_REQUIRED,
@@ -1257,7 +1259,7 @@ impl LinkEncryptionFilter {
         };
         match encrypt_http_body(&keys.response, &ctx.data, &http_aad(Direction::Outbound, ctx.route)) {
             Ok(envelope_json) => {
-                crate::metrics::MetricsCollector::global().inc_encrypted_frame();
+                wasmnest_server_base::metrics::MetricsCollector::global().inc_encrypted_frame();
                 ctx.data = envelope_json;
                 // 响应加密标记：移动端据 `X-WasmNest-Crypto: v1`
                 // 识别加密响应并解信封；值必须带 "v" 前缀（与请求侧
@@ -1268,7 +1270,7 @@ impl LinkEncryptionFilter {
                 Verdict::Continue
             }
             Err(e) => {
-                crate::metrics::MetricsCollector::global().inc_decrypt_failure();
+                wasmnest_server_base::metrics::MetricsCollector::global().inc_decrypt_failure();
                 Verdict::Reject(coded_reason(
                     CODE_ENCRYPTION_REQUIRED,
                     format!("http response encrypt failed: {e}"),
@@ -1426,7 +1428,7 @@ mod tests {
     use base64::Engine;
     use std::sync::Mutex;
 
-    use crate::filter::Direction;
+    use wasmnest_server_base::filter::Direction;
 
     /// 触碰全局应用策略表的测试必须持此锁串行执行：
     /// cargo test 同模块用例默认多线程并行，否则策略互踩产生偶发红

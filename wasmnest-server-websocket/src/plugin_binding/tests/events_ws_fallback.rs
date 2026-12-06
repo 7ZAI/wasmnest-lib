@@ -2,6 +2,7 @@
 
 use super::scaffold::*;
 use super::*;
+use crate::plugin_binding::ports::FrameDispatch;
 
 #[tokio::test]
 async fn dropped_frame_accounting_counts_and_warns_once() {
@@ -11,10 +12,10 @@ async fn dropped_frame_accounting_counts_and_warns_once() {
     record_dropped_frame(&plugin, "wsc-x");
     record_dropped_frame(&plugin, "wsc-y");
     assert_eq!(dropped_frame_count(&plugin), 3, "计数累计");
-    {
-        let warned = WS_DROP_WARNED.lock().unwrap();
-        assert!(warned.contains(&plugin), "首次告警标记已置位");
-    }
+    assert!(
+        wasmnest_server_base::ws_frame::drop_warned(&plugin),
+        "首次告警标记已置位"
+    );
     // 属主回收后计数与标记一并清理
     let ports: Arc<dyn WsPorts> = FakePorts::with(&[]);
     purge_for_plugin(&plugin, &ports);

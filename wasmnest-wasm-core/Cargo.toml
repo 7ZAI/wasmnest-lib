@@ -20,8 +20,8 @@
 
 [package]
 name = "wasmnest-wasm-core"
-version = "0.1.1"
-description = "WasmNest 插件机制整核（单一形态，2026-10-13 起无 common/bare 之分）：wasmtime 组件模型宿主 + host-* 原语 + 安全闸门 + 引擎面（pty/db）"
+version = "0.2.0"
+description = "WasmNest 插件机制整核（单一形态，2026-10-13 起无 common/bare 之分）：wasmtime 组件模型宿主 + host-* 原语 + 安全闸门 + 宿主主库（db）"
 authors = ["binblink"]
 license = "MIT"
 repository = "https://github.com/7ZAI/BedCode"
@@ -49,17 +49,31 @@ publish = false
 default = ["desktop-assembly"]
 desktop-assembly = [
 
-    # 桌面 SDK（wasmnest-plugin-api）：桌面 Rust 插件体系（PluginCommand /
-    # WasmNestPluginEntry / TerminalHandler，manager::host）+ intercall 词汇
-    #（API_TOPIC_PREFIX）+ 桌面夹具测试的 wire 形状——桌面专属装配面，移动不开。
-    # **verify_abi 不再引用它**（AbiPolicy 由宿主注入，wasm-core 零端 ABI）。
-    "dep:wasmnest-plugin-api",
+    # 桌面专属装配面。**不再包含任何端 SDK**：静态 Rust 插件面已于 2026-12-04
+    # 整面退役（issue #16）——`WasmNestPluginEntry` / `PluginCommand` /
+    # `TerminalHandler` 的消费点全部删除，`wasmnest-plugin-api` 依赖随之摘除。
+    # 将来的 Rust 扩展插件是**独立机制**（不与 WASM 插件同表、不同插件模型），
+    # 重建时另立模块，勿把 SDK 词汇塞回内核。
+    # 三个能力域 crate（issue #17）：桌面装配面消费其引擎面 ——
+    # `manager/host/register.rs` 的 WS 端点登记、`activation.rs` 的传输计数、
+    # `host_api/http.rs` 的 `HttpUnitExecutor`（该模块本就 desktop-assembly 门控）、
+    # 统一壳的强制引用行（DomainHooks 停用回收）。移动形态不开本 feature ⇒
+    # 三条依赖边不入图。
+    "dep:wasmnest-server-websocket",
+    "dep:wasmnest-server-http",
+    "dep:wasmnest-server-peer-net",
 ]
 # 测试支持面（test_support：无头装配 / 转发面 / 移动宿主消费的 mock 面；wasm-core
 # 测试与两端宿主集成测试消费）
 # 夹具组件构建器（原 `wit-component` 消费方）已随夹具 crate 迁平台仓，
 # 本 feature 不再关联任何构建器依赖。
-test-support = []
+# 三个能力域 crate 随本 feature 一并开启：测试面的域端口替身
+# （`test_support/common.rs::kernel_test_domain_ports`）要装 ws / http 端口。
+test-support = [
+    "dep:wasmnest-server-websocket",
+    "dep:wasmnest-server-http",
+    "dep:wasmnest-server-peer-net",
+]
 
 [dependencies]
 # ==================== 宿主平台（D2：保留 tauri 依赖，不做零-tauri 反转） ====================
@@ -88,7 +102,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 wasmnest-contract = { path = "../wasmnest-contract", version = "0.1.0" }
 
 # 机制内核（仓库根，双端共享锚点）：HostModule / WasmPluginState / HostPorts / 注册表
-wasmnest-host-kit = { path = "../wasmnest-host-kit", version = "0.1.1" }
+wasmnest-host-kit = { path = "../wasmnest-host-kit", version = "0.2.0" }
 
 # host_api 共享实现核（无 WIT 依赖域的实现层；本 crate 只持各域 adapter）
 wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.1.0" }
@@ -96,46 +110,35 @@ wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.1.0"
 # 桌面基础层（错误/常量/错误边界/系统信息/网络配置/连接身份/端口 traits）。
 # **双端共享基础层，无条件保留**——移动 fork 自持的 error.rs 是
 # fork 漂移，机制面合一正向对齐本 crate 真源
-wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.1.1" }
+wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.2.0" }
 
-# 三个能力域 crate（实现 + 插件绑定层 + 自动注册）——单形态起**无条件**：
-# - server-websocket / server-http / server-peer-net 的 HostModule 自报进最终二进制
-#   （统一壳 IN_CRATE_HOST_MODULES 白名单条目），且内核常编译消费其引擎面
-#   （ws 帧投递窄端口 / PeerCtx / HttpUnitExecutor）——移动宿主同样链接（纯 Rust，
-#   无桌面 target 依赖），其自报模块不 import 即惰性无害。
+# 三个能力域 crate（实现 + 插件绑定层 + 自动注册）——**桌面装配面 / 测试面可选**
+# （issue #17：移动形态 `default-features = false` 不应传递拉入 server-core 的
+# actix / rusqlite）。三条曾把依赖拽成无条件的消费边，已逐条中立化：
+# - ws 帧投递：内核只认 `wasmnest_server_base::ports::EndpointFrameSink`（中立窄出口），
+#   能力域适配器 `plugin_binding::endpoint_frame_sink` 由端宿主装配时注入；
+#   降级语义 / 丢弃计数落 `wasmnest_server_base::ws_frame`（两处共用一份）；
+# - `PeerCtxProvider`（引 `serde_peer_net::PeerCtx`）：只有桌面装配面写入/读取，随
+#   `desktop-assembly` 门控（移动宿主自持 `peer/ports.rs` 的总线端口实现）；
+# - `HttpUnitExecutor`：本就在 `desktop-assembly` 下（`host_api/http.rs` 模块门控）。
+# 剩下的是**桌面专属消费**（`manager/host/register.rs` 的 WS 端点登记、
+# `activation.rs` 的传输计数），以及测试面的端口替身（`test_support/common.rs`）。
 # - **server crate 的 `common-host`（绑定层/自报）由桌面宿主开启**（桌面
 #   `src-tauri/Cargo.toml` 依赖时带 feature；桌面宿主 `plugin/{http,ws,peer}.rs`
 #   有 `use <crate> as _;` 强制引用 + `expect_host_module!`）——移动宿主不开（用
 #   自有 `host_domains/{http,ws,peer,mdns}` 实现，能力域 crate 仅引擎面）。
 # - 第四域 discovery 由宿主直接依赖（adapter 在 src/plugin/mdns.rs）；
 #   ws-client-engine（移动 host-websocket 客户端域引擎）由移动宿主直接
-#   依赖——本 crate 对两者零引用（已实证），随单形态一并摘除。
-wasmnest-server-websocket = { path = "../wasmnest-server-websocket", version = "0.1.1" }
-wasmnest-server-http = { path = "../wasmnest-server-http", version = "0.2.0" }
+#   依赖——本 crate 对两者零引用。
+wasmnest-server-websocket = { path = "../wasmnest-server-websocket", version = "0.2.0", optional = true }
+wasmnest-server-http = { path = "../wasmnest-server-http", version = "0.3.0", optional = true }
+wasmnest-server-peer-net = { path = "../wasmnest-server-peer-net", version = "0.1.2", optional = true }
 
-# 对等网络上下文装配端口（统一宿主上下文 `PeerCtxProvider` 的载体）：
-# `PeerCtxProvider` 类型别名引 `wasmnest_server_peer_net::PeerCtx` ⇒ 无条件（与
-# server-websocket / server-http 同批，双端编译）。
-wasmnest-server-peer-net = { path = "../wasmnest-server-peer-net", version = "0.1.1" }
-
-# 桌面 SDK（wasmnest-plugin-api，desktop-assembly feature；桌面 Rust 插件体系与
-# intercall 词汇的唯一来源——wasm-core 无条件面对其零引用，见 lib.rs facade）
-#
-# **path 依赖 → 已发布版本依赖**。Cargo 在 manifest
-# 装载期即要求 path 依赖的路径存在（即使本 optional 依赖未启用）⇒ 原 path 写法使
-# 能力仓单克隆（无平台仓在场）连 `cargo metadata` 都失败；改为版本依赖后，未启用
-# desktop-assembly 的消费者（移动宿主 / cross-end 两进程模式）零解析，启用的消费者
-# （桌面宿主 / cross-end 单进程）由各自 manifest 的 `[patch.crates-io]` 指回本地
-# SDK，单克隆场景由 crates.io 发布版本解析。
-#
-# **架构债**：本方案与「wasm-core 零端名 / 绑定归位端宿主」的目标相悖——
-# 内核出现对端 SDK 的反向版本依赖；终态是把 desktop-assembly 整体迁
-# 桌面宿主、本依赖随之删除。
-# **版本对齐**：此处 `version` 必须与平台仓
-# `桌面 packages/plugin-sdk-desktop/rust/Cargo.toml` 的 `version` 逐字
-# 一致；升级流程 = 先发布 SDK 新版本（`docs/knowledge/sdk-publish.md` 流程）→ 同票
-# 更新本声明 + 两处宿主 `[patch.crates-io]`（版本不匹配时 patch 不生效、解析失败）。
-wasmnest-plugin-api = { version = "0.0.1", optional = true }
+# 桌面端 SDK（`wasmnest-plugin-api`）依赖已于 2026-12-04 摘除（issue #16）：
+# 它只为「静态 Rust 插件面」（inventory 静态注册 + PluginCommand / TerminalHandler
+# 分派）而存在，而该面在桌面二进制里既无生产者（`wasmnest-apps` 全仓零
+# `submit_plugin!`）也无加载路径（宿主不链接、不 dlopen；生产者本身是 cdylib）。
+# 内核因此回到「零端 SDK」：机制面只依赖共享地基与契约仓。
 
 # 测试组件编码（core module → 组件）依赖随夹具构建器迁平台仓；
 # 能力仓自持夹具均直出组件（wasip2 直出 / wit-bindgen 直出），不再需要本依赖。
