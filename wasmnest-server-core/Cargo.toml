@@ -7,7 +7,6 @@ authors = ["binblink"]
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [dependencies]
 # Actix Web（HTTP + WS 单端口组合）

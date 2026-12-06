@@ -7,7 +7,6 @@ authors = ["binblink"]
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [features]
 # `tauri-compat`（**2026-11-08 起默认关**）：只为 `From<tauri::Error> for AppError`
