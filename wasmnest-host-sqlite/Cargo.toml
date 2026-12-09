@@ -1,0 +1,61 @@
+# ==================== wasmnest-host-sqlite：主库 / 插件私有库的唯一 SQLite 实现 ====================
+#
+# 存在意义（issue #24 / T04）：`wasm-core` 曾经自己持有 `db/database.rs` + `schema.sql`，
+# 移动宿主又自持一份 schema 副本 —— 两份 DDL 必然漂移（2026-10-14 实证：宿主副本建出的
+# 旧 `plugin_auth_records` 缺 `id`，`fs_auth` 每次读取都报 `no such column: id`，授权记录面
+# 恒失败）。本 crate 收编**连接、schema、迁移**三件事，双端宿主共用同一份实现。
+#
+# 边界（spec §4.1 / §4.2）：
+# - **唯一 schema 真源**：`src/schema.sql` + `Database::init_schema` / `run_migrations`。
+#   任何宿主 / 核心不得再持 DDL 副本（旧路径消失须显性失败，见 `schema_source_lock`）。
+# - **不含机制裁决**：权限门、属主隔离、授权状态转移、结果集/批次上限仍由 `wasm-core`
+#   与 `wasmnest-host-api-core` 固定；本 crate 只提供「带明确原子契约」的存取与执行。
+# - **不依赖具体宿主**：无 tauri / reqwest / actix / wasm-core（否则循环）。
+#
+# 依赖方向说明（与 spec §4.1 的偏差，登记备查）：spec 写「仅依赖 host-api-core/contract」，
+# 但 `Database` 的公开错误类型是 `wasmnest-base::error::AppError`（双端错误信封真源）。
+# 本 crate 因此额外依赖 `wasmnest-base`（**共享地基层，不是具体提供者**）。若后续
+# 要把实现侧错误降为 `Result<T, String>`（spec §4.2.5 允许），那是 T09 的错误边界收口，
+# 不在本票暗改——现在改会同时改动五个 WIT 原语的 guest 可观察文案。
+#
+# `rusqlite` 的 `bundled` 在本 crate 声明：宿主主库与插件私有库的连接/执行全部经这里，
+# 它必须自带 SQLite，不能依赖目标机器装系统库。同图其它 crate 也可能声明 `bundled`
+# （例如链路加密宿主域），但 feature 并集下 bundled 的 C 源只编译链接一次，不产生第二份
+# SQLite；「唯一 SQLite **实现**」指的是 schema / 迁移 / 连接加固 / 执行面只有本 crate 一份。
+# `hooks` = progress handler（语句超时护栏）；`limits` = 插件私有库 `SQLITE_LIMIT_ATTACHED=0`。
+
+[package]
+name = "wasmnest-host-sqlite"
+version = "0.0.1"
+description = "WasmNest 主库 / 插件私有库的唯一 SQLite 实现：连接加固 + schema.sql 单一真源 + 幂等迁移（双端宿主共用）"
+authors = ["binblink"]
+license = "MIT"
+repository = "https://github.com/7ZAI/BedCode"
+edition = "2021"
+
+# 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
+publish = false
+
+[dependencies]
+# SQLite 驱动：bundled 只在本 crate 声明（全图 feature 合并后仍只有一份）
+# `extra_check`：单语句尾部契约（`execute` 对 `A; B` 显性报 MultipleStatement）与
+# 参数个数校验是迁移前 `wasmnest-host-api-core` 已启用的语义；SQLite 实现迁到本 crate
+# 后必须由本 crate 声明，否则「尾部不执行也不报错」会静默变成新行为。
+rusqlite = { version = "0.32", features = ["bundled", "hooks", "limits", "extra_check"] }
+
+# 双端错误信封真源（AppError / Result）；本 crate 的每个失败都映射到既有分类
+wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
+
+# 窄端口 trait（插件 KV 仓储等）的定义方：实现方依赖端口，反向不成立（无循环）。
+# spec §4.1 允许的唯一下行方向。
+wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.0.1" }
+
+# 设置项时间戳（settings.updated_at）与模型序列化
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+
+# JSON：ops 列与策略行序列化（授权账本实现）
+serde_json = "1"
+
+# 迁移留痕（清退退役密钥行）
+tracing = "0.1"

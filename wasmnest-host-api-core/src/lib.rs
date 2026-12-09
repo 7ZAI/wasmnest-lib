@@ -43,12 +43,18 @@
 
 #![deny(missing_docs)]
 
+pub mod auth;
 pub mod bus;
 pub mod database;
 pub mod events;
 pub mod fs;
 pub mod gate;
+pub mod kv;
 pub mod log;
+pub mod plugin_archive;
+pub mod plugin_db;
+pub mod secrets;
+pub mod settings;
 pub mod storage;
 
 // 边界锁随 crate 单元测试跑（治理面漂移 P3 收口：跨 crate 集成测试归宿主，
