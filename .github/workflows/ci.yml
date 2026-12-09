@@ -9,10 +9,10 @@
 #
 # 编译时长大头（CI 时长预估）：wasmnest-host-kit 默认形态**非可选**依赖
 # wasmtime 48 + wasmtime-wasi(p3)（数 GB 级编译产物，单 crate 冷编译十分钟级）；
-# server-core / server-http / server-websocket 拉 actix 栈；其余 crate 分钟级。
+# server-http / server-websocket / server-link-crypto 拉 actix / rusqlite 栈；其余 crate 分钟级。
 # 7 个能力域 crate（discovery / pty / audio / stt / http / websocket / peer-net）的 wasmtime 是
 # optional 依赖且 default = []，默认形态不参与编译。**P0（2026-11-08）后不再有
-# crate 默认拉 tauri**：server-base 的 `tauri-compat` 默认关、桌面宿主显式开启，
+# crate 默认拉 tauri**：wasmnest-base 的 `tauri-compat` 默认关、桌面宿主显式开启，
 # 故 CI 不再安装 webkit2gtk 等仅服务 Tauri 的系统包。缓解措施：sccache——仓根
 # .cargo/config.toml 强制 rustc-wrapper，按其注释口径在 CI 用
 # mozilla/sccache-action 安装并压小缓存（2GiB），跨 crate / 跨 run 复用同一份
@@ -20,7 +20,7 @@
 #
 # 锁口径：各 crate Cargo.lock 随仓库跟踪，但部分残留旧内部版本号（AGENTS §4.4 /
 # §8 已知状态），CI **不加 --locked**——首次解析自动刷新仅在 run 内生效不入库；
-# 待全量刷新收口后可再收紧（见票 7 遗留）。
+# 待全量刷新收口后可再收紧（待后续收紧）。
 
 name: ci
 
@@ -84,6 +84,12 @@ jobs:
       # 失败会打印违规包与 `cargo tree -i` 反向依赖路径。
       - name: 默认形态依赖门禁（tauri / actix / rusqlite / sysinfo / notify / inotify）
         run: sh scripts/check-default-form-deps.sh
+      # wasm-core 四形态具体提供者门禁：default、no-default、
+      # test-support 单开与组合，声明面（cargo metadata）+ 树面（cargo tree）双查，
+      # 棘轮基线 = scripts/wasm-core-host-deps-ratchet.txt，只许减不许增。
+      # 与上一步的分工：上一步管「声称宿主无关的 crate」，本步管内核自身的欠账。
+      - name: wasm-core 四形态依赖门禁（tauri / rusqlite / reqwest / actix / server-*）
+        run: sh scripts/check-wasm-core-host-deps.sh
 
   test:
     name: test
@@ -97,24 +103,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: mozilla/sccache-action@v0.0.7
+      # worker 夹具与插件产物按 wasm32-wasip3 构建（worker linker 只装配 WASI 0.3
+      # 面），主工具链仍是 stable，这里只补一个 pinned nightly 供夹具构建用。
+      # 版本真源 = wasm-core 的 `WASIP3_NIGHTLY` 常量，脚本从源码解析，CI 不复制。
+      # 缺这一步时 wasm-core 的 worker 用例会在夹具重编处显性失败（不是静默跳过）。
+      - name: 安装 wasip3 工具链（worker 夹具构建）
+        run: sh scripts/wasip3-toolchain.sh install
       # 无 apt 步骤：P0（2026-11-08）后 test 遍历面内没有任何 crate 默认拉 tauri
-      # （server-base 的 tauri-compat 默认关；wasm-core 是登记例外、不进本遍历）。
-      # 若将来某个 crate 重新默认依赖 GUI 框架，默认形态依赖门禁会先红。
+      # （wasmnest-base 的 tauri-compat 默认关；wasm-core 生产形态零具体提供者，
+      # 见下方按 crate 分支）。若将来某个 crate 重新默认依赖 GUI 框架，默认形态
+      # 依赖门禁会先红。
+      #
+      # 原「wasm-core 登记例外」已作废：跳过理由写的是未发布的桌面 SDK
+      # `wasmnest-plugin-api` 0.0.1 无法解析依赖图，而该依赖已于 2026-12-04
+      # 整面摘除。wasm-core 因此恢复为普通遍历成员，四个生产形态
+      # 各跑一次 `cargo test`（与 `scripts/check-wasm-core-host-deps.sh` 同口径）。
       - name: cargo test（按 crate 遍历）
         run: |
           set -eu
           for d in */Cargo.toml; do
             crate="${d%/Cargo.toml}"
             if [ "$crate" = "wasmnest-wasm-core" ]; then
-              # 登记例外（fail-visible，非静默跳过）：desktop-assembly（默认
-              # feature）依赖未发布的桌面 SDK crate wasmnest-plugin-api 0.0.1
-              #（registry 不存在），独立克隆无法解析依赖图；本仓内测试唯一合法
-              # 向量是 §4.2 逃生阀（--config 把补丁指回平台仓工作树 SDK，依赖
-              # R1 sibling 检出——CI 单仓检出无此路径；且平台装配 `-p` 测试亦
-              # 不可行：非 workspace 成员 + dev-deps 被 cargo 拒绝，2026-10-27
-              # 实测）。该 crate 单测经开发侧逃生阀覆盖；结构不变量由平台仓
-              # 读源码锁钉住；本仓 fmt 门禁仍覆盖它。
-              echo "::warning::skip cargo test: $crate（未发布 SDK 版本依赖无法独立解析；单测经开发侧逃生阀覆盖，AGENTS §4.2）"
+              echo "== cargo test $crate（default）"
+              cargo test --manifest-path "$d"
+              echo "== cargo test $crate（--no-default-features）"
+              cargo test --manifest-path "$d" --no-default-features
+              echo "== cargo test $crate（--features test-support）"
+              cargo test --manifest-path "$d" --features test-support
+              echo "== cargo test $crate（--no-default-features --features test-support）"
+              cargo test --manifest-path "$d" --no-default-features --features test-support
               continue
             fi
             echo "== cargo test $crate"

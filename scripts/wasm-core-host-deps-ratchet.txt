@@ -1,0 +1,14 @@
+# wasm-core 具体提供者棘轮基线——只许减不许增
+#
+# 生成：sh scripts/check-wasm-core-host-deps.sh --baseline
+# 字段：<form> <scope> <package> [<platform>]
+#   form     default | nodefault | test | both；direct 行固定 `-`（与 feature 无关）
+#   scope    direct = Cargo 清单声明（normal kind）｜tree = `cargo tree -e normal`
+#   platform any | linux（dbus / webkit2gtk 仅在 Linux 宿主入树）
+#
+# 更新纪律：迁移掉一个包 → 删除对应行（棘轮前进），否则门禁会报「基线已失效」；
+#           新增行必须在本票评审里说明理由（原则上不允许）。
+#
+# 重生成请在 **Linux 宿主** 执行：树面按宿主目标解析，在 macOS/Windows 重生成
+# 会丢掉 dbus / webkit2gtk 行，之后在 Linux 跑就会误报「新增」。
+
