@@ -10,7 +10,7 @@
 //! `manager::loader` 只下发 manifest 原文）；区间合法性由**同一处**仲裁（越界即拒绝
 //! 装载，判据随真源一起搬离内核），故本模块只取不判。
 //! 表内无记录 = 未声明（既有插件、无头测试上下文）→ 取默认档
-//! [`PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN`]（真源 `wasmnest-server-base::constants`），
+//! [`PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN`]（真源 `wasmnest-base::constants`），
 //! 与引入声明字段之前的行为逐字一致。
 //!
 //! ③ **回收面**（停用回收 / 引擎层全量回收 / 在册计数）：宿主生命周期动作，**不经
@@ -27,7 +27,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::wire::owned_topic;
-use wasmnest_server_base::constants::PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN;
+use wasmnest_base::constants::PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN;
 
 use crate::plugin_binding::ports::{self, PtyPorts};
 use crate::{PtyRing, PtySession, PtySessionStatus, PtyTerminated};
@@ -131,6 +131,22 @@ pub(crate) fn with_entry<T>(
 /// 取会话句柄（`PtySession: Clone` 共享同一内部状态，取出后即可在锁外 await）
 pub(crate) fn session_of(plugin_id: &str, pty_id: &str) -> Result<PtySession, String> {
     with_entry(pty_id, plugin_id, |entry| entry.session.clone())
+}
+
+/// 取输出环（属主校验；搬运流持 `Arc` 读环，不延长 PTY 进程生命周期）
+pub(crate) fn ring_of(pty_id: &str, plugin_id: &str) -> Result<Arc<Mutex<PtyRing>>, String> {
+    with_entry(pty_id, plugin_id, |entry| Arc::clone(&entry.ring))
+}
+
+/// 句柄是否仍在册（含退出只读窗口）
+///
+/// 搬运流的**停滞自愈**判据：环被 `Arc` 持有不会随句柄摘除而消失，若插件漏了
+/// 停流，搬运任务必须能自己发现「产出端已经不在了」并退出（否则空闲连接永久
+/// 占一条任务）。窗口内的在册条目算活着（退出尾帧仍可读）。
+pub(crate) fn registered(pty_id: &str) -> bool {
+    PTYS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(pty_id)
 }
 
 // ==================== 退出事件发布 ====================
@@ -241,9 +257,11 @@ pub fn purge_for_plugin(plugin_id: &str) -> usize {
 /// [`purge_for_plugin`] 的显式端口版（宿主多上下文场景：按属主用其所属上下文的端口
 /// 投递事件，避免读到别的上下文的总线）
 pub fn purge_for_plugin_with_ports(ports: &Arc<dyn PtyPorts>, plugin_id: &str) -> usize {
+    // 先停搬运流：句柄回收后环仍被流持有，先停流才能保证不再向已断开的客户端发货
+    let stopped = crate::plugin_binding::stream::stop_streams_for_plugin(plugin_id);
     let purged = reclaim_handles(ports, registered_handles(Some(plugin_id)));
     if purged > 0 {
-        tracing::info!(plugin_id = %plugin_id, purged, "host-pty: 停用回收完成");
+        tracing::info!(plugin_id = %plugin_id, purged, stopped, "host-pty: 停用回收完成");
     }
     purged
 }
@@ -260,9 +278,14 @@ pub fn kill_all_registered() -> usize {
 
 /// [`kill_all_registered`] 的显式端口版（同 [`purge_for_plugin_with_ports`] 的理由）
 pub fn kill_all_registered_with_ports(ports: &Arc<dyn PtyPorts>) -> usize {
+    let stopped = crate::plugin_binding::stream::stop_all_streams();
     let reclaimed = reclaim_handles(ports, registered_handles(None));
     if reclaimed > 0 {
-        tracing::info!(reclaimed, "host-pty: 引擎层全量回收完成（系统关停）");
+        tracing::info!(
+            reclaimed,
+            stopped,
+            "host-pty: 引擎层全量回收完成（系统关停）"
+        );
     }
     reclaimed
 }

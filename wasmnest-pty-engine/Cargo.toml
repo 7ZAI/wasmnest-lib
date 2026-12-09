@@ -16,7 +16,7 @@ default = []
 # 桌面宿主 WIT 绑定层（bindgen!/HostModule/inventory::submit!/impl Host）；
 # 语义 = 装配桌面 WIT 依赖，行为与开 feature 前逐字不变
 # （ABI / WIT / 权限位 / 事件形状 / inventory 注册零变化）。
-common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
+common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:inventory"]
 
 [dependencies]
 # 跨平台 PTY：进程生命周期 / 尺寸 / 读写（引擎面核心）
@@ -24,7 +24,7 @@ portable-pty = "0.8"
 
 # 异步运行时：读线程消费任务 / 广播 / 定时 / ambient 运行时间（runtime.rs 的
 # `Builder::new_multi_thread` 需要 `rt-multi-thread`）。
-# 2026-11-08：该 feature 此前靠消费图特性并集（server-base 默认 tauri-compat → tauri）
+# 2026-11-08：该 feature 此前靠消费图特性并集（wasmnest-base 默认 tauri-compat → tauri）
 # 借来，base 默认关 tauri 后暴露为真缺失——本 crate 自持声明，不靠传递合并。
 tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
 
@@ -47,7 +47,7 @@ uuid = { version = "1", features = ["v4"] }
 tracing = { version = "0.1", features = ["attributes"] }
 
 # 常量真源（PLUGIN_PTY_* 限额）+ 错误边界
-wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.0.1" }
+wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
 
 # ==================== 能力域层（host-pty，pty-capability-domain 票 D1） ====================
 # 全部 optional：只随 `common-host` feature 进编译图（能力域脱绑 P4）——
@@ -60,7 +60,7 @@ wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = 
 # + `add_to_linker`），能力 crate 要自己装配就必须跑 provider 侧 `bindgen!`。两侧生成
 # 的 `Host` trait **同名但不同类型**，故宿主必须同时删掉自己的 pty `Host` impl 与
 # `add_to_linker` 行（否则同一 interface 注册两次 → 装配期 `defined twice`）。
-wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
+# WIT 绑定生成（`bindgen!` 由 `wasmtime::component` 再导出，本 crate 无需直接依赖 wit-bindgen）
 
 # `Linker` / `HasSelf` / `add_to_linker::<S,D>` 的宿主侧类型与函数；
 # 版本随两端宿主锁版
@@ -69,12 +69,9 @@ wasmtime = { version = "48", features = ["component-model"], optional = true }
 # 能力模块自报（`inventory::submit!` 展开为 linker-section 静态提交）
 inventory = { version = "0.3", optional = true }
 
-[dev-dependencies]
-tempfile = "3"
-
-# `#[tokio::test(flavor = "multi_thread")]` 需要多线程运行时 flavor（生产路径只用
-# `sync` / `rt`；测试的多线程 flavor 只服务通知装饰器的并发用例）
-tokio = { version = "1", features = ["rt-multi-thread"] }
+# 无 dev-dependencies：`#[tokio::test(flavor = "multi_thread")]` 所需的多线程
+# flavor（`rt-multi-thread`）与 `macros` 已由上方普通依赖 `tokio` 提供，
+# dev 侧重复声明只是同一 feature 并集内的冗余行。
 
 # 无任何 dev-only 内部 crate 依赖：跨 crate 集成测试一律住宿主 `src-tauri/tests/`
 # （防复发见 `src-tauri/tests/capability_crates_unit_tests_only.rs`）。

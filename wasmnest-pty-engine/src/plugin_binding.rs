@@ -35,7 +35,7 @@ use crate::plugin_binding::ports::PtyPorts;
 /// 宿主能力端口（边界层；见 [`ports`] 模块文档）
 pub mod ports;
 
-/// 域机制（6 条原语 + 参数仲裁 + 退出监听）
+/// 域机制（6 条 PTY 原语 + 参数仲裁 + 退出监听）
 pub mod primitives;
 
 /// 句柄注册表 / 配额表 / 回收面
@@ -43,6 +43,9 @@ pub mod registry;
 
 /// 输出可用通知（限频唤醒装饰器）
 pub mod output;
+
+/// 输出搬运（PTY 环 → WS 客户端，宿主侧字节搬运）
+pub mod stream;
 
 /// [`ports::install_ports`] 的再导出（宿主 adapter 需要直接装**已构造好的**端口对象：
 /// 同一份要同时登记进程级与实例级，不能经 [`install`] 新建）
@@ -73,7 +76,10 @@ use wasmtime::component::{bindgen, Linker};
 pub const MODULE_NAME: &str = "pty";
 
 /// 能力模块接口路径（与 WIT 契约逐字一致；纯字符串，默认可用）
-pub const MODULE_INTERFACES: &[&str] = &["wasmnest:pty@0.0.1/host-pty"];
+pub const MODULE_INTERFACES: &[&str] = &[
+    "wasmnest:pty@0.1.0/host-pty",
+    "wasmnest:pty@0.1.0/host-pty-stream",
+];
 
 /// 能力模块权限位（`pty:spawn` / `pty:io`；纯字符串，默认可用）
 pub const MODULE_PERMISSIONS: &[&str] = &["pty:spawn", "pty:io"];
@@ -95,7 +101,7 @@ pub const DESC: HostModuleDesc = HostModuleDesc {
     abi_min: MODULE_ABI_MIN,
 };
 
-/// PTY 能力域模块（`host-pty`，6 条原语）
+/// PTY 能力域模块（`host-pty` 6 条原语 + `host-pty-stream` 4 条搬运原语）
 #[cfg(feature = "common-host")]
 pub struct PtyModule;
 
@@ -106,7 +112,8 @@ impl HostModule for PtyModule {
     }
 
     fn register(&self, linker: &mut Linker<WasmPluginState>) -> wasmtime::Result<()> {
-        wasmnest::pty::host_pty::add_to_linker::<WasmPluginState, HasSelf>(linker, |s| s)
+        wasmnest::pty::host_pty::add_to_linker::<WasmPluginState, HasSelf>(linker, |s| s)?;
+        wasmnest::pty::host_pty_stream::add_to_linker::<WasmPluginState, HasSelf>(linker, |s| s)
     }
 }
 
@@ -150,7 +157,7 @@ inventory::submit! {
 /// 越界属于插件自身声明非法 ⇒ [`ManifestLoadFailure::Rejected`]；本域不依赖宿主
 /// 装配的引擎（配额表是进程级静态登记），故不存在 `Unavailable` 分支。
 #[cfg(feature = "common-host")]
-use wasmnest_server_base::constants::{
+use wasmnest_base::constants::{
     PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN, PLUGIN_PTY_SESSIONS_CEILING_PER_PLUGIN,
 };
 
@@ -199,6 +206,7 @@ fn on_plugin_purge(plugin_id: &str) {
 pub static HOOKS: DomainHooks = DomainHooks {
     name: MODULE_NAME,
     on_manifest_load: Some(on_manifest_load),
+    on_plugin_activate: None,
     on_plugin_purge: Some(on_plugin_purge),
 };
 
@@ -210,8 +218,8 @@ wasmnest_host_kit::submit_hooks!(HOOKS);
 mod manifest_quota_tests {
     use super::*;
     use crate::plugin_binding::registry::quota_of;
-    use wasmnest_server_base::constants::PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN as DEFAULT_MAX;
-    use wasmnest_server_base::constants::PLUGIN_PTY_SESSIONS_CEILING_PER_PLUGIN as CEILING;
+    use wasmnest_base::constants::PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN as DEFAULT_MAX;
+    use wasmnest_base::constants::PLUGIN_PTY_SESSIONS_CEILING_PER_PLUGIN as CEILING;
 
     /// 带 `ptyQuota` 声明的 manifest 原文（键名就是 SDK 的 camelCase `ptyQuota`）
     fn manifest(quota: &str) -> String {
@@ -284,10 +292,15 @@ bindgen!({
 /// 能力域名（宿主上下文里的键；[`wasmnest_host_kit::ports::HostPorts::domain_ports`]）
 pub const DOMAIN: &str = "pty";
 
-/// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
+/// 实例级端口槽的强类型 key（装配 / 取用两侧共用，错型编译不过）
 #[cfg(feature = "common-host")]
 pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn PtyPorts> =
     wasmnest_host_kit::ports::PortKey::new(DOMAIN);
+
+/// 搬运出口的实例级槽 key（与 [`PORTS_KEY`] 分开：同一宿主上下文里两套端口共存）
+#[cfg(feature = "common-host")]
+pub const STREAM_PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn ports::PtyStreamPorts> =
+    wasmnest_host_kit::ports::PortKey::new("pty.stream");
 
 /// 装配端口的便捷入口（宿主开机期调用）
 pub fn install<P: PtyPorts + 'static>(ports: P) {
@@ -313,7 +326,21 @@ pub fn ports_for(state: &WasmPluginState) -> Arc<dyn PtyPorts> {
     }
 }
 
+/// 取本插件实例该用的搬运出口（实例级优先，未装配则回落到进程级）
+///
+/// 与 [`ports_for`] 同理由：多宿主上下文时，搬运出口必须绑本实例的 WS 端点表。
+#[cfg(feature = "common-host")]
+pub fn stream_ports_for(state: &WasmPluginState) -> Arc<dyn ports::PtyStreamPorts> {
+    match wasmnest_host_kit::ports::domain_ports(state.host.as_ref(), STREAM_PORTS_KEY) {
+        Some(ports) => ports,
+        None => ports::stream_ports(),
+    }
+}
+
 // ==================== 宿主绑定层（Host trait 实现，`common-host` feature） ====================
+//
+// `host-pty`（6 条）与 `host-pty-stream`（4 条搬运原语）各一个 impl；后者只转调
+// [`stream`]，权限门与 PTY 原语同一条判定路径。
 //
 // 每个接口方法 = 一条 WIT 原语。权限门在 [`primitives`] 内的域函数里（随实现同迁，
 // 经端口问宿主结果），此层只做「取端口 → 转调 → 按 WIT `result` 形状返回」。
@@ -360,6 +387,41 @@ impl wasmnest::pty::host_pty::Host for WasmPluginState {
 
     fn is_running(&mut self, pty_id: String) -> Result<bool, String> {
         primitives::pty_is_running(&ports_for(self), &self.plugin_id, &pty_id)
+    }
+}
+
+/// 输出搬运的 WIT 绑定层（`host-pty-stream`）
+///
+/// 逐条转调 [`stream`] 的域函数；端口取本实例优先（[`stream_ports_for`]）。
+#[cfg(feature = "common-host")]
+impl wasmnest::pty::host_pty_stream::Host for WasmPluginState {
+    fn attach(
+        &mut self,
+        pty_id: String,
+        endpoint_id: String,
+        client_id: String,
+        config_json: String,
+    ) -> Result<String, String> {
+        stream::attach(
+            &stream_ports_for(self),
+            &self.plugin_id,
+            &pty_id,
+            &endpoint_id,
+            &client_id,
+            &config_json,
+        )
+    }
+
+    fn ack(&mut self, stream_id: String, acked_offset: u64) -> Result<(), String> {
+        stream::ack(&stream_id, &self.plugin_id, acked_offset)
+    }
+
+    fn status(&mut self, stream_id: String) -> Result<String, String> {
+        stream::status(&stream_id, &self.plugin_id)
+    }
+
+    fn detach(&mut self, stream_id: String) -> Result<String, String> {
+        stream::detach(&stream_id, &self.plugin_id)
     }
 }
 #[cfg(test)]

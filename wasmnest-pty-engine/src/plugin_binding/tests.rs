@@ -47,7 +47,7 @@ use std::sync::{mpsc::Receiver, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::wire::{PERMISSION_PTY_IO, PERMISSION_PTY_SPAWN};
-use wasmnest_server_base::constants::{
+use wasmnest_base::constants::{
     PLUGIN_PTY_MAX_SESSIONS_PER_PLUGIN, PLUGIN_PTY_MAX_WRITE_BYTES,
     PLUGIN_PTY_RING_FETCH_MAX_BYTES, PLUGIN_PTY_RING_MAX_BYTES,
 };

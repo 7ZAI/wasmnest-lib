@@ -1,6 +1,6 @@
-package wasmnest:pty@0.0.1;
+package wasmnest:pty@0.1.0;
 // ======================================================================
-/// 插件私有伪终端（host-pty，v16）：裸 PTY 引擎原语，零业务语义（ADR 0022）
+/// 插件私有伪终端（host-pty，v16）：裸 PTY 引擎原语，零业务语义
 ///
 /// **与宿主业务会话线的边界（终态，v27 + v28 后）**：本接口是**宿主侧唯一的 PTY 出口**，
 /// 而业务会话本身就是一个本接口的句柄（会话 id 由插件自产，登记 / 状态机 / 输入输出编排
@@ -73,8 +73,72 @@ interface host-pty {
     /// 进程是否仍在运行（丢失 `pty:exit` 事件后的自愈快照查询）
     is-running: func(pty-id: string) -> result<bool, string>;
 }
+/// PTY 输出到 WS 客户端的宿主侧搬运（`host-pty-stream`）
+///
+/// **为什么在宿主**：环读出与帧发送是纯机械循环，放在插件里每 16 KiB 需要两次
+/// 跨边界调用（`ring-fetch` 取字节 + 向客户端发货），字节被复制两次且搬运节奏
+/// 绑在插件 tick / 通知上。本接口把**搬运**下沉到宿主进程内完成；插件只保留策略
+/// ——订阅 / 重放起点 / 客户端确认换算 / 环淘汰重锚 / 停止帧 / 输入转发。
+///
+/// **帧语义不变**：宿主只发**二进制帧**（与 `ring-fetch` 返回的原始字节逐字相同），
+/// 不生成任何文本控制帧。文本协议（`subscribed` / `ring_resync` / `error` /
+/// `session_stopped`）仍由插件按自己的顺序发送——两条路径共用同一客户端出站队列，
+/// 入队顺序即投递顺序。
+///
+/// **并发前提**：一条连接同一时刻至多一条搬运流。`attach` 前插件必须先取消旧流
+/// （`detach`），否则新旧两条流会各自持有游标、向同一客户端交叉发货。
+///
+/// **截断**：环淘汰使宿主无法从请求游标续传时，搬运流**停住并置 truncated**（不
+/// 发送任何残缺数据）。插件经 `status` 读取缺口，按自己的协议发 `ring_resync`
+/// 与清屏字节，再 `attach` 到新基准续传。
+interface host-pty-stream {
+    /// 把 PTY 输出环接到本插件已注册 WS 端点的指定客户端，宿主持续搬运后续字节。
+    ///
+    /// config-json（camelCase，全部可选，缺省取宿主默认）：
+    /// `{ fromOffset, chunkBytes?, highWaterBytes?, lowWaterBytes?, parkMaxCycles?, pollMs? }`
+    ///
+    /// - `fromOffset`：首字节的环绝对偏移（插件完成重放对齐后给出）；
+    /// - `chunkBytes`：单次搬运窗口，缺省 / 上限取宿主单次拉取上限；
+    /// - `highWaterBytes` / `lowWaterBytes`：未确认窗口的抑制上沿与解除下沿；
+    ///   上沿 ≤ `lowWaterBytes` 视为参数非法（迟滞带必须为正）；
+    /// - `parkMaxCycles`：连续抑制多少轮后强制放行一轮（防记账错位死锁）；
+    /// - `pollMs`：无新字节时的轮询间隔。
+    ///
+    /// 前置条件：`pty-id` 属于调用插件（否则 `not owner of pty handle`）；
+    /// `client-id` 在 `endpoint-id` 名下在线（否则 `Err`，不静默接受）。
+    /// 权限：`pty:io`（数据面）；向端点发货另由 WS 服务端域按 `ws:server` 校验。
+    ///
+    /// 成功返回流句柄 `ptys-<uuid>`；同一连接重复 attach 不自动替换旧流。
+    attach: func(pty-id: string, endpoint-id: string, client-id: string, config-json: string) -> result<string, string>;
+
+    /// 客户端累计确认（**环绝对偏移**，换算在插件侧完成：客户端本地计数 + 重锚基准）
+    ///
+    /// 宿主取单调 max，用它解除未确认窗口抑制。未知流 / 非属主 → `Err`。
+    ack: func(stream-id: string, acked-offset: u64) -> result<_, string>;
+
+    /// 搬运状态快照（JSON，camelCase）：
+    /// `{ streamId, ptyId, endpointId, clientId, cursor, pushed, acked, unacked,
+    ///    parked, parkCount, unparkCount, throttledCycles, forcedDrains,
+    ///    truncated, gapFrom?, blockStart?, sentBytes, chunks, sendFailures, dead? }`
+    ///
+    /// `truncated = true` 时 `gapFrom`（请求游标）与 `blockStart`（环现存最早字节）
+    /// 给出缺口范围；`dead` 非空表示搬运已因连续发送失败自行停止。
+    ///
+    /// 因连续发送失败自行停止的流，宿主会回收句柄：此后再查该 `stream-id` 返回
+    /// `Err`（流已消失），插件按「该客户端已断」清理即可。
+    status: func(stream-id: string) -> result<string, string>;
+
+    /// 停止搬运并摘除流句柄，返回最终状态（形状同 `status`）。
+    ///
+    /// 返回前等待搬运任务退出（有界窗口；窗口内未退出属异常路径，宿主留 warn）。
+    /// **不消费环、不补发残留字节**——收尾尾帧由插件按自己的协议取净。
+    /// 未知流 / 非属主 → `Err`。
+    detach: func(stream-id: string) -> result<string, string>;
+}
+
 // 本分片供能力域 crate（pty-engine）自持 bindgen；端生成物由 compose-wit.mjs
 // 收集到 `plugin-sdk-desktop/rust/wit/` 与共享核心同 package 拼装。
 world cap-pty {
     import host-pty;
+    import host-pty-stream;
 }
