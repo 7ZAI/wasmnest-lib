@@ -11,9 +11,12 @@
 //! ```
 
 use super::*;
+#[cfg(feature = "desktop-assembly")]
 use crate::config::ResourceOverrides;
 use crate::host_api::context::PluginServices;
-use crate::manager::runtime::{fixture_target::build_fixture, LoadedWasmPlugin, WasmRuntime};
+#[cfg(feature = "desktop-assembly")]
+use crate::manager::runtime::fixture_target::{build_wasip2_fixture, build_wasip3_fixture};
+use crate::manager::runtime::{LoadedWasmPlugin, WasmRuntime};
 use crate::permission::PERMISSION_WORKER_RUN;
 use crate::system::constants::{
     PLUGIN_WORKER_INPUT_MAX_BYTES, PLUGIN_WORKER_MAX_CONCURRENT_PER_PLUGIN,
@@ -126,14 +129,19 @@ struct Harness {
     _rt: tokio::runtime::Runtime,
 }
 
-/// worker 夹具产物（`world worker-guest`）
+/// worker 夹具产物（`world worker-guest`，wasip3）
 fn guest_bytes() -> Vec<u8> {
-    build_fixture("worker-guest", "wasmnest_fixture_worker_guest")
+    build_wasip3_fixture("worker-guest", "wasmnest_fixture_worker_guest")
 }
 
-/// 违规 worker 夹具产物（导出 `worker.run` 的同时 import `host-log`）
+/// 同一份 worker 夹具的 **wasip2** 产物（负例：worker linker 只装 p3）
+fn wasip2_guest_bytes() -> Vec<u8> {
+    build_wasip2_fixture("worker-guest", "wasmnest_fixture_worker_guest")
+}
+
+/// 违规 worker 夹具产物（导出 `worker.run` 的同时 import `host-log`，wasip3）
 fn host_import_bytes() -> Vec<u8> {
-    build_fixture("worker-host-import", "wasmnest_fixture_worker_host_import")
+    build_wasip3_fixture("worker-host-import", "wasmnest_fixture_worker_host_import")
 }
 
 /// 让 job 忙等 [`SPIN_MS`] 毫秒的输入
@@ -153,7 +161,7 @@ fn harness(decls: Vec<WorkerDecl>, files: &[(&str, Vec<u8>)], grant_worker_run: 
         std::fs::write(dir.path().join("worker").join(file), bytes).expect("write worker wasm");
     }
 
-    let main = build_fixture("worker-main", "wasmnest_fixture_worker_main");
+    let main = build_wasip3_fixture("worker-main", "wasmnest_fixture_worker_main");
     let component = runtime
         .compile_component(&main)
         .expect("compile worker-main fixture");
@@ -401,6 +409,63 @@ fn wasi_builtins_are_linked_for_workers() {
     );
 }
 
+/// worker 产物是 **wasip3** 组件：导入面只有 `wasi:*@0.3.0`，一个 p2 接口都没有
+///
+/// 钉住「worker 契约目标 = WASI 0.3」（`wit/worker.wit`）：夹具构建目标一旦退回
+/// wasip2（或平台侧按 p2 出 worker 产物），这里立刻转红，而不是等实例化期才以
+/// 「unknown import」的形式暴露。
+#[test]
+fn worker_artifact_imports_only_wasip3() {
+    let (runtime, _host_ctx) = setup_wasm_runtime();
+    let component = runtime
+        .compile_component(&guest_bytes())
+        .expect("compile worker fixture");
+    let wasi_imports: Vec<String> = component
+        .component_type()
+        .imports(runtime.engine())
+        .map(|(name, _)| name.to_string())
+        .filter(|name| name.starts_with("wasi:"))
+        .collect();
+    assert!(
+        !wasi_imports.is_empty(),
+        "worker 产物必须 import WASI（std 的时钟 / 随机 / stdio），否则本用例空转"
+    );
+    for name in &wasi_imports {
+        assert!(
+            name.ends_with("@0.3.0"),
+            "worker 产物只允许 wasip3 接口（`wasi:*@0.3.0`），got: {name}"
+        );
+    }
+}
+
+/// 同一份 worker 夹具的 wasip2 产物：worker linker 只装 WASI 0.3 ⇒ 实例化期即失败
+///
+/// 「不再是 wasip2」的运行时证据：p2 面不为 worker 装配，失败文案点名重建目标，
+/// 而不是让 p2 产物在 p3 面旁边静默跑起来。
+#[test]
+fn wasip2_worker_artifact_is_rejected_at_instantiation() {
+    let mut h = harness(
+        vec![decl(ECHO_WORKER, "p2.wasm", None)],
+        &[("p2.wasm", wasip2_guest_bytes())],
+        true,
+    );
+    let job_id = h
+        .submit(ECHO_WORKER, r#"{"op":"echo","text":"p2"}"#)
+        .expect("提交阶段只看声明，不看产物形态");
+    let event = h.wait_event(&job_id);
+    assert_eq!(event["state"], "failed", "event: {event}");
+    let error = event["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("实例化失败"),
+        "p2 产物必须在实例化期被拒，got: {error}"
+    );
+    assert!(
+        error.contains("wasip3"),
+        "失败文案必须点名 wasip3 重建指引，got: {error}"
+    );
+    assert!(event.get("output").is_none(), "未跑起来的 job 不得有输出");
+}
+
 /// guest trap = job 级失败：终态带根因，主插件与后续 job 都不受影响
 #[test]
 fn guest_trap_reports_failed_with_the_root_cause() {
@@ -533,7 +598,7 @@ fn artifact_with_host_import_is_rejected_at_instantiation() {
 /// 不是 worker 组件的产物（没有 `worker.run` 可用）同样在实例化期被拒
 #[test]
 fn non_worker_artifact_is_rejected() {
-    let main = build_fixture("worker-main", "wasmnest_fixture_worker_main");
+    let main = build_wasip3_fixture("worker-main", "wasmnest_fixture_worker_main");
     let mut h = harness(
         vec![decl("impostor", "impostor.wasm", None)],
         &[("impostor.wasm", main)],
@@ -919,4 +984,93 @@ fn worker_probe_measures_real_inputs() {
             );
         }
     }
+}
+
+// ==================== 预热 ====================
+
+/// 调度器备忘里是否已有该产物的编译结果
+fn compiled_contains(workers: &WorkerScheduler, path: &std::path::Path) -> bool {
+    workers
+        .inner
+        .compiled
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(path)
+}
+
+/// 等预热把产物编译进备忘（预热在后台线程，无法同步等待）
+fn wait_compiled(workers: &WorkerScheduler, path: &std::path::Path, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !compiled_contains(workers, path) {
+        assert!(
+            Instant::now() < deadline,
+            "{what}（等待 {} 超时）",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// 预热把声明产物先编译进备忘：首次 submit 因此只是缓存命中
+///
+/// 不测墙钟：130–150 ms 就是编译本身，缓存已就位即该项成本在 submit 之前付掉，
+/// 用「备忘命中 + 计数为零」钉住比时间断言稳定（CI 上计时噪声远大于该阈值）。
+#[test]
+fn prewarm_compiles_declared_worker_before_first_submit() {
+    let mut h = harness(
+        vec![decl(ECHO_WORKER, GUEST_FILE, None)],
+        &[(GUEST_FILE, guest_bytes())],
+        true,
+    );
+    let wasm = h._dir.path().join("worker").join(GUEST_FILE);
+    assert!(
+        !compiled_contains(&h.workers, &wasm),
+        "前置：装配完成时调度器还没编译过任何产物"
+    );
+
+    h.workers.prewarm(PID);
+    wait_compiled(&h.workers, &wasm, "预热未把声明产物编译进备忘");
+
+    let stats = h.workers.snapshot();
+    assert_eq!(
+        (stats.submitted, stats.running, stats.waiting),
+        (0, 0, 0),
+        "预热不是 job：不得计入受理、不得占并发位（当前 {stats:?}）"
+    );
+
+    let job_id = h
+        .submit(ECHO_WORKER, r#"{"op":"echo","text":"prewarmed"}"#)
+        .expect("预热不得破坏提交路径");
+    let event = h.wait_event(&job_id);
+    assert_eq!(event["state"], "succeeded");
+}
+
+/// 预热失败只降级：缺文件的声明不落编译结果，有效声明照常预热，后续 submit 不变
+#[test]
+fn prewarm_failure_degrades_to_lazy_compile() {
+    let mut h = harness(
+        vec![
+            decl(ECHO_WORKER, GUEST_FILE, None),
+            decl("broken-worker", "absent.wasm", None),
+        ],
+        &[(GUEST_FILE, guest_bytes())],
+        true,
+    );
+    let ok_wasm = h._dir.path().join("worker").join(GUEST_FILE);
+    let bad_wasm = h._dir.path().join("worker").join("absent.wasm");
+
+    h.workers.prewarm(PID);
+    wait_compiled(&h.workers, &ok_wasm, "有效声明应被预热编译");
+    assert!(
+        !compiled_contains(&h.workers, &bad_wasm),
+        "读不到文件的声明不得留下编译结果（否则等于把失败缓存成成功）"
+    );
+
+    let job_id = h
+        .submit(
+            ECHO_WORKER,
+            r#"{"op":"echo","text":"after failed prewarm"}"#,
+        )
+        .expect("预热失败不得影响后续 submit");
+    assert_eq!(h.wait_event(&job_id)["state"], "succeeded");
 }

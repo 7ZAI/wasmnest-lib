@@ -4,8 +4,11 @@
 //! wasmtime + 真实 job 线程 + 自持夹具产物）。
 
 use super::*;
-use crate::test_support::{build_host_ctx_at, setup_wasm_runtime};
+use crate::test_support::setup_wasm_runtime;
 
+// e2e 用 `runtime::fixture_target`（夹具构建器，桌面装配面）与 `ResourceOverrides`
+// 的夹具路径，故按 `desktop-assembly` 门控；纯移动面只跑本文件的受理判据。
+#[cfg(all(test, feature = "desktop-assembly"))]
 mod e2e;
 
 /// 一条最小的 worker 声明（可选资源覆盖；不校验摘要）
@@ -93,11 +96,28 @@ fn submit_rejects_undeclared_and_oversized_before_starting_any_job() {
     );
 }
 
+/// 轻量无头上下文（内存仓储 + fail-visible 私有库工厂；不建 WasmRuntime）
+fn headless_ctx() -> std::sync::Arc<crate::host_api::context::WasmHostContext> {
+    use std::sync::Arc;
+    let parts = crate::port_probe::headless_parts();
+    let fs_auth = Arc::new(crate::security::fs_auth::FsAuthChecker::new(
+        parts.storage.clone(),
+        None,
+        Vec::new(),
+    ));
+    Arc::new(crate::host_api::context::WasmHostContext::new_headless(
+        parts,
+        fs_auth,
+        Arc::new(crate::bus::MessageBus::new()),
+        Arc::new(|_, _| {}),
+    ))
+}
+
 /// 宿主上下文缺省不带 worker 调度器：`host-worker` 入口因此显性报错，
 /// 而不是静默空转（注入是宿主装配点的两阶段动作）
 #[test]
 fn fresh_host_context_carries_no_worker_scheduler() {
-    let host_ctx = build_host_ctx_at(None);
+    let host_ctx = headless_ctx();
     assert!(
         host_ctx.worker_scheduler().is_none(),
         "未注入调度器的宿主上下文不得凭空出现调度器"

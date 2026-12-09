@@ -7,8 +7,11 @@
 //! 因此形态（桌面 / 移动）不再是「有 WASI / 无 WASI」的差异轴：
 //! - 装配面（p2/p3 linker 注册 + 预打开上下文构建）在本模块，双端共用的**唯一**
 //!   运行时壳消费同一份（单形态 2026-10-13 起无 common/bare 两壳）。
-//!   移动宿主当前产物是 wasm32-unknown-unknown（不 import WASI），注册惰性无效；
-//!   将来 worker 产物改为 wasip2/p3 即直接可用，无需再改装配代码。
+//!   移动宿主当前产物是 wasm32-unknown-unknown（不 import WASI），注册惰性无效。
+//! - **两副 linker 两套注册**：主插件 linker 按配置装 p2 + p3
+//!   （[`add_to_linker`]）；worker linker 只装 p3（[`add_to_linker_for_worker`]）——
+//!   worker 契约目标是 WASI 0.3（产物按 `wasm32-wasip3` 构建），p2 面不再为 worker
+//!   装配，按 wasip2 构建的 worker 产物在实例化期即失败。
 //! - 开关是**运行期配置**（不是编译期形态 feature）。注册发生在运行时构建期
 //!   （linker 一次装配就固化），故 [`crate::config::WasiConfig`] 的运行期覆盖对
 //!   已建 linker 不生效——与 Engine 参数的固化语义同类，见
@@ -29,11 +32,11 @@ use crate::AppError;
 
 // ==================== linker 注册（配置驱动） ====================
 
-/// 将 WASI 接口注册到 component linker（按 [`WasiConfig`]）
+/// 将 WASI 接口注册到**主插件** linker（按 [`WasiConfig`]）
 ///
-/// 数据体只要求实现 `WasiView`：主插件 linker（`Linker<WasmPluginState>`）与 worker
-/// linker（只注册 WASI 的 `Linker<WorkerState>`）共用这一份注册，WASI 面随同一份
-/// 配置开 / 关。
+/// 数据体只要求实现 `WasiView`。worker linker 不走这里——它只装 p3 面
+/// （[`add_to_linker_for_worker`]），两者共享同一份 [`WasiConfig`] 的总开关与 p3
+/// 开关，但 p2 开关只对主插件生效。
 ///
 /// - [`WasiConfig::enabled`] 关：p2 / p3 一律不注册——此后任何 import WASI 的插件
 ///   在**实例化**阶段即失败（缺 import 实现），失败可见、不静默降级；
@@ -84,6 +87,46 @@ pub(crate) fn add_to_linker<T: wasmtime_wasi::WasiView>(
     Ok(())
 }
 
+// ==================== worker linker 注册（只装 p3） ====================
+
+/// 将 WASI 接口注册到 **worker** linker（`Linker<WorkerState>`，**只装 WASI 0.3**）
+///
+/// worker 契约目标是 WASI 0.3：`wit/worker.wit` 的 `world worker-guest` 零宿主
+/// import，产物按 `wasm32-wasip3` 构建（夹具构建见
+/// [`super::fixture_target::build_wasip3_fixture`]）。因此 worker 面只装配 p3——
+/// p2 不再为 worker 注册，按 wasip2 构建的 worker 产物在实例化期因缺
+/// `wasi:*@0.2.x` 实现而失败（fail-visible；`manager::worker` 的 job 失败文案会
+/// 点名「按 wasip3 重建」）。
+///
+/// 开关口径与主插件面一致（同一份 [`WasiConfig`]）：
+/// - [`WasiConfig::enabled`] 关 → 什么都不注册（import WASI 的 worker 实例化即失败）；
+/// - [`WasiConfig::p3`] 关 → 同上（worker 面没有 p2 退路，p3 关 = worker 无 WASI）；
+/// - [`WasiConfig::p2`] 对 worker 面**无影响**（该面不装 p2）。
+pub(crate) fn add_to_linker_for_worker<T: wasmtime_wasi::WasiView>(
+    linker: &mut Linker<T>,
+    cfg: &WasiConfig,
+) -> crate::Result<()> {
+    if !cfg.enabled {
+        tracing::info!("WASI 面按配置关闭（wasi.enabled=false）：worker linker 不注册任何 WASI 面");
+        return Ok(());
+    }
+    if !cfg.p3 {
+        tracing::warn!(
+            "WASI 0.3 按配置关闭（wasi.p3=false）：worker linker 不注册 WASI——\
+             按 wasip3 构建的 worker 产物将在实例化期失败（worker 面没有 p2 退路）"
+        );
+        return Ok(());
+    }
+    // p3 模块提供 wasi:cli@0.3.0 / clocks / random / filesystem / sockets；
+    // 内部以 func_wrap_async 注册（CM_ASYNC 并发模型），仅 wasip3 组件消费。
+    p3::add_to_linker(linker).map_err(|e| {
+        AppError::Plugin(format!(
+            "Failed to register WASI 0.3 (p3) interfaces for worker linker: {}",
+            e
+        ))
+    })
+}
+
 // ==================== WASI 预打开（挂载档 + 授权过滤） ====================
 
 /// 空 WASI 上下文（无预打开目录）
@@ -102,7 +145,9 @@ pub(crate) fn empty_ctx() -> wasmtime_wasi::WasiCtx {
 /// **仅 worker 类别（`lifecycle: ephemeral` 预留）可用**：
 /// 主 wasm-app 文件访问一律走宿主 `host-fs` 授权机制，非 worker 声明 preopen 在
 /// 构建期与加载期双侧显性拒绝——本函数是 worker 启用后的预留能力装配点，
-/// 当前对一切可加载 manifest 不可达（worker 未实现）。
+/// 当前对一切可加载 manifest 不可达（worker 调度器按空上下文建 Store，尚未消费
+/// 本函数；且 worker 产物已是 wasip3，p3 filesystem 的 preopen 装配问题未解决前
+/// 本函数的 wasip2 挂载语义对 worker 也不适用）。
 ///
 /// 挂载档由条目声明决定（只读档）：`readonly: true` → `FsPerms::ReadOnly`，
 /// 其余（裸路径 / `readonly` 缺省或 false）→ `FsPerms::ReadWrite`，与改造前逐字一致。

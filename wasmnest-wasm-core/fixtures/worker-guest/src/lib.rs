@@ -1,7 +1,10 @@
-//! worker 夹具（wasm32-wasip2，`world worker-guest`）——worker 调度器的被测载体
+//! worker 夹具（wasm32-wasip3，`world worker-guest`）——worker 调度器的被测载体
 //!
 //! 绑定能力仓契约真源 `wit/worker.wit`（零宿主 import，仅 WASI 内建）。输入是
 //! JSON 字符串，`op` 选择行为；返回值恒为 JSON 字符串（宿主不解释其内容）。
+//! 目标 triple 是 **wasip3**（契约目标 WASI 0.3）：宿主 worker linker 只装 p3 面，
+//! 本夹具因此按 `wasm32-wasip3` + pinned nightly 构建（见
+//! `manager::runtime::fixture_target::build_wasip3_fixture`）。
 //!
 //! | `op` | 行为 |
 //! | --- | --- |

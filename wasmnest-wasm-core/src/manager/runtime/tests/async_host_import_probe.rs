@@ -35,7 +35,8 @@
 //! 属主循环留下服务其它请求的机会（属主停摆），据此退役该方案。两条断言即边界锁：转红 = 运行时
 //! 行为已变，需重新评估该方案的收益口径。写法注意：**释放/唤醒驱动必须放在属主闭包之外**，否则自锁。
 
-use super::{wasip3_toolchain_ready, WASIP3_NIGHTLY};
+use super::WASIP3_NIGHTLY;
+use crate::manager::runtime::fixture_target::wasip3_toolchain_ready;
 use std::fs;
 use std::future::Future;
 use std::path::PathBuf;

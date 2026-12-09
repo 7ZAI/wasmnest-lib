@@ -10,9 +10,12 @@
 //!
 //! - **一 job 一线程一 Store**：每次运行都是全新 Store，用完即弃（线性内存随之
 //!   释放）。worker 之间零共享状态，协作只能回到主插件编排。
-//! - **worker linker 只注册 WASI**：与主插件 linker 分开装配。携带宿主 import 的
-//!   产物在实例化期即因缺实现失败（job `failed`）——宿主函数只在主插件自己的
-//!   调用线程上有并发安全保证，从 job 线程触达它们不在设计之内。
+//! - **worker linker 只注册 WASI，且只装 WASI 0.3**：与主插件 linker 分开装配。
+//!   worker 契约目标是 wasip3（产物按 `wasm32-wasip3` 构建，`wit/worker.wit`），
+//!   p2 面不为 worker 装配——按 wasip2 构建的产物在实例化期即失败，失败文案点名
+//!   「按 wasip3 重建」。携带宿主 import 的产物同样在实例化期因缺实现失败
+//!   （job `failed`）——宿主函数只在主插件自己的调用线程上有并发安全保证，从 job
+//!   线程触达它们不在设计之内。
 //! - **取消 = 标记**：排队中的 job 不再启动；已在跑的靠燃料自然终结，结果丢弃。
 //!   不做抢占。
 //!
@@ -82,6 +85,27 @@ const STATE_CANCELED: &str = "canceled";
 /// 错配不可能被静默放过）。
 fn run_export_name() -> &'static str {
     crate::contract::export_item(crate::contract::WORKER_INTERFACE, "run")
+}
+
+/// 实例化失败时的附加指路：产物按 wasip2 构建（worker linker 只装 WASI 0.3）
+///
+/// worker 面只装配 p3（[`wasi::add_to_linker_for_worker`]）：wasip2 产物的
+/// `wasi:*@0.2.x` import 在 linker 里没有实现，wasmtime 的报错只说「a matching
+/// implementation was not found」——用户看不出该重建。命中 p2 线 import 时补一句
+/// 重建指引；不是 p2 产物（例如只缺宿主 import）则原样不加，避免误导。
+///
+/// 判据取 `@0.2.`（不是 `@0.2.0`）：wasip2 产物的接口版本随工具链补丁号走
+/// （实测 stable 产物 import 的是 `wasi:io/poll@0.2.9`），只认 0.2.0 会漏。
+fn wasip2_artifact_hint(component: &Component, engine: &Engine) -> &'static str {
+    let p2 = component
+        .component_type()
+        .imports(engine)
+        .any(|(name, _)| name.starts_with("wasi:") && name.contains("@0.2."));
+    if p2 {
+        "（该产物按 wasip2 构建：worker 只装 WASI 0.3，请用 wasm32-wasip3 重建 worker 产物）"
+    } else {
+        ""
+    }
 }
 
 // ==================== 声明 ====================
@@ -358,6 +382,67 @@ impl WorkerScheduler {
             tracing::info!(plugin_id = %plugin_id, "worker declarations revoked");
         }
         self.inner.abandon_jobs_of(plugin_id);
+    }
+
+    /// 后台预热一个插件的 worker 产物
+    ///
+    /// 编译是首次 submit 的主要冷启动成本：2.6 MB worker 实测全量编译 11.9 s，
+    /// 进程内首次使用仍比热态多 130–150 ms。本方法在**独立线程**里把声明的产物
+    /// 先编译进 [`SchedulerInner::compiled`]，首次 submit 因此只是一次缓存命中。
+    ///
+    /// 三条硬约束（验收面）：
+    /// - **不阻塞激活**：调用方立即返回，编译在 `wasmnest-worker-prewarm` 线程里跑；
+    /// - **不占 job 并发位**：全程不进 [`QueueState`]，与全局 8 / 单插件 4 的并发位无关；
+    /// - **失败不致命**：路径非法、产物违规、编译失败一律只记 error 日志，退回
+    ///   「首次使用时按现有路径现编」，绝不让插件激活失败。
+    ///
+    /// 声明已撤销（停用 / 重装）时提前收工：不给已经不存在的插件烧编译。未登记的
+    /// 插件是空操作（宿主可能在激活前调用）。
+    pub fn prewarm(&self, plugin_id: &str) {
+        let set = self
+            .inner
+            .declarations
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(plugin_id)
+            .cloned();
+        let Some(set) = set else {
+            tracing::debug!(
+                plugin_id = %plugin_id,
+                "worker prewarm skipped: plugin has no declarations"
+            );
+            return;
+        };
+        if set.workers().is_empty() {
+            return;
+        }
+
+        // 路径判据与 job 执行路径共用（`wasm_path_of`），预热与现编扫的是同一份文件
+        let targets: Vec<(String, Result<PathBuf, String>)> = set
+            .workers()
+            .iter()
+            .map(|decl| {
+                (
+                    decl.name.clone(),
+                    SchedulerInner::wasm_path_of(set.plugin_dir(), decl),
+                )
+            })
+            .collect();
+
+        let inner = Arc::downgrade(&self.inner);
+        let plugin = plugin_id.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("wasmnest-worker-prewarm".to_string())
+            .spawn(move || prewarm_loop(inner, plugin, targets));
+        if let Err(error) = spawned {
+            // 线程起不来只损失首用延迟，不影响正确性：退回懒编译
+            tracing::warn!(
+                plugin_id = %plugin_id,
+                workers = set.workers().len(),
+                error = %error,
+                "worker prewarm thread could not be started; falling back to lazy compile"
+            );
+        }
     }
 
     /// 受理一次 worker 运行（`host-worker.submit` 的实现体，权限门在调用点）
@@ -802,7 +887,13 @@ impl SchedulerInner {
             &component,
             InstantiateMode::Async,
         )
-        .map_err(|e| format!("worker 实例化失败: {e:#}"))?;
+        .map_err(|e| {
+            // 报错本身只有「unknown import」：wasip2 产物命中 p2 面缺失时补重建指引
+            format!(
+                "worker 实例化失败: {e:#}{}",
+                wasip2_artifact_hint(&component, &self.handles.engine)
+            )
+        })?;
         // 导出名用 `ItemName` 路径语法（接口导出是嵌套实例形态，平名恒不命中）
         let export: wasmtime::component::wit_parser::ItemName = run_export_name()
             .parse()
@@ -864,8 +955,16 @@ impl SchedulerInner {
     /// 清单校验已拒绝 `file` 带路径成分；这里与主 wasm 同款做装载期双保险——
     /// 插件目录里的符号链接仍可能把 worker wasm 指到目录外。
     fn worker_wasm_path(&self, job: &WorkerJob) -> Result<PathBuf, String> {
-        let path = job.plugin_dir.join("worker").join(&job.decl.file);
-        let inside = match (job.plugin_dir.canonicalize(), path.canonicalize()) {
+        Self::wasm_path_of(&job.plugin_dir, &job.decl)
+    }
+
+    /// `(插件包根, 声明) → worker wasm 路径`——job 执行与后台预热共用同一条判据
+    ///
+    /// 两处各写一份的后果是「预热编译的文件」与「job 执行的文件」可能分叉（预热白烧，
+    /// 且首用延迟原样存在），因此路径校验只保留这一份。
+    fn wasm_path_of(plugin_dir: &Path, decl: &WorkerDecl) -> Result<PathBuf, String> {
+        let path = plugin_dir.join("worker").join(&decl.file);
+        let inside = match (plugin_dir.canonicalize(), path.canonicalize()) {
             (Ok(root), Ok(file)) => file.starts_with(&root),
             _ => false,
         };
@@ -932,6 +1031,63 @@ impl SchedulerInner {
             .component
             .clone())
     }
+}
+
+/// 预热线程体：逐条编译声明产物，失败只记日志
+///
+/// 与 job 线程的区别是刻意的：这里不取并发位、不建 Store、不跑 guest——只把
+/// 组件编译进备忘。声明在预热途中被撤销（停用 / 重装）即收工，避免给已经不存在的
+/// 插件继续烧编译。
+fn prewarm_loop(
+    inner: Weak<SchedulerInner>,
+    plugin_id: String,
+    targets: Vec<(String, Result<PathBuf, String>)>,
+) {
+    let Some(inner) = inner.upgrade() else {
+        return;
+    };
+    let started = Instant::now();
+    let total = targets.len();
+    let mut compiled = 0usize;
+    let mut failed = 0usize;
+    for (name, target) in targets {
+        let still_declared = inner
+            .declarations
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&plugin_id);
+        if !still_declared {
+            tracing::debug!(
+                plugin_id = %plugin_id,
+                compiled,
+                processed = compiled + failed,
+                total,
+                "worker prewarm aborted: declarations revoked"
+            );
+            return;
+        }
+        match target.and_then(|path| inner.compile(&path).map(|_| ())) {
+            Ok(()) => compiled += 1,
+            Err(error) => {
+                failed += 1;
+                // 不致命：首次 submit 仍会走同一条编译路径并给出同样的失败
+                tracing::error!(
+                    plugin_id = %plugin_id,
+                    worker = %name,
+                    error = %error,
+                    "worker prewarm failed; first submit will fall back to lazy compile"
+                );
+            }
+        }
+    }
+    tracing::info!(
+        plugin_id = %plugin_id,
+        workers = total,
+        compiled,
+        failed,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "worker prewarm finished"
+    );
 }
 
 /// 终态投递线程体：串行消费投递队列；单笔投递 panic 只丢该笔并计数，不杀线程
@@ -1070,5 +1226,8 @@ impl ResourceLimiter for WorkerState {
     }
 }
 
-#[cfg(test)]
+// 用例经 `crate::test_support::setup_wasm_runtime` 取夹具：桌面面提供完整夹具，
+// 纯移动面（`test-support`）由 `bare_runtime` 提供同签名的最小夹具；零 feature
+// 形态两者都不装（`test_support` 整模块缺席），故与「任一 feature」同门控。
+#[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
 mod tests;
