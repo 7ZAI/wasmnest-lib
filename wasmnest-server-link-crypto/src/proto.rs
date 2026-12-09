@@ -1,4 +1,4 @@
-//! WasmNest 局域网链路报文加密协议核心（共享 crate）
+//! WasmNest 局域网链路报文加密协议核心（`wasmnest-server-link-crypto::proto`）
 //!
 //! 桌面端 server（`server/link_crypto.rs`）与移动端 Rust 侧（event WS 客户端）
 //! 的共同消费层，消除第三份协议实现。字节级表面与移动端 TS 实现
@@ -10,14 +10,14 @@
 //!   OKM 36B = key32 + noncePrefix4
 //! - WS 二进制帧 = [ver u8][seq u64be][ct]；文本帧信封含 seq 字段；nonce = prefix‖u64BE(seq)
 //!
-//! 本 crate 只做纯字节协议：配置域/身份落盘/过滤器接线留在桌面宿主，
-//! 运行期开关上下文由移动宿主持有。
+//! `proto` 只做纯字节协议：配置域/身份落盘/过滤器接线在本 crate 根模块，
+//! 运行期开关上下文由宿主侧持有。
 
 pub mod ws;
 
 pub use ws::{
-    derive_server_handshake, generate_ephemeral, ClientWsCrypto, Direction, ServerHandshake,
-    WsDirectionCipher, WsTextEnvelope, X25519_KEY_LEN,
+    derive_server_handshake, generate_ephemeral, ClientWsCrypto, Direction, ServerHandshake, WsDirectionCipher,
+    WsTextEnvelope, X25519_KEY_LEN,
 };
 
 use base64::Engine as _;
@@ -99,11 +99,9 @@ pub fn coded_reason(code: &'static str, detail: impl std::fmt::Display) -> Strin
 ///
 /// 返回 `None` = 不是链路加密的拒绝（其他过滤器的自由文本），调用方不猜、不下码。
 pub fn reason_code(reason: &str) -> Option<&'static str> {
-    REJECTION_CODES.into_iter().find(|code| {
-        reason
-            .strip_prefix(code)
-            .is_some_and(|rest| rest.starts_with(':'))
-    })
+    REJECTION_CODES
+        .into_iter()
+        .find(|code| reason.strip_prefix(code).is_some_and(|rest| rest.starts_with(':')))
 }
 
 /// 从 [`ERROR_HEADER`] 取值取码：只认登记值（对端自报的任意字符串不得进入错误分类）
@@ -175,12 +173,7 @@ pub(crate) fn x25519_dh(
 }
 
 /// HKDF-SHA256 单次 expand（OKM 长度 ≤ 255*32B，本协议只用 32/36B）
-pub(crate) fn hkdf_sha256(
-    salt: Option<&[u8]>,
-    ikm: &[u8],
-    info: &[u8],
-    okm_len: usize,
-) -> Result<Vec<u8>> {
+pub(crate) fn hkdf_sha256(salt: Option<&[u8]>, ikm: &[u8], info: &[u8], okm_len: usize) -> Result<Vec<u8>> {
     use hkdf::Hkdf;
     let hk = Hkdf::<Sha256>::new(salt, ikm);
     let mut okm = vec![0u8; okm_len];
@@ -243,12 +236,7 @@ const AES_KEY_LEN: usize = 32;
 const AES_NONCE_LEN: usize = 12;
 
 /// AES-256-GCM 加密（密文尾部拼 16B tag；错误信息与既有实现逐字一致）
-pub(crate) fn aes_gcm_encrypt(
-    key: &[u8],
-    nonce: &[u8],
-    plaintext: &[u8],
-    aad: Option<&[u8]>,
-) -> Result<Vec<u8>> {
+pub(crate) fn aes_gcm_encrypt(key: &[u8], nonce: &[u8], plaintext: &[u8], aad: Option<&[u8]>) -> Result<Vec<u8>> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::Aes256Gcm;
     let key_arr: [u8; AES_KEY_LEN] = key
@@ -258,27 +246,17 @@ pub(crate) fn aes_gcm_encrypt(
         .try_into()
         .map_err(|_| LinkCryptoError("aes nonce length mismatch".to_string()))?;
     let cipher = Aes256Gcm::new((&key_arr).into());
-    let payload = aad
-        .map(|a| Payload {
-            msg: plaintext,
-            aad: a,
-        })
-        .unwrap_or(Payload {
-            msg: plaintext,
-            aad: b"",
-        });
+    let payload = aad.map(|a| Payload { msg: plaintext, aad: a }).unwrap_or(Payload {
+        msg: plaintext,
+        aad: b"",
+    });
     cipher
         .encrypt((&nonce_arr).into(), payload)
         .map_err(|_| LinkCryptoError("AES-256-GCM 加密失败".to_string()))
 }
 
 /// AES-256-GCM 解密（tag 校验失败即错，fail-closed）
-pub(crate) fn aes_gcm_decrypt(
-    key: &[u8],
-    nonce: &[u8],
-    ciphertext: &[u8],
-    aad: Option<&[u8]>,
-) -> Result<Vec<u8>> {
+pub(crate) fn aes_gcm_decrypt(key: &[u8], nonce: &[u8], ciphertext: &[u8], aad: Option<&[u8]>) -> Result<Vec<u8>> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::Aes256Gcm;
     let key_arr: [u8; AES_KEY_LEN] = key
@@ -316,6 +294,7 @@ pub struct HttpEnvelope {
 }
 
 /// HTTP 双方向会话密钥（单请求作用域；与前端 `deriveHttpKeys` 逐字节一致）
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpTrafficKeys {
     /// 请求方向 AES-256-GCM 密钥
     pub request: [u8; X25519_KEY_LEN],
@@ -366,24 +345,20 @@ pub fn encrypt_http_body(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result
         n: b64_encode(&nonce_bytes),
         ct: b64_encode(&ciphertext),
     };
-    serde_json::to_vec(&envelope)
-        .map_err(|e| LinkCryptoError(format!("serialize envelope failed: {e}")))
+    serde_json::to_vec(&envelope).map_err(|e| LinkCryptoError(format!("serialize envelope failed: {e}")))
 }
 
 /// 信封 JSON 字节 → 明文（fail-closed：格式/版本/nonce 长度/GCM 校验任一失败即错）
 pub fn decrypt_http_body(key: &[u8; 32], body: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
-    let envelope: HttpEnvelope = serde_json::from_slice(body)
-        .map_err(|e| LinkCryptoError(format!("http envelope malformed: {e}")))?;
+    let envelope: HttpEnvelope =
+        serde_json::from_slice(body).map_err(|e| LinkCryptoError(format!("http envelope malformed: {e}")))?;
     if envelope.v != PROTOCOL_VERSION {
         return err(format!("unsupported envelope version {}", envelope.v));
     }
     let nonce_v = b64_decode(&envelope.n)?;
-    let nonce: [u8; AES_NONCE_LEN] = nonce_v.try_into().map_err(|v: Vec<u8>| {
-        LinkCryptoError(format!(
-            "nonce length mismatch: expected 12, got {}",
-            v.len()
-        ))
-    })?;
+    let nonce: [u8; AES_NONCE_LEN] = nonce_v
+        .try_into()
+        .map_err(|v: Vec<u8>| LinkCryptoError(format!("nonce length mismatch: expected 12, got {}", v.len())))?;
     let ciphertext = b64_decode(&envelope.ct)?;
     aes_gcm_decrypt(key, &nonce, &ciphertext, Some(aad))
 }
@@ -393,124 +368,5 @@ fn getrandom(buf: &mut [u8]) {
     rand_core::OsRng.fill_bytes(buf);
 }
 
-// ==================== 单元测试 ====================
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// HTTP 编解码往返 + 篡改拒收 + 版本拒绝
-    #[test]
-    fn http_body_roundtrip_and_tamper_rejection() {
-        let key = [7u8; 32];
-        let aad = http_aad(Direction::Inbound, "/api/sessions");
-        let sealed = encrypt_http_body(&key, b"{\"ping\":1}", &aad).unwrap();
-
-        let opened = decrypt_http_body(&key, &sealed, &aad).unwrap();
-        assert_eq!(opened, b"{\"ping\":1}");
-
-        // 篡改密文 → AEAD 失败
-        let mut tampered = sealed.clone();
-        let last = tampered.len() - 1;
-        tampered[last] ^= 0xFF;
-        assert!(decrypt_http_body(&key, &tampered, &aad).is_err());
-
-        // AAD 不匹配（换路径）→ AEAD 失败
-        let other_aad = http_aad(Direction::Inbound, "/api/configs");
-        assert!(decrypt_http_body(&key, &sealed, &other_aad).is_err());
-
-        // 版本不匹配 → 明确拒绝
-        let env: HttpEnvelope = serde_json::from_slice(&sealed).unwrap();
-        assert_eq!(env.v, PROTOCOL_VERSION);
-    }
-
-    /// 协商头解析：仅接受 "v1 <非空 ek>"
-    #[test]
-    fn negotiation_parsing_accepts_only_v1_pair() {
-        assert_eq!(
-            NEGOTIATION_VERSION_PREFIX,
-            format!("v{PROTOCOL_VERSION}"),
-            "版本前缀必须与 PROTOCOL_VERSION 同步"
-        );
-        assert_eq!(parse_negotiation("v1 QUJD"), Some("QUJD"));
-        assert_eq!(parse_negotiation("  v1   QUJD  "), Some("QUJD"));
-        assert_eq!(parse_negotiation("v2 QUJD"), None);
-        assert_eq!(parse_negotiation("v1"), None);
-        assert_eq!(parse_negotiation("v1 "), None);
-        assert_eq!(parse_negotiation(""), None);
-        assert_eq!(parse_negotiation("v1 QUJD extra"), None);
-    }
-
-    /// 指纹：SHA-256 前 16 hex 小写（跨端 pin 比对锚点）
-    #[test]
-    fn fingerprint_is_16_lowercase_hex() {
-        let fp = fingerprint_of(&[0xABu8; 32]);
-        assert_eq!(fp.len(), 16);
-        assert!(fp
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-    }
-
-    /// 拒绝码契约：前缀必须是完整码 + 冒号，不认近似词，也不把自由文本当码
-    #[test]
-    fn rejection_code_roundtrip_and_boundaries() {
-        for code in REJECTION_CODES {
-            let reason = coded_reason(code, "detail text");
-            assert!(
-                reason.starts_with(&format!("{code}: ")),
-                "格式契约: {reason}"
-            );
-            assert_eq!(reason_code(&reason), Some(code));
-        }
-
-        // 只有码没有分隔符 / 只写了前缀词 / 别的过滤器自由文本 → 一律不认
-        assert_eq!(reason_code(CODE_ENCRYPTION_REQUIRED), None);
-        assert_eq!(reason_code("encryption-required-ish: x"), None);
-        assert_eq!(
-            reason_code("Traffic filter rejected request: blocked by test"),
-            None
-        );
-        assert_eq!(reason_code(""), None);
-
-        // 头值路径：只认登记值（对端自报的任意串不得成为本地错误分类）
-        assert_eq!(
-            parse_code(CODE_ENCRYPTION_UNSUPPORTED),
-            Some(CODE_ENCRYPTION_UNSUPPORTED)
-        );
-        assert_eq!(
-            parse_code("  encryption-required\n"),
-            Some(CODE_ENCRYPTION_REQUIRED)
-        );
-        for junk in [
-            "",
-            "encryption-required-ish",
-            "ENCRYPTION-REQUIRED",
-            "whatever",
-        ] {
-            assert_eq!(parse_code(junk), None, "非登记码不得被采信: {junk:?}");
-        }
-    }
-
-    /// derive_http_keys 金样：固定向量来自真实前端 linkCrypto.ts（@noble
-    /// 实现）——断言 Rust 派生逐字节一致；带 query 的 path 与不带 query
-    /// 结果一致（wirePath 剥 query 对齐）。
-    #[test]
-    fn derive_http_keys_matches_frontend_golden() {
-        let eph_priv: [u8; X25519_KEY_LEN] = core::array::from_fn(|i| (i as u8) + 1);
-        let kd_pub: [u8; X25519_KEY_LEN] = core::array::from_fn(|i| (i as u8) + 0x21);
-        let keys = derive_http_keys(&eph_priv, &kd_pub, "/api/sessions").unwrap();
-        assert_eq!(
-            hex_encode(&keys.request),
-            "4ca4d417ecaf763ff3802caa1982fc6183c8da9d4f1f703f0b25f1fb6b2e4f74"
-        );
-        assert_eq!(
-            hex_encode(&keys.response),
-            "f19e9a951ff96ac43f568eba84da8ddbab0a856a3a378b0a01d3d28b118e5557"
-        );
-        // 剥 query：带 query 的 path 派生与不带 query 一致
-        let with_query =
-            derive_http_keys(&eph_priv, &kd_pub, "/api/sessions?offset=0&limit=10").unwrap();
-        assert_eq!(with_query.request, keys.request);
-        assert_eq!(with_query.response, keys.response);
-    }
-}
+mod tests;

@@ -8,10 +8,9 @@
 //!
 //! 字节拼接顺序是跨端兼容性表面（TS 实现金样互验钉死），不得调整。
 
-use crate::{
-    aes_gcm_decrypt, aes_gcm_encrypt, b64_decode, b64_encode, err, hkdf_sha256, ws_aad, ws_nonce,
-    x25519_dh, Result, WS_FRAME_VERSION, WS_INFO_CLIENT_TO_SERVER, WS_INFO_SERVER_TO_CLIENT,
-    WS_TRANSCRIPT_PREFIX,
+use super::{
+    aes_gcm_decrypt, aes_gcm_encrypt, b64_decode, b64_encode, err, hkdf_sha256, ws_aad, ws_nonce, x25519_dh, Result,
+    WS_FRAME_VERSION, WS_INFO_CLIENT_TO_SERVER, WS_INFO_SERVER_TO_CLIENT, WS_TRANSCRIPT_PREFIX,
 };
 
 use serde::{Deserialize, Serialize};
@@ -45,11 +44,7 @@ impl std::fmt::Debug for WsDirectionCipher {
 }
 
 /// 派生单个 WS 方向密码上下文
-fn derive_direction_cipher(
-    transcript_salt: &[u8],
-    ikm: &[u8],
-    info: &[u8],
-) -> Result<WsDirectionCipher> {
+fn derive_direction_cipher(transcript_salt: &[u8], ikm: &[u8], info: &[u8]) -> Result<WsDirectionCipher> {
     let okm = hkdf_sha256(Some(transcript_salt), ikm, info, 36)?;
     let mut key = [0u8; 32];
     key.copy_from_slice(&okm[..32]);
@@ -98,7 +93,7 @@ pub fn derive_server_handshake(
 ) -> Result<ServerHandshake> {
     let m_raw = b64_decode(m_ek_b64)?;
     let m_public: [u8; X25519_KEY_LEN] = m_raw.try_into().map_err(|v: Vec<u8>| {
-        crate::LinkCryptoError(format!(
+        super::LinkCryptoError(format!(
             "ws handshake key length mismatch: expected 32, got {}",
             v.len()
         ))
@@ -110,14 +105,8 @@ pub fn derive_server_handshake(
     ikm[..32].copy_from_slice(&eph_eph);
     ikm[32..].copy_from_slice(&auth);
 
-    let server_ek_b64 =
-        b64_encode(&x25519_dalek::PublicKey::from(StaticSecretRef(s_ephemeral_private)).to_bytes());
-    let salt = [
-        WS_TRANSCRIPT_PREFIX,
-        m_ek_b64.as_bytes(),
-        server_ek_b64.as_bytes(),
-    ]
-    .concat();
+    let server_ek_b64 = b64_encode(&x25519_dalek::PublicKey::from(StaticSecretRef(s_ephemeral_private)).to_bytes());
+    let salt = [WS_TRANSCRIPT_PREFIX, m_ek_b64.as_bytes(), server_ek_b64.as_bytes()].concat();
     let c2s = derive_direction_cipher(&salt, &ikm, WS_INFO_CLIENT_TO_SERVER)?;
     let s2c = derive_direction_cipher(&salt, &ikm, WS_INFO_SERVER_TO_CLIENT)?;
 
@@ -173,7 +162,7 @@ impl ClientWsCrypto {
     ) -> Result<Self> {
         let s_raw = b64_decode(s_ek_b64)?;
         let s_public: [u8; X25519_KEY_LEN] = s_raw.try_into().map_err(|v: Vec<u8>| {
-            crate::LinkCryptoError(format!(
+            super::LinkCryptoError(format!(
                 "ws handshake key length mismatch: expected 32, got {}",
                 v.len()
             ))
@@ -185,12 +174,7 @@ impl ClientWsCrypto {
         ikm[..32].copy_from_slice(&eph_eph);
         ikm[32..].copy_from_slice(&auth);
 
-        let salt = [
-            WS_TRANSCRIPT_PREFIX,
-            m_ek_b64.as_bytes(),
-            s_ek_b64.as_bytes(),
-        ]
-        .concat();
+        let salt = [WS_TRANSCRIPT_PREFIX, m_ek_b64.as_bytes(), s_ek_b64.as_bytes()].concat();
         let c2s = derive_direction_cipher(&salt, &ikm, WS_INFO_CLIENT_TO_SERVER)?;
         let s2c = derive_direction_cipher(&salt, &ikm, WS_INFO_SERVER_TO_CLIENT)?;
 
@@ -205,12 +189,12 @@ impl ClientWsCrypto {
     /// 加密一条出站文本帧 → 信封 JSON 字符串（推进发送序号）
     pub fn seal_text(&mut self, channel_str: &str, text: &str) -> Result<String> {
         let seq = self.send_seq;
-        let aad = ws_aad(channel_str, Direction::Inbound, crate::ORIGIN_TEXT);
+        let aad = ws_aad(channel_str, Direction::Inbound, super::ORIGIN_TEXT);
         let nonce = ws_nonce(&self.c2s.nonce_prefix, seq);
         let ciphertext = aes_gcm_encrypt(&self.c2s.key, &nonce, text.as_bytes(), Some(&aad))?;
         self.send_seq = seq
             .checked_add(1)
-            .ok_or_else(|| crate::LinkCryptoError("ws seq overflow".into()))?;
+            .ok_or_else(|| super::LinkCryptoError("ws seq overflow".into()))?;
         let envelope = WsTextEnvelope {
             v: WS_FRAME_VERSION,
             seq,
@@ -218,20 +202,20 @@ impl ClientWsCrypto {
             ct: b64_encode(&ciphertext),
         };
         serde_json::to_string(&envelope)
-            .map_err(|e| crate::LinkCryptoError(format!("serialize ws envelope failed: {e}")))
+            .map_err(|e| super::LinkCryptoError(format!("serialize ws envelope failed: {e}")))
     }
 
     /// 解密一条入站文本帧（信封 JSON → 原 JSON 字符串；严格接收序号，失败不推进）
     pub fn open_text(&mut self, channel_str: &str, body: &str) -> Result<String> {
         let envelope: WsTextEnvelope = serde_json::from_str(body)
-            .map_err(|e| crate::LinkCryptoError(format!("ws text envelope malformed: {e}")))?;
+            .map_err(|e| super::LinkCryptoError(format!("ws text envelope malformed: {e}")))?;
         if envelope.v != WS_FRAME_VERSION {
             return err(format!("unsupported ws frame version {}", envelope.v));
         }
         let nonce_v = b64_decode(&envelope.n)?;
-        let nonce: [u8; 12] = nonce_v.try_into().map_err(|v: Vec<u8>| {
-            crate::LinkCryptoError(format!("nonce length mismatch: {}", v.len()))
-        })?;
+        let nonce: [u8; 12] = nonce_v
+            .try_into()
+            .map_err(|v: Vec<u8>| super::LinkCryptoError(format!("nonce length mismatch: {}", v.len())))?;
         if envelope.seq != self.recv_seq {
             return err(format!(
                 "ws seq mismatch: expected {}, got {}",
@@ -243,30 +227,25 @@ impl ClientWsCrypto {
             &self.s2c.key,
             &nonce,
             &ciphertext,
-            Some(&ws_aad(
-                channel_str,
-                Direction::Outbound,
-                crate::ORIGIN_TEXT,
-            )),
+            Some(&ws_aad(channel_str, Direction::Outbound, super::ORIGIN_TEXT)),
         )?;
         self.recv_seq = self
             .recv_seq
             .checked_add(1)
-            .ok_or_else(|| crate::LinkCryptoError("ws seq overflow".into()))?;
-        String::from_utf8(plain)
-            .map_err(|e| crate::LinkCryptoError(format!("decrypted text not utf-8: {e}")))
+            .ok_or_else(|| super::LinkCryptoError("ws seq overflow".into()))?;
+        String::from_utf8(plain).map_err(|e| super::LinkCryptoError(format!("decrypted text not utf-8: {e}")))
     }
 
     /// 加密一条出站二进制帧（ver+seq+ct，推进发送序号）
     pub fn seal_binary(&mut self, channel_str: &str, frame: &[u8]) -> Result<Vec<u8>> {
         let seq = self.send_seq;
-        let aad = ws_aad(channel_str, Direction::Inbound, crate::ORIGIN_BINARY);
+        let aad = ws_aad(channel_str, Direction::Inbound, super::ORIGIN_BINARY);
         let nonce = ws_nonce(&self.c2s.nonce_prefix, seq);
         let ciphertext = aes_gcm_encrypt(&self.c2s.key, &nonce, frame, Some(&aad))?;
         self.send_seq = seq
             .checked_add(1)
-            .ok_or_else(|| crate::LinkCryptoError("ws seq overflow".into()))?;
-        let mut out = Vec::with_capacity(crate::WS_BINARY_HEADER_LEN + ciphertext.len());
+            .ok_or_else(|| super::LinkCryptoError("ws seq overflow".into()))?;
+        let mut out = Vec::with_capacity(super::WS_BINARY_HEADER_LEN + ciphertext.len());
         out.push(WS_FRAME_VERSION);
         out.extend_from_slice(&seq.to_be_bytes());
         out.extend_from_slice(&ciphertext);
@@ -275,7 +254,7 @@ impl ClientWsCrypto {
 
     /// 解密一条入站二进制帧（严格接收序号，失败不推进）
     pub fn open_binary(&mut self, channel_str: &str, data: &[u8]) -> Result<Vec<u8>> {
-        if data.len() < crate::WS_BINARY_HEADER_LEN {
+        if data.len() < super::WS_BINARY_HEADER_LEN {
             return err(format!("ws binary frame too short: {}", data.len()));
         }
         if data[0] != WS_FRAME_VERSION {
@@ -283,39 +262,27 @@ impl ClientWsCrypto {
         }
         let seq = u64::from_be_bytes(data[1..9].try_into().expect("seq slice is 8 bytes"));
         if seq != self.recv_seq {
-            return err(format!(
-                "ws seq mismatch: expected {}, got {}",
-                self.recv_seq, seq
-            ));
+            return err(format!("ws seq mismatch: expected {}, got {}", self.recv_seq, seq));
         }
         let nonce = ws_nonce(&self.s2c.nonce_prefix, seq);
         let plain = aes_gcm_decrypt(
             &self.s2c.key,
             &nonce,
-            &data[crate::WS_BINARY_HEADER_LEN..],
-            Some(&ws_aad(
-                channel_str,
-                Direction::Outbound,
-                crate::ORIGIN_BINARY,
-            )),
+            &data[super::WS_BINARY_HEADER_LEN..],
+            Some(&ws_aad(channel_str, Direction::Outbound, super::ORIGIN_BINARY)),
         )?;
         self.recv_seq = self
             .recv_seq
             .checked_add(1)
-            .ok_or_else(|| crate::LinkCryptoError("ws seq overflow".into()))?;
+            .ok_or_else(|| super::LinkCryptoError("ws seq overflow".into()))?;
         Ok(plain)
     }
 }
 
-// ==================== 单元测试 ====================
-
-// ==================== Tests ====================
-
-// 用例按功能拆至 `ws/tests/`（本内联模块的子模块路径由 rustc
-// 自动解析到该目录；模块树 `ws::tests::<文件>` 与内联形态等价，私有项可见性不受影响）。
 #[cfg(test)]
 mod tests {
     use super::*;
+
     // 跨分组共享的测试脚手架（子模块经 `use super::*` 可见）
 
     /// 服务端视角镜像编解码（与桌面 WsSessionCiphers 注册表逻辑一致：
@@ -341,7 +308,7 @@ mod tests {
                 &self.hs.server_to_client.key,
                 &nonce,
                 text.as_bytes(),
-                Some(&ws_aad(channel, Direction::Outbound, crate::ORIGIN_TEXT)),
+                Some(&ws_aad(channel, Direction::Outbound, crate::proto::ORIGIN_TEXT)),
             )?;
             self.send_seq += 1;
             serde_json::to_string(&WsTextEnvelope {
@@ -350,26 +317,23 @@ mod tests {
                 n: b64_encode(&nonce),
                 ct: b64_encode(&ct),
             })
-            .map_err(|e| crate::LinkCryptoError(e.to_string()))
+            .map_err(|e| crate::proto::LinkCryptoError(e.to_string()))
         }
 
         fn open_text(&mut self, channel: &str, body: &str) -> Result<String> {
             let env: WsTextEnvelope =
-                serde_json::from_str(body).map_err(|e| crate::LinkCryptoError(e.to_string()))?;
+                serde_json::from_str(body).map_err(|e| crate::proto::LinkCryptoError(e.to_string()))?;
             if env.seq != self.recv_seq {
-                return err(format!(
-                    "seq mismatch: expected {}, got {}",
-                    self.recv_seq, env.seq
-                ));
+                return err(format!("seq mismatch: expected {}, got {}", self.recv_seq, env.seq));
             }
             let plain = aes_gcm_decrypt(
                 &self.hs.client_to_server.key,
                 &b64_decode(&env.n)?,
                 &b64_decode(&env.ct)?,
-                Some(&ws_aad(channel, Direction::Inbound, crate::ORIGIN_TEXT)),
+                Some(&ws_aad(channel, Direction::Inbound, crate::proto::ORIGIN_TEXT)),
             )?;
             self.recv_seq += 1;
-            String::from_utf8(plain).map_err(|e| crate::LinkCryptoError(e.to_string()))
+            String::from_utf8(plain).map_err(|e| crate::proto::LinkCryptoError(e.to_string()))
         }
     }
     mod handshake_interop_and_frame;

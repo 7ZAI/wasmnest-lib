@@ -3,9 +3,9 @@
 //! 本 crate 是传输面与组合内核共同向下取用的**加密域**，不是传输实现。
 //! 三条断言：
 //!
-//! - **只向下取地基**：依赖清单必须含 `wasmnest-base`（错误 / 过滤链）、
-//!   `wasmnest-crypto-engine`（算法原语）与 `wasmnest-link-crypto`（字节协议）；
-//!   缺了说明实现被复制进本 crate 或清单被误删。
+//! - **只向下取地基**：依赖清单必须含 `wasmnest-base`（错误 / 过滤链）与
+//!   `wasmnest-crypto-engine`（算法原语）；协议字节面已内嵌在 `src/proto/`，
+//!   其实现不得被复制到根模块或回退成独立 crate 依赖。
 //! - **不横向认识传输面**：不得出现 `wasmnest-server-core` / `-http` /
 //!   `-websocket` / `-peer-net` / `-transport-api` 与宿主框架 / 传输栈。
 //! - **源码不回接**：不得出现传输面 crate 名、`crate::server::`、`tauri::`、
@@ -16,19 +16,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// 本 crate 源码 `.rs` 文件数下限（本锁自身不参与枚举，故只剩 lib）
-const MIN_FILES: usize = 1;
+/// 本 crate 源码 `.rs` 文件数下限（本锁自身不参与枚举）
+const MIN_FILES: usize = 2;
 
 /// 哨兵文件
-const SENTINEL_FILES: &[&str] = &["src/lib.rs"];
+const SENTINEL_FILES: &[&str] = &["src/lib.rs", "src/proto.rs"];
 
 /// 必须出现在依赖清单里的 crate
-const REQUIRED_DEPS: &[&str] = &[
-    "wasmnest-base",
-    "wasmnest-crypto-engine",
-    "wasmnest-link-crypto",
-    "rusqlite",
-];
+const REQUIRED_DEPS: &[&str] = &["wasmnest-base", "wasmnest-crypto-engine", "rusqlite"];
 
 /// 不得出现在依赖清单里的 crate（传输面 / 组合内核 / 宿主框架 / 传输栈）
 const FORBIDDEN_DEPS: &[&str] = &[
@@ -231,8 +226,8 @@ fn matching_and_manifest_parser_are_self_consistent() {
     assert_eq!(find_word_positions(src, "wasmnest_server_core").len(), 1);
     assert_eq!(find_word_positions(src, "wasmnest_server_http").len(), 0);
     // 前缀判据覆盖整个 `wasmnest_server_` 命名空间（含 `_httpx` 这类同前缀假名）；
-    // 具体黑名单由锁本体用词边界逐项判定。
-    assert_eq!(find_prefix_hits(src, &["wasmnest_server_"]).len(), 3);
+    // 具体黑名单由锁本体用词边界逐项判定。样例里 `_core` 与 `_httpx` 各一处。
+    assert_eq!(find_prefix_hits(src, &["wasmnest_server_"]).len(), 2);
 
     let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n\
                     wasmnest-base = \"1\"\n\n[dev-dependencies]\nwasmnest-server-core = \"1\"\n";

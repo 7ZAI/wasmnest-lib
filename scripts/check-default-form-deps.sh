@@ -5,7 +5,7 @@
 # 不得出现宿主框架、bundled SQLite、系统信息采集与文件监听。这是 AGENTS §3.1
 # 「默认形态 = 零 WIT / 零 SDK / 零宿主框架」的可执行面——文档承诺不成立时直接红。
 #
-# 判据二：8 个带 `common-host` 的能力域在**默认形态**下不得出现插件宿主机制
+# 判据二：7 个带 `common-host` 的能力域在**默认形态**下不得出现插件宿主机制
 # （`wasmtime` / `wit-bindgen` / `inventory` / `wasmnest-host-kit` /
 # `wasmnest-plugin-api`）——这些只在开了 `common-host` 之后才该进图。
 #
@@ -35,7 +35,6 @@ wasmnest-crypto-engine
 wasmnest-cli-engine
 wasmnest-pty-engine
 wasmnest-audio-engine
-wasmnest-stt-engine
 wasmnest-discovery-engine
 wasmnest-ws-client-engine
 wasmnest-p2p-engine
@@ -47,7 +46,6 @@ PLUGIN_FREE_CRATES="
 wasmnest-discovery-engine
 wasmnest-pty-engine
 wasmnest-audio-engine
-wasmnest-stt-engine
 wasmnest-server-http
 wasmnest-server-websocket
 wasmnest-server-peer-net
@@ -83,7 +81,6 @@ wasmnest-crypto-engine
 wasmnest-cli-engine
 wasmnest-pty-engine
 wasmnest-audio-engine
-wasmnest-stt-engine
 "
 
 fail=0

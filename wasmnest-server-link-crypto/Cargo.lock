@@ -1070,43 +1070,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasmnest-contract"
-version = "0.0.1"
-
-[[package]]
-name = "wasmnest-crypto-engine"
-version = "0.0.1"
-dependencies = [
- "aes-gcm",
- "base64",
- "chacha20poly1305",
- "hkdf",
- "rand",
- "rsa",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "x25519-dalek",
-]
-
-[[package]]
-name = "wasmnest-link-crypto"
-version = "0.0.1"
-dependencies = [
- "aes-gcm",
- "base64",
- "hkdf",
- "rand_core",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "x25519-dalek",
-]
-
-[[package]]
-name = "wasmnest-server-base"
+name = "wasmnest-base"
 version = "0.0.1"
 dependencies = [
  "anyhow",
@@ -1122,20 +1086,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmnest-contract"
+version = "0.0.1"
+
+[[package]]
+name = "wasmnest-crypto-engine"
+version = "0.0.1"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "chacha20poly1305",
+ "hkdf",
+ "rand",
+ "rsa",
+ "serde",
+ "sha2",
+ "thiserror",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "wasmnest-server-link-crypto"
 version = "0.0.1"
 dependencies = [
+ "aes-gcm",
  "base64",
  "chrono",
  "hex",
+ "hkdf",
+ "rand_core",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "thiserror",
  "tracing",
+ "wasmnest-base",
  "wasmnest-crypto-engine",
- "wasmnest-link-crypto",
- "wasmnest-server-base",
+ "x25519-dalek",
 ]
 
 [[package]]

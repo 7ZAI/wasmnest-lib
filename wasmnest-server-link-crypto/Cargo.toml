@@ -2,7 +2,7 @@
 name = "wasmnest-server-link-crypto"
 version = "0.0.1"
 license = "MIT"
-description = "WasmNest 桌面链路加密宿主域：应用策略（off / preferred / required）/ 静态 X25519 身份 / HKDF 方向派生 / 流量过滤执行，策略持久化经宿主传入的 rusqlite 连接。协议字节面在 wasmnest-link-crypto；本 crate 只承载宿主侧策略与执行"
+description = "WasmNest 链路加密域：协议字节面（HTTP 信封 / WS 握手 IKM / 二进制帧，内嵌 proto 模块）+ 宿主侧应用策略（off / preferred / required）/ 静态 X25519 身份 / HKDF 方向派生 / 流量过滤执行；策略持久化经宿主传入的 rusqlite 连接"
 authors = ["binblink"]
 edition = "2021"
 
@@ -25,11 +25,16 @@ tracing = { version = "0.1", features = ["attributes"] }
 base64 = "0.22"
 hex = "0.4"
 
+# 协议字节面：AES-256-GCM / HKDF-SHA256 / X25519 / 错误类型
+aes-gcm = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+thiserror = "1"
+
 # 中性加密原语与名称寻址注册表
 wasmnest-crypto-engine = { path = "../wasmnest-crypto-engine", version = "0.0.1" }
-
-# 链路报文加密字节协议（HTTP 信封 / WS 握手 IKM / 二进制帧）
-wasmnest-link-crypto = { path = "../wasmnest-link-crypto", version = "0.0.1" }
 
 # 共享基础（错误信封 / 过滤责任链 / 连接身份）
 wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }

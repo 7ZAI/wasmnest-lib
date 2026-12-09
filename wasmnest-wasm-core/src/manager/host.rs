@@ -629,7 +629,7 @@ impl PluginHost {
         wasm_host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());
 
         // 能力域端口装配（wasm-core 拆 lib 后）：mDNS / WS / peer-net /
-        // HTTP / audio / stt 等域的实现已迁进能力 crate，其 `impl Host for
+        // HTTP / audio 等域的实现已迁进能力 crate，其 `impl Host for
         // WasmPluginState` 经进程级端口反取宿主实现。**必须早于插件扫描**——
         // 扫描期会回调 `DomainHooks::on_manifest_load`，域钩子可能依赖本函数
         // 装入的引擎（如 audio 的 `install_hub`）；晚装会让域在装载期不可用。

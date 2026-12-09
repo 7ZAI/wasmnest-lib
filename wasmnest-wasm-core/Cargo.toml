@@ -120,8 +120,8 @@ wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
 # 2026-10-22 peer-net-dissolve：`wasmnest-peer-net` 已拆分并入
 # `wasmnest-server-peer-net`（本 crate 的 PeerCtx 消费链本就指向后者），此死依赖删除
 # 链路报文加密协议核心（link_crypto 算法）——双端共享
-# 2026-11-07 死依赖删除：本 crate 源码对 `wasmnest_link_crypto` 零引用（唯一命中是
-# `src/manifest.rs` 的一处注释）。真实消费方是 server-core 的 `link_crypto` 宿主模块
+# 2026-11-07 死依赖删除：本 crate 源码对 `wasmnest_server_link_crypto` 零引用（唯一命中是
+# `src/manifest.rs` 的一处注释）。真实消费方是 server-link-crypto 的宿主模块
 # 与双端宿主的 HTTP 代理直连——链路密文协议面不属内核机制面。
 
 # 能力模块自报（inventory::submit! / collect!）

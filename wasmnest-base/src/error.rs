@@ -207,8 +207,8 @@ impl From<anyhow::Error> for AppError {
     }
 }
 
-// 链路加密错误（`wasmnest_link_crypto::LinkCryptoError`）**不再**有 `From` impl：
-// 2026-11-08（P0）删掉 base → link-crypto 依赖边。消费方（`server-core::link_crypto`）
+// 链路加密错误（`wasmnest_server_link_crypto::LinkCryptoError`）**不再**有 `From` impl：
+// 2026-11-08（P0）删掉 base → link-crypto 依赖边。消费方（`server-link-crypto`）
 // 在边界显式映射为 `AppError::Internal(e.to_string())`，对外文案逐字不变——协议核心
 // 不属地基层依赖面（base 只做传输无关的底座，不反向背加密协议）。
 
