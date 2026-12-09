@@ -56,12 +56,14 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 
 | crate | 定位 | 形态 / WIT |
 | --- | --- | --- |
-| `wasmnest-contract` | 零依赖共享词汇：`PACKAGE*` 唯一真源 + 跨层常量（`PLUGIN_DB_*` / `DEFAULT_ERROR_CODE`） | 零依赖，`[dependencies]` 恒空 |
-| `wasmnest-wasm-core` | 插件机制整核：wasmtime 组件运行时壳 + host_api adapter + 安全闸门 + 主库 | `default = ["desktop-assembly"]`；`test-support`；`wit/core.wit` + `wit/worker.wit` |
+| `wasmnest-contract` | 契约真源（零依赖）：`PACKAGE*` 唯一真源 + 跨层常量（`PLUGIN_DB_*` / `DEFAULT_ERROR_CODE`）+ 无 Rust 实现的 OS 面 WIT 分片（剪贴板 / 通知） | 零依赖，`[dependencies]` 恒空；`wit/{clipboard,notify}.wit` |
+| `wasmnest-wasm-core` | 插件机制整核：wasmtime 组件运行时壳 + host_api adapter + 安全闸门（持久化经注入的窄仓储） | `default = ["desktop-assembly"]`；`test-support`；`wit/core.wit` + `wit/worker.wit` |
 | `wasmnest-host-kit` | 装配期内核：`WasmPluginState` / `HostModule` / 自动注册表 / limits / metrics | 无 feature；`tests/` 与 `fixtures/` 在此 |
 | `wasmnest-host-api-core` | host_api 无 WIT 域实现层：gate / storage / bus / database / log / events / fs | 无 feature |
-| `wasmnest-server-base` | server 叶子地基：错误信封 / 常量 / 端口 traits / 网络配置 / 连接身份 / 流量过滤责任链 / 指标 / 服务器状态形状 / wire | `[]`；`tauri-compat` / `mdns` / `system-info` 默认关 |
-| `wasmnest-server-core` | 跨传输内核：组合装配（`TransportFace` + actix `serve`）+ 链路加密（`link_crypto`）；生命周期 / 指标采样 / 状态查询住宿主 supervisor（平台仓） | 仍依赖 actix / rusqlite（无 sysinfo） |
+| `wasmnest-host-sqlite` | 主库 / 插件私有库**唯一** SQLite 实现：连接加固 + `schema.sql` 单一真源 + 幂等迁移（含旧授权记录形状让路/搬迁）+ KV / 授权账本 / 设置项 / 密钥 / 私有库工厂 | 无 feature；双端宿主显式装配（核心/`host-api-core` 生产树不依赖 `rusqlite`） |
+| `wasmnest-plugin-archive` | 插件安装包读取/展开唯一共享实现：zip 条目/体积上限、路径穿越与符号链接拒绝、显性错误；核心只经 `host-api-core::plugin_archive` 窄端口消费 | 无 feature；双端宿主显式装配 |
+| `wasmnest-base` | 共享基础层：错误信封 / 常量 / 端口 traits / 网络配置 / 连接身份 / 流量过滤责任链 / 指标 / 服务器状态形状 / wire；`transport` feature 装 `TransportFace` 契约 + 单面服务端启动 + 对等面门禁（原 server-transport-api / server-core 已并入） | `[]`；`tauri-compat` / `mdns` / `system-info` / `transport` 默认关 |
+| `wasmnest-server-link-crypto` | 链路加密宿主域：应用策略（off/preferred/required）/ 静态 X25519 身份 / HKDF 方向派生 / 过滤执行；协议字节面在 `wasmnest-link-crypto` | 无 feature；依赖 rusqlite（策略持久化） |
 | `wasmnest-server-http` | HTTP 传输面 + `host-http` 绑定层 | `[]+ch`；`wit/http.wit` |
 | `wasmnest-server-browser` | 浏览器渲染：导航 + 声明式 CSS 提取 + 协议 / 私网闸门 + 响应上限；浏览器进程由端后端经端口注入 | `[]+ch`；`wit/browser.wit` |
 | `wasmnest-server-websocket` | WS 传输面 + `host-websocket` 客户端域 / 服务端引擎函数 | `[]+ch`；`wit/ws.wit` |
@@ -74,12 +76,10 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 | `wasmnest-ws-client-engine` | WS 出站客户端：句柄表 / 双任务 / 心跳 / 退避重连 / 停用回收 | 无 feature；`wit/ws.wit` |
 | `wasmnest-cli-engine` | CLI 机制骨架：命令目录 / argv 解析 / 帮助补全 / 本机 IPC wire | 零内部依赖 |
 | `wasmnest-crypto-engine` | 中性加密原语 + 名称寻址注册表；自带 `CryptoError` | 零内部依赖 |
-| `wasmnest-os-contract` | OS 能力契约房（剪贴板 / 通知）：只持 WIT，零 Rust 实现；两域仍是独立 WIT 包，版本各自 bump | `wit/{clipboard,notify}.wit` |
 | `wasmnest-link-crypto` | 链路加密协议：HTTP 信封 / WS 握手 IKM / 二进制帧 | 零内部 crate 依赖 |
 | `wasmnest-relay` | 内网穿透中继守护进程：libp2p Circuit Relay v2 服务端 + 配额 / 指标 / enrollment token + `init`/`run`/`doctor`/`print-addrs`；独立 Linux 二进制 + `deploy/relay/` | 无 feature；零内部 crate 依赖；**不进任何宿主清单** |
-| `wasmnest-headless-host-probe` | 无头探针：非桌面形态引用全部能力域，钉默认形态可引用性 | 永不开 `common-host`；零 dev-deps；**不进任何宿主清单** |
 
-夹具（不入表、不发布）：`wasmnest-host-kit/fixtures/forced-link-probe`、`wasmnest-wasm-core/fixtures/{wasi-test,wasip3-test,p3-async-host-import-test}`（自持、绑 `wit/core.wit`、零 SDK）。
+夹具（不入表、不发布）：`wasmnest-host-kit/fixtures/forced-link-probe`、`wasmnest-wasm-core/fixtures/{wasi-test,wasip3-test,p3-async-host-import-test}`（自持、绑 `wit/core.wit`、零 SDK）、`wasmnest-wasm-core/fixtures/{worker-main,worker-guest,worker-host-import}`（worker 调度器夹具，按 `wasm32-wasip3` 构建——需 pinned nightly，见 `fixture_target`）。
 
 **跨仓装配（R1 兄弟布局）**：
 
@@ -103,9 +103,9 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 
 ### 2.2 契约真源与版本（改 WIT 前必读）
 
-- **包版本真源**：`wasmnest:plugin`（core import + 全部 guest 导出面）= `wasmnest-contract/src/lib.rs` 的 `PACKAGE_NAME` / `PACKAGE_VERSION` / `PACKAGE`；各域包（`wasmnest:{pty,mdns,audio,stt,peer,tunnel,http,ws,notify,clipboard}@0.0.1`）= 该域 `wit/<domain>.wit` 首行 + 本 crate 的 `WIT_PACKAGE` / `MODULE_INTERFACES` / `EXPORTS` 字面量（`inventory` 要求编译期常量、跨 crate 无 const 插值——这些副本同批改）。
+- **包版本真源**：`wasmnest:plugin`（core import + 全部 guest 导出面）= `wasmnest-contract/src/lib.rs` 的 `PACKAGE_NAME` / `PACKAGE_VERSION` / `PACKAGE`；各域包（`wasmnest:{pty,mdns,audio,stt,peer,tunnel,http,ws,notify,clipboard}@0.0.1`）= 该域 `wit/<domain>.wit` 首行 + 本 crate 的 `WIT_PACKAGE` / `MODULE_INTERFACES` / `EXPORTS` 字面量（无 Rust 实现的 clipboard / notify 分片住 `wasmnest-contract/wit/`，包身份常量在 `wasmnest-contract::clipboard` / `::notify`）（`inventory` 要求编译期常量、跨 crate 无 const 插值——这些副本同批改）。
 - **文本形状是跨语言契约**：常量必须保持 `pub const <NAME>: &str = "<值>";` 精确形态（含 `: &str`、无 macro / `env!` / `concat!`）——平台仓 node 解析器按此形状取值，改形状会静默打穿拼装与清单门禁。
-- **消费口径**：宿主只经 `wasm-core` re-export 消费契约包名 / 版本；库内零依赖共享词汇（`server-base` / `host-api-core` / `cli-engine`）可直接依赖 `wasmnest-contract`。
+- **消费口径**：宿主只经 `wasm-core` re-export 消费契约包名 / 版本；库内零依赖共享词汇（`wasmnest-base` / `host-api-core` / `cli-engine`）可直接依赖 `wasmnest-contract`。
 - **WIT 分片**：`wasm-core/wit/core.wit`（**内核唯一合法绑定**，只收机制必需面）+ `wasm-core/wit/worker.wit`（worker world，零宿主 import，一期不进 compose）+ 各域 `wit/<domain>.wit`（域自持，`world cap-<domain>`）+ 端 cap（平台仓 `wit-src/cap-*.wit`）。本仓不做 union world；端组合在平台仓 `compose.json`。
 - **bump 政策**：改哪个包 bump 哪个包（函数级追加 → patch；interface 增删 / 签名变 → minor）。`wasmnest:plugin` 改动 = 全部插件产物重建；域包改动只牵连真正 import 它的 app（平台 `compat.witPackages` 逐包校验）。
 - **bump 流程**（缺一步断链）：
@@ -115,7 +115,7 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
   4. 重建受影响插件产物（版本进 import 名，宿主与 guest 不等即实例化失败）。
 - **改 WIT 不动实现，改实现不动契约**；契约是跨端 wire 面——移动端不跟演桌面破坏性接口，新增能力走端 cap 或双端功能级交集，不往 `core.wit` 塞端专属面。
 - **权限词汇**真源 = `wasm-core/src/permission.rs`（`PERMISSION_VOCABULARY` / `VALID_PERMISSIONS` / `PERMISSION_API_MAP`）；平台生成物由 `pnpm run gen:permissions` 重出，**禁止手抄**，不得自造词汇。
-- **主库 schema** 真源 = `wasm-core/src/db/schema.sql`（5 张机制表）；迁移必须幂等且失败显性。
+- **主库 schema** 真源 = `wasmnest-host-sqlite/src/schema.sql`（5 张机制表）；迁移必须幂等且失败显性。
 
 ### 2.3 wire 自持副本（改之前先确认「这是不是契约同步」）
 
@@ -123,7 +123,7 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 
 | 副本 | 平台 SDK 真源（`plugin-sdk-desktop/rust/src/…`；移动域同理） |
 | --- | --- |
-| `wasmnest-server-base/src/wire.rs` | `lib.rs`（`BusMessage`） |
+| `wasmnest-base/src/wire.rs` | `lib.rs`（`BusMessage`） |
 | `wasmnest-server-http/src/wire.rs` | `types.rs` + `permission.rs` |
 | `wasmnest-server-websocket/src/wire.rs` | `host/ws.rs` + `types.rs` + `permission.rs` + `host/bus.rs` |
 | `wasmnest-server-peer-net/src/wire.rs` | `permission.rs` |
@@ -142,7 +142,7 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 | 锁 | 钉住什么 |
 | --- | --- |
 | 本仓 `wasm-core/src/crate_boundary_lock.rs` | `SPLIT_CRATES` 登记表（单一事实源）+ 边合法性；新增 / 改名 / 移出改这一处 |
-| 本仓 `*/src/{dependency_direction_lock,boundary_lock}.rs` | server 传输面 / peer-net / host-api-core / ws-client-engine：只向下、零横向、零回接宿主 |
+| 本仓 `*/src/{dependency_direction_lock,boundary_lock}.rs` | server 传输面（http / websocket）/ transport-api / link-crypto / peer-net / host-api-core / ws-client-engine：只向下、零横向、零回接宿主 |
 | 本仓 `wasm-core/tests/platform_reference_registry_lock.rs` | 仓根全文零平台仓目录名（唯二豁免见 §0） |
 | 平台仓 `capability_crates_unit_tests_only.rs` | 治理 crate 根无 `tests/` / `benches/` / `examples/` 与内部 dev-deps（豁免 `wasmnest-host-kit` + 已登记的 `platform_reference_registry_lock.rs`） |
 | 平台仓 `capability_crates_no_product_ids.rs` | 能力 crate 生产代码零产品插件 id / 零退役宿主面词汇（`SCANNED_CRATES` 登记；wasm-core 暂不在面内，§8） |
@@ -161,28 +161,30 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 带 `common-host` 的 8 个 crate：`wasmnest-{discovery,pty,audio,stt}-engine` + `wasmnest-server-{http,websocket,peer-net,browser}`。
 
 - **默认形态 = 纯引擎 + 端口**：零 WIT / 零 SDK / 零 wasmtime / 零宿主框架（Tauri、actix）/ 零 bundled SQLite / 零系统信息与文件监听——任何宿主可直接引用。
-- **例外**：`server-http` / `-websocket` / `-core` 与 `wasm-core` 不在此承诺内（默认树仍有 actix / rusqlite；wasm-core 带 Tauri / actix / rusqlite）——不得描述为「任何宿主可直接引用」。
-- **判据**：`sh scripts/check-default-form-deps.sh --offline`（CI 不带 `--offline`）覆盖 10 个宿主无关 crate（server-base / crypto / cli / pty / audio / stt / discovery / ws-client / p2p / server-browser），命中 `tauri` / `actix*` / `rusqlite` / `sysinfo` / `notify` / `inotify` 即红（按 crate 名 token 精确匹配，别用裸 grep——路径含 `tauriProject`）。
+- **例外**：`server-http` / `-websocket` 与 `wasmnest-base` 的 `transport` feature 不在此承诺内（默认树含 actix）；`server-link-crypto` 依赖 rusqlite（链路加密策略持久化）。**`wasm-core` 生产树已零具体提供者**（tauri / actix / rusqlite / reqwest / notify / zip / server-* 全清零），仅保留 Windows 目标下 `app_cli` 的 `windows-sys`（跨端 CLI PATH 原语，由 `provider_boundary_lock` 审计钉住）。
+- **判据**：`sh scripts/check-default-form-deps.sh --offline`（CI 不带 `--offline`）覆盖 10 个宿主无关 crate（base / crypto / cli / pty / audio / stt / discovery / ws-client / p2p / server-browser）命中 `tauri` / `actix*` / `rusqlite` / `sysinfo` / `notify` / `inotify` 即红，并对 8 个 `common-host` 能力域另判「默认树无 `wasmtime` / `wit-bindgen` / `inventory` / `wasmnest-host-kit` / `wasmnest-plugin-api`」（按 crate 名 token 精确匹配，别用裸 grep——路径含 `tauriProject`）。
 - **`common-host` 才装配** `bindgen!` / `HostModule` 自报 / `inventory::submit!` / `impl Host`；开 feature 后 ABI / WIT / 权限位 / 事件形状 / 注册零变化（装配桌面 WIT 依赖，不是行为分叉）。
 - 平台边经端口 trait 注入；**端口缺席 fail-visible**；引擎里不写 `#[cfg]` 端分支、不自建平台判断。
-- **无头探针门禁**：永不开 `common-host`；`cargo tree -e normal` 出现 `wasmtime` / `wit-bindgen` / `inventory` / `wasmnest-host-kit` / `wasmnest-plugin-api` 即违规。
+- **默认形态门禁不占 crate**：8 个 `common-host` 能力域与其余宿主无关 crate 同由 `scripts/check-default-form-deps.sh` 判——前者另禁 `wasmtime` / `wit-bindgen` / `inventory` / `wasmnest-host-kit` / `wasmnest-plugin-api`（桌面绑定面回流默认树即红）。不设「无头探针」crate：锁的可执行面住脚本，不靠新增 crate 承载。
 - 新增域 WIT：`world cap-<domain>` + `inventory` 自报，`CAPABILITY` / `FORWARD_PREFIX` / `EXPORTS` 三层命名一致 + 自洽漂移单测。
 
 ### 3.2 机制内核三件套
 
 - **`host-kit`（装配期）**：只装机制——实例状态（含 WASI 槽）、`HostModule` 契约、自动注册表、生命周期钩子、端口装配自报、路由词汇、limits / metrics。**crate 内禁止产品名词**（判据 `registry.rs::product_noun_violations`）。
-- **`host-api-core`（运行期实现层）**：只收「不依赖 WIT bindgen trait / 任何一端独有类型」的机制语义；每域两层 = 本 crate 实现 + 端 adapter。准入由 `src/boundary_lock.rs` 钉：只允许机制级依赖（`serde_json` / `tracing` / `rusqlite` 等），禁 SDK / wasm-core / `tauri` / `tokio`。`config` / `http` 已判定不抽，不要「顺手统一」。
+- **`host-api-core`（运行期实现层）**：只收「不依赖 WIT bindgen trait / 任何一端独有类型」的机制语义；每域两层 = 本 crate 实现 + 端 adapter。准入由 `src/boundary_lock.rs` 钉：只允许机制级依赖（`serde_json` / `tracing` / `wasmnest-contract` 等；T09 起不含 `rusqlite`），禁 SDK / wasm-core / `tauri` / `tokio`。`config` / `http` 已判定不抽，不要「顺手统一」。
 - **`wasm-core`（运行期整核，单形态）**：`manager/`（加载 / 生命周期 / 实例调用 / 任务 / 热重载）、`manager/runtime/`（运行时壳 + **唯一合法 core 绑定** `core_binding.rs`）、`host_api/`、`security/`、`db/`、`test_support*`。
   - 无 common / bare 之分：端差异经 `HostModule` 自报、`GuestEventDispatcher`、`AbiPolicy` / `HostFactsPort` 注入——内核零端名、零端 `#[cfg]`。
   - `desktop-assembly`（默认开）= 桌面装配面；移动宿主 `default-features = false`。`test-support` = 测试面，不随生产发布。
-  - **能力域依赖边**：`wasmnest-server-{websocket,http,peer-net}` 是**可选**依赖，只随 `desktop-assembly` / `test-support` 进图（移动形态零 actix / 零 `server-core`）。三条曾把依赖拽成无条件的消费边都已中立化：ws 帧投递走 `server-base::ports::EndpointFrameSink`（能力域 `plugin_binding::endpoint_frame_sink` 适配、降级计数在 `server-base::ws_frame`）；`PeerCtxProvider` 与 `HttpUnitExecutor` 随 `desktop-assembly` 门控。**新增内核侧能力域引用前先看这条**——内核只认 `server-base` 的中立端口 / 值类型，不认能力域端口 trait。
+  - **能力域依赖边**：核心对 `wasmnest-server-{websocket,http,peer-net}` **零编译依赖**（T03/T10–T14 已清零；T13 摘 peer 上下文后四形态棘轮为空）。ws 帧投递走 `wasmnest-base::ports::EndpointFrameSink`（降级计数在 `wasmnest-base::ws_frame`）；HTTP 执行器、WS 端点登记与 peer 上下文全部住宿主，经 `UnitExecutor` / `DomainHooks` / 中立端口接入。**新增内核侧能力域引用前先看这条**——内核只认 `wasmnest-base` 的中立端口 / 值类型。
   - **加 `bindgen!` / `impl … Host` 前先停下**：唯一合法绑定是 `core_binding.rs`；`runtime.rs` / `runtime/component.rs` 不得出现 `bindgen!` 与 `wasmnest::plugin::` 路径（移动纯净性锁判据 2）。
   - WASI 双端同源、常编译、默认全开，开 / 关由运行期 `CoreConfig::wasi` 定——不要用 feature 表达端差异。
 
 ### 3.3 server 分层
 
-- **`server-base` = 叶子地基**：改它的依赖面影响全仓。默认依赖树只依赖 `wasmnest-contract`；`tauri` / `mdns-sd` / `sysinfo` / `local-ip-address` 全 optional 且 feature 默认关（`tauri-compat` / `mdns` / `system-info`）。桌面宿主**显式**开启，不靠传递 feature 合并；不开时在边界显式 `map_err`。过滤责任链 / 指标 / 服务器状态形状等**纯机制**模块也在这里（零 actix / 零 SQLite），供各面与宿主共用。
-- **`server-core` = 跨传输内核**（组合装配 `TransportFace` + actix `serve`，链路加密 `link_crypto`）。它不是「传输无关」：actix / rusqlite 仍在默认树；服务器生命周期（启停 / mDNS 广播 / 指标采样 / 状态查询）住宿主 supervisor，经 `base::ports` 的 lifecycle / status 端口与传输面交互，本 crate 不含 sysinfo。http / ws 只向下依赖它，彼此零横向 import，也不得反向认识宿主（各自 `dependency_direction_lock.rs` 双向钉死）。
+- **`wasmnest-base` = 共享基础层（叶子）**：改它的依赖面影响全仓。默认依赖树只依赖 `wasmnest-contract`；`tauri` / `mdns-sd` / `sysinfo` / `local-ip-address` / `actix-*` 全 optional 且 feature 默认关（`tauri-compat` / `mdns` / `system-info` / `transport`）。桌面宿主**显式**开启，不靠传递 feature 合并；不开时在边界显式 `map_err`。过滤责任链 / 指标 / 服务器状态形状等**纯机制**模块也在这里（默认形态零 actix / 零 SQLite），供各面与宿主共用。
+- **`transport` feature = 传输面组合契约 + 启动器**：`TransportFace`（路由装配 + 可选 app 级中间件链）与 `transport::serve_face`（**一条 face 一个 Actix 实例、一个自己的端口**）/ `serve_peer_face_on`（对等面的 loopback 多面入口）同住基底。传输面（http / websocket）与桌面宿主组合根显式开启本 feature——不再有只为契约或锁存在的薄壳 crate。
+- **`server-link-crypto` = 链路加密宿主域**：应用策略（off / preferred / required）/ 静态 X25519 身份 / HKDF 方向派生 / 过滤执行；策略持久化经宿主传入的 rusqlite 连接。协议字节面在 `wasmnest-link-crypto`；本 crate 不依赖任何传输面或组合层。
+- **端口独立**：HTTP 面（`NetworkConfig::port`）与 WebSocket 面（`NetworkConfig::ws_port`）**各自监听自己的端口、各自一套 `ServerHandle`**；任一面起不来即启动失败，不存在「HTTP 起来了、WS 静默缺席」。对等面（隧道 `kind=http` 后端）是唯一的多 face 组合：一个 loopback 入口同时装配两面，保持隧道单入口语义。服务器生命周期（启停 / mDNS 广播 / 指标采样 / 状态查询）住宿主 supervisor，经 `base::ports` 的 lifecycle / status 端口与传输面交互。http / ws 只向下依赖 `base`（含 `transport`）/ `link-crypto`，彼此零横向 import，也不反向认识宿主（各自 `dependency_direction_lock.rs` 双向钉死）。
 - **`server-peer-net` = 引擎域**（不过 actix 组合 / 过滤链 / 链路加密）：只向下依赖 base + `wasmnest-p2p-engine`；清单不得含 core / http / websocket / discovery-engine（mDNS 句柄经 `MdnsPort` 以纯值注入）。产品业务（传输任务 / 策略 / 历史 / 共享根 / 浏览编排）在 file-transfer 插件，本 crate 只留引擎原语与生命周期。
 - 改依赖方向 = 改边界锁判据：**锁与清单一起改，先说明不变量为何改变**。
 
@@ -194,7 +196,7 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 - **audio-engine**：采集机制只有四件事——设备枚举 / 会话生命周期 / PCM 归一（目标采样率 + 声道 → 交错 S16LE）/ 有界帧环游标拉取 + 电平；**不做** VAD / 分段 / 编码 / 降噪 / 回放 / 事件面（ASR 编排归应用仓）。采集线程零阻塞（回调只「归一 + 追加环」），锁序只能 `stream` → `runtime` 且**绝不在持 `runtime` 锁时 Drop 后端流**（cpal drop 会等回调）；`cpal` 只经 `backend-cpal`（默认关）进图，后端可替换（`CaptureBackend` trait）。
 - **stt-engine**：本地 ASR 机制只有四件事——模型目录（固定 catalog / SHA-256 / 镜像前缀）/ PCM 会话（16 kHz 单声道 S16LE）/ 异步任务 / 模型下载与导入；**不做** VAD / 容器解码 / 供应商路由 / 回退 / 文本落库（语音→文字的编排归应用仓）。whisper 后端只经 `backend-whisper`、HTTP 下载只经 `model-download`（均默认关），默认形态零原生依赖；删除模型前必须先让后端释放模型缓存（内存映射持有文件句柄）。
 - **ws-client-engine**：`host-websocket` 客户端 5 原语 + 停用回收；平台差（权限门 / 投递 / 后台任务 / jwt 代发 / 退避）全经 `WsClientPorts` 注入；生产清单零内部依赖。
-- **os-contract（clipboard / notify）**：契约房，只持 WIT、零 Rust 实现；**crate 合并 ≠ 包合并**（`wasmnest:clipboard` / `wasmnest:notify` 各自独立 bump，`wit/` 下分片仍是双端 `caps.*` 直指的真源）；平台不支持项**静默忽略**（写死在契约文档），实现端不得改成报错。
+- **`wasmnest-contract` 的 OS 契约分片（clipboard / notify）**：只持 WIT、零 Rust 实现；**crate 合并 ≠ 包合并**（`wasmnest:clipboard` / `wasmnest:notify` 各自独立 bump，`wit/` 下分片仍是双端 `caps.*` 直指的真源）；平台不支持项**静默忽略**（写死在契约文档），实现端不得改成报错。
 - **cli-engine**：CLI 机制骨架；零内部依赖（只 contract + serde）；`WireError` 是纯 wire 类型，宿主错误 → 语义码映射住宿主侧。
 - **peer-net `base/`**：重装即新身份（与设备身份刻意分离）；指纹即身份（`node_id = hex(SHA-256(raw ed25519 key))`，PeerId 经 `identity_bridge` 互验）；未信任拨入停应用层确认闸门；`_wasmnest-peer._tcp.local.` 与旧 `_wasmnest._tcp` 完全独立。
 - **wasmnest-link-crypto**：只做纯字节协议（配置域 / 身份落盘 / 过滤器接线留宿主）；常量与算法**是协议兼容性表面**，与移动 TS 实现逐字节一致——改常量 = 跨端破坏性变更，先读头注。
@@ -243,12 +245,13 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 | 改动面 | 必跑 |
 | --- | --- |
 | 任一 crate 代码 | 该 crate `cargo test --offline`（含 wasm-core，§4.2 的克隆障碍已消除） |
-| 默认形态 / 依赖 / feature | `sh scripts/check-default-form-deps.sh --offline`（CI 不带 `--offline`）；探针形态另跑下方代码块 |
+| 默认形态 / 依赖 / feature | `sh scripts/check-default-form-deps.sh --offline`（CI 不带 `--offline`）；判据一（宿主框架 / 重依赖）+ 判据二（8 个 `common-host` 域无插件宿主机制）同脚本 |
+| server 分层依赖方向 | 对应 crate 的 `dependency_direction_lock.rs` + 平台 `server/crate_boundary_lock.rs`（`ALLOWED_DOWNWARD_EDGES` / `REQUIRED_DOWNWARD_EDGES` / 宿主清单） |
 | WIT / 契约版本 | §2.2 四步（compose → `check:wit` → manifest 指纹 + packages → 重建产物） |
 | wire 副本 | `wire_drift_locks`（逐字比对全绿） |
 | 权限词汇 | `permission_vocabulary_lock` + SDK 生成物重出 |
 | discovery browse / 守护 | `mdns_browse_singleton_lock` |
-| db/schema | 本 crate 幂等迁移用例 + 移动 `kernel_schema_single_truth_lock` |
+| db/schema | `wasmnest-host-sqlite` 幂等迁移用例 + 移动 `kernel_schema_single_truth_lock` |
 | wasm-core 形态 / 绑定面 | 本 crate 测试 + 移动 `mobile_wasm_core_purity_lock` + 整核结构锁 |
 | host-kit / 注册面 | host-kit 测试（含 `forced_link*`）+ 平台 `host_module_desc_noun_lock`（双端） |
 | crate 根 `tests/` / dev-deps / 新增能力 crate | `capability_crates_unit_tests_only` / `capability_crates_no_product_ids` |
@@ -256,9 +259,7 @@ wasm-core（运行期：运行时壳 + core 绑定 + host_api adapter，消费 h
 | crate 增删改名 | §5 对应行 + `cargo metadata` 确认无重复能力 crate（两份 = 类型同一性断裂） |
 
 ```bash
-cd wasmnest-headless-host-probe
-cargo tree --offline -e normal | grep -E 'wasmtime|wit-bindgen|inventory|wasmnest-host-kit'   # 期望无输出
-cargo tree --offline -e normal -i wasmnest-plugin-api                                        # 期望「did not match」
+sh scripts/check-default-form-deps.sh --offline   # 宿主无关 crate + 8 个 common-host 域的默认树判据
 ```
 
 > 跨仓锁依赖 R1 同场布局或 `WASMNEST_PLATFORM_ROOT`（解析见测试仓 `tests/common/repo_paths.rs`）。**迁移期口径：不逐项跑全量回归**——按改动面跑针对性单测 + 相关锁，收口后统一全量。
@@ -292,13 +293,13 @@ cargo tree --offline -e normal -i wasmnest-plugin-api                           
 | WIT / 契约包版本 | §2.2 + `wasmnest-contract/src/lib.rs` + `wit/core.wit` / 域 WIT；版本字面量 + 平台 `compose-wit.mjs --all` / `check:wit` / `check:manifest --print-hash` + 重建产物 |
 | 权限词汇 | `wasm-core/src/permission.rs`（真源）→ 平台 `pnpm run gen:permissions` → 测试仓 `permission_vocabulary_lock`；同步 §2.3 副本权限常量 |
 | wire 词汇 / 事件名 / topic | §2.3；先确认真源（平台 SDK），逐字同步副本，跑 `wire_drift_locks`；不改定义块内注释 |
-| 主库 schema / 迁移 | `wasm-core/src/db/{schema.sql,database.rs}`；平台移动 `kernel_schema_single_truth_lock`；禁止手改生产库、禁止宿主自持 DDL |
+| 主库 schema / 迁移 | `wasmnest-host-sqlite/src/{schema.sql,database.rs}`；平台移动 `kernel_schema_single_truth_lock`；禁止手改生产库、禁止宿主自持 DDL |
 | host_api 机制语义 | `wasmnest-host-api-core` 对应域 + `src/boundary_lock.rs` + 头注「域进度」；adapter 改动看两端消费面 |
 | wasm-core 机制 / 运行时 / 安全闸门 | `wasm-core/src/lib.rs` 头注 + `manager/runtime/{core_binding,wasi}` + `security/`；先确认绑定面不回流（§3.2）；移动 `mobile_wasm_core_purity_lock` |
 | 能力域原语 / 引擎 | 对应 crate 头注 + `plugin_binding/` + 端口 trait；`default` 与 `common-host` 两形态都要能编译；discovery 另跑 `mdns_browse_singleton_lock` |
 | host-kit 注册面 / 描述符 / 路由词汇 | `host-kit/src/{module,registry,route,assembly}.rs` + `tests/forced_link*.rs` + 平台 `host_module_desc_noun_lock`（双端） |
-| server 分层依赖方向 | §3.3 + 对应 `dependency_direction_lock.rs` + `crate_boundary_lock.rs` 的 `SPLIT_CRATES` / `ALLOWED_*`；清单与锁同批改 |
-| 新增 / 改名 / 删除 crate | §3.5 三问 → 目录 = 包名 → 本仓 `SPLIT_CRATES` 登记（纯契约 / 夹具类不登记，§6.3）→ 平台 `SCANNED_CRATES` + 宿主 `Cargo.toml` / `common-host` + `compose.json`（若持 WIT）+ 强制引用 → 属默认形态则加进无头探针 → 平台 manifest tag |
+| server 分层依赖方向 | §3.3 + 对应 `dependency_direction_lock.rs` + `crate_boundary_lock.rs` 的 `SPLIT_CRATES` / `ALLOWED_*`；新 crate 同批登记 `SCANNED_CRATES` / `L2_LIB_CRATES` 与宿主清单 |
+| 新增 / 改名 / 删除 crate | §3.5 三问 → 目录 = 包名 → 本仓 `SPLIT_CRATES` 登记（纯契约 / 夹具类不登记，§6.3）→ 平台 `SCANNED_CRATES` + 宿主 `Cargo.toml` / `common-host` + `compose.json`（若持 WIT）+ 强制引用 → 属默认形态则登记进 `check-default-form-deps.sh` → 平台 manifest tag |
 | 依赖版本 / 新增依赖 | 各 crate `Cargo.toml` 注释（双端锁步：wasmtime 48、inventory 0.3.24；wasm-core 的 `reqwest` 必须 `default-features = false`，防 Android 拉 openssl-sys）；机制级依赖白名单（§3.2）；跑该 crate 测试 + 边界锁 |
 | 增加 crates.io 依赖 / 升级 | 先问用户；`Cargo.lock` 随改随提交（§4.4） |
 | 发版 / 钉指针 | §4.5；未经授权不改平台仓 |
@@ -319,10 +320,9 @@ cargo tree --offline -e normal -i wasmnest-plugin-api                           
 
 ### 6.2 依赖与边界
 
-- 生产 `[dependencies]` 只允许机制级依赖；`dev-dependencies` 不得新增内部 crate 边（唯一豁免 `wasmnest-host-kit` 的强制链接探针）。
+- 生产 `[dependencies]` 只允许机制级依赖；`dev-dependencies` 不得新增内部 crate 边。两处已登记豁免：`wasmnest-host-kit`（强制链接探针）与 `wasmnest-host-sqlite`（`wasm-core` 的端口探针必须在**真实** SQLite 上验证授权策略 / 记录容量 / 批次回滚 / 迁移语义——内存替身证明不了 `ATOMIC`、唯一约束与单语句尾部行为）。dev 边不进 `cargo tree -e normal`，生产形态仍零 SQLite。
 - 禁止用 `#[cfg(end)]` / feature 表达端差异（端事实经 `HostFactsPort` / `AbiPolicy` / 端口注入）。
 - 不允许旁路：不得用 `[patch]` / 本地重导出 / 复制源码绕过边界锁。
-- `wasmnest-headless-host-probe` 不进任何宿主依赖清单、不登记 `SPLIT_CRATES`。
 
 ### 6.3 契约与版本
 
@@ -330,7 +330,7 @@ cargo tree --offline -e normal -i wasmnest-plugin-api                           
 - `wasmnest-contract` **不登记 `SPLIT_CRATES`**：该表同时驱动「宿主清单声明全部拆分产物」，登记会要求宿主直连契约 crate；而宿主只允许经 `wasm-core` re-export 消费。库内零依赖词汇 crate 可直接依赖它。
 - `wasmnest-cli-engine` **不登记 `SPLIT_CRATES`**：消费方是平台仓 CLI / 无头 bin（尚未实施），不是宿主 bin 本体。新增 crate 按此判据复核，不要反复讨论。
 - WIT 变更必须 bump + 重拼 + 重建产物（§2.2）；禁止手改平台端生成物 `rust/wit/`。
-- 权限词汇不得自造；主库 DDL 只在 `db/schema.sql`；迁移必须幂等且失败显性。
+- 权限词汇不得自造；主库 DDL 只在 `wasmnest-host-sqlite/src/schema.sql`；迁移必须幂等且失败显性。
 
 ### 6.4 测试
 
