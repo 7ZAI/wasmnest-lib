@@ -1,6 +1,6 @@
 //! 宿主端口：能力域与宿主之间**唯一**的边界
 //!
-//! ## 设计依据（`wasmnest-server-base::ports` 先例）
+//! ## 设计依据（`wasmnest-base::ports` 先例）
 //!
 //! 消费方（本 crate）声明端口，宿主实现。本 crate **不依赖 tauri、不依赖宿主
 //! bin crate**，因此移动端将来要复用时只需换一个端口实现。

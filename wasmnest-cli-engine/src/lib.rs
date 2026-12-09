@@ -16,7 +16,7 @@
 //!   不新增 guest 契约（一期零契约变更）；
 //! - 零 wasm / 零 tokio / 零端装配依赖：`cargo tree` 出现 wasmtime / wit-bindgen /
 //!   inventory / wasmnest-host-kit 即违规（受无头探针默认形态门禁长期钉住）；
-//! - 内部依赖仅 server-base（错误信封），且关 `tauri-compat`；
+//! - 内部依赖仅 wasmnest-base（错误信封），且关 `tauri-compat`；
 //! - 内建命令表是**词汇真源**，但「哪些操作需要人审」的策略表住装配侧 handler——
 //!   目录里的确认标记只是帮助呈现用的声明镜像。
 //!

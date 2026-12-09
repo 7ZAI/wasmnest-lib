@@ -16,7 +16,7 @@ default = []
 # 宿主 WIT 绑定层（bindgen!/HostModule/inventory::submit!/impl Host）；
 # 语义 = 装配 WIT 依赖，行为与开 feature 前逐字不变
 # （ABI / WIT / 权限位 / 载荷形状 / inventory 注册零变化）。
-common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
+common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:inventory"]
 
 [dependencies]
 # 提取脚本的参数序列化与脚本返回值解析（选择器经 JSON 转义后注入页面脚本）
@@ -36,7 +36,7 @@ tracing = { version = "0.1", features = ["attributes"] }
 wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.1.0" }
 
 # WIT 契约绑定（`bindgen!` 在 src/lib.rs，本 crate 自带 provider 侧生成）
-wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
+# WIT 绑定生成（`bindgen!` 由 `wasmtime::component` 再导出，本 crate 无需直接依赖 wit-bindgen）
 
 # `Linker` / `HasSelf` / `add_to_linker::<S,D>` 的宿主侧类型与函数；
 # 版本随双端宿主锁版

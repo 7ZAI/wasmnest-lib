@@ -9,22 +9,22 @@
 //! `WS_EVENT_PATH` 归 WS 面（`wasmnest-server-websocket` 的 `routes.rs`）——端点常量不留在
 //! 组合物里，避免「内核知道具体路由」的错觉。
 //!
-//! 依赖方向：本文件只**向下**依赖 `wasmnest-server-core` 与系统常量，
+//! 依赖方向：本文件只**向下**依赖 `wasmnest-server-link-crypto` 与系统常量，
 //! 与 `websocket` 面零横向 import（由边界锁固定）。
 
 use actix_web::{web, HttpResponse};
 use serde_json::json;
 
 use crate::controllers::plugin_controller;
-use wasmnest_server_base::constants::API_HEALTH_PATH;
+use wasmnest_base::constants::API_HEALTH_PATH;
 
 /// 健康检查端点 — 移动端 WS 连接前探测桌面端是否可达
 async fn health_check() -> HttpResponse {
     // 状态真源住宿主 supervisor，经只读端口取快照；无头 / 单测无端口时取
     // 保守默认值（stopped / 默认端口），与既有「无 supervisor 全局」语义一致
-    let status_info = match wasmnest_server_base::ports::get() {
+    let status_info = match wasmnest_base::ports::get() {
         Some(ports) => ports.status.status_info().await,
-        None => wasmnest_server_base::status::ServerStatusInfo::default(),
+        None => wasmnest_base::status::ServerStatusInfo::default(),
     };
     HttpResponse::Ok().json(json!({
         "status": "ok",
@@ -33,10 +33,10 @@ async fn health_check() -> HttpResponse {
         // 链路加密过滤器是否在链上（2026-11-04）：移动端据此决定是否为**应用发起**
         // 的 HTTP 加信封。对端全 off 时链上没有过滤器，加信封只会被 fail-visible
         // 400；这里只暴露布尔能力位，不暴露应用策略/清单。
-        "linkCryptoActive": wasmnest_server_core::link_crypto::filter_active(),
+        "linkCryptoActive": wasmnest_server_link_crypto::filter_active(),
         // 应用策略快照（未登记的应用不出现 = off）：只读、非机密；移动端据此决定
         // 是否为**该应用**发起的 HTTP 加信封（off = 不要求，保持明文）。
-        "linkCryptoPolicies": wasmnest_server_core::link_crypto::app_policy_snapshot(),
+        "linkCryptoPolicies": wasmnest_server_link_crypto::app_policy_snapshot(),
     }))
 }
 
@@ -79,7 +79,7 @@ async fn serve_static_file(path: web::Path<String>) -> HttpResponse {
     };
     // 宿主壳注入的 PluginInvoker 端口；无端口（无头/测试上下文）→ 插件面不可判定
     // → 保守 404（与既有「无 AppContext → false」同语义）
-    let activated = match wasmnest_server_base::ports::get() {
+    let activated = match wasmnest_base::ports::get() {
         Some(ports) => ports.plugin_invoker.is_activated(&host_match.entry.owner).await,
         None => false,
     };
@@ -88,7 +88,7 @@ async fn serve_static_file(path: web::Path<String>) -> HttpResponse {
     }
 
     // 宿主壳注入的 PathsPort；无端口（无头/测试上下文无 AppHandle）→ 视为无静态资产
-    let data_dir = match wasmnest_server_base::ports::get() {
+    let data_dir = match wasmnest_base::ports::get() {
         Some(ports) => match ports.paths.app_data_dir() {
             Ok(dir) => dir,
             Err(e) => {

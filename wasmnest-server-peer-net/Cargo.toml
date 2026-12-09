@@ -17,7 +17,7 @@ default = []
 # （桌面 / 移动）同开此 feature——`Host` impl 与能力模块自报都住 lib，宿主只注入
 # 平台差异端口。语义 = 装配 WIT 依赖，行为与开 feature 前逐字不变
 # （ABI / WIT / 权限位 / 事件形状 / inventory 注册零变化）。
-common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
+common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:inventory"]
 
 # 内网穿透：把引擎的 Circuit Relay v2 客户端（预留 / 释放）透给宿主。
 # 默认关闭，宿主按端显式开启（桌面 / 移动 P1 都需要；无头测试保持默认形态）。
@@ -47,7 +47,7 @@ anyhow = "1"
 # 基础层（AppError/Result、常量、错误边界 spawn、端口 traits 与全局注册表）。
 # `mdns` feature：本引擎必需 `MdnsPort` / `MdnsTypeSubscription`（发现守护接入与
 # 类型中枢订阅）——base 自 2026-11-08 起默认不编译 mdns-sd / flume，消费方显式开启。
-wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.0.1", features = ["mdns"] }
+wasmnest-base = { path = "../wasmnest-base", version = "0.0.1", features = ["mdns"] }
 
 # libp2p 机制引擎（P1 传输栈换轨）：swarm 生命周期 / 准入闸门 / 具名流协议。
 # 本 crate 只做「连接 → 流」的线协议适配；引擎零内部依赖（crate 内 boundary_lock）。
@@ -71,11 +71,9 @@ hex = "0.4"
 # 主版本与两端宿主一致（均为 1.x），宿主 map_err 时错误链兼容
 thiserror = "1"
 
-# 虚拟网卡过滤的接口枚举（两端宿主均已有 0.6，无版本漂移）
-local-ip-address = "0.6"
-
 # 传输模式判定：接口子网（含 netmask）与接口名分类（蜂窝 / Wi-Fi / 以太）
-# ——`local-ip-address` 不暴露前缀长度，故直接依赖其底层 if-addrs（Android 走 getifaddrs）
+# ——接口枚举直接用底层 if-addrs（`local-ip-address` 不暴露前缀长度，已不参与依赖图；
+# Android 走 getifaddrs）
 if-addrs = "0.15"
 
 # 可信对端元数据时间戳（added_at）；两端宿主均已有 0.4，无版本漂移
@@ -105,7 +103,7 @@ wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = 
 # 不是 `Host` trait + `add_to_linker`），能力 crate 要自己装配就必须跑 provider 侧
 # `bindgen!`。两侧生成的是同名但**不同类型**的 trait，故宿主必须同时删掉自己的
 # peer `Host` impl（否则同一 interface 被注册两次 → 装配期 `defined twice`）。
-wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
+# WIT 绑定生成（`bindgen!` 由 `wasmtime::component` 再导出，本 crate 无需直接依赖 wit-bindgen）
 
 # `Linker` / `HasSelf` / `add_to_linker::<S,D>` 的宿主侧类型与函数；
 # 版本随两端宿主锁版

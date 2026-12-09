@@ -5,7 +5,7 @@
 
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use std::collections::HashMap;
-use wasmnest_server_base::face::RequestFace;
+use wasmnest_base::face::RequestFace;
 
 use crate::wire::EndpointAuth;
 
@@ -241,7 +241,7 @@ pub(crate) async fn forward_to_plugin(owner: &str, req: &PluginHttpRequest<'_>) 
     let request_args = build_plugin_http_args(req);
     // 宿主壳注入的 PluginInvoker 端口：无端口（无头/单测上下文）即插件面
     // 不可达 → 显性报错（与「插件未激活」同 fail-visible 语义，不静默透传）
-    let Some(ports) = wasmnest_server_base::ports::get() else {
+    let Some(ports) = wasmnest_base::ports::get() else {
         return HttpResponse::Ok().json(ApiResponse::<()>::error(
             CODE_INVALID_REQUEST,
             "Plugin endpoint unavailable: no runtime context",
@@ -332,7 +332,7 @@ pub async fn plugin_http_endpoint(
     // 检查插件是否已激活：未激活 → 未激活错误响应（fail-closed，不把请求交给
     // 不存在的插件；宿主壳注入的 PluginInvoker 端口，无端口（无头/单测）→ 无从
     // 判定 → 视为未激活）
-    let Some(ports) = wasmnest_server_base::ports::get() else {
+    let Some(ports) = wasmnest_base::ports::get() else {
         return HttpResponse::Ok().json(ApiResponse::<()>::error(
             CODE_PLUGIN_AUTH_FAILED,
             &format!("Plugin {} is not activated (no runtime context)", plugin_id),
@@ -432,7 +432,7 @@ pub async fn plugin_http_endpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmnest_server_base::identity::AuthenticatedIdentity;
+    use wasmnest_base::identity::AuthenticatedIdentity;
 
     #[test]
     fn plugin_http_status_accepts_valid_codes() {

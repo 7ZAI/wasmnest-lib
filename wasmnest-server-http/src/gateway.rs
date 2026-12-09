@@ -175,7 +175,7 @@ where
     let verified = device.is_some();
     // 无端口（无头 / 库级测试 / 初始化中间态）= 插件面不可判定 → 交回链条，
     // 绝不凭注册表就把请求递给不存在的插件
-    let decision = match wasmnest_server_base::ports::get() {
+    let decision = match wasmnest_base::ports::get() {
         None => GatewayDecision::PassThrough,
         Some(ports) => {
             let activated = ports.plugin_invoker.is_activated(&entry.owner).await;

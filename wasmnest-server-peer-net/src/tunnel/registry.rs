@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use wasmnest_server_base::face::{PeerFaceResolver, RequestFace};
+use wasmnest_base::face::{PeerFaceResolver, RequestFace};
 
 use crate::base::identity::NodeId;
 use crate::tunnel::{Result, TunnelError, CODE_NOT_MATCHED};

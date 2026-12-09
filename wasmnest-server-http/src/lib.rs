@@ -4,11 +4,15 @@
 //! 插件代理控制器（`controllers`）、请求/响应 DTO 契约锚点（`dtos`）、中间件链
 //! （`middleware`）与路由装配（`routes`：两个公开端点 + `/api` scope 及其 `wrap` 链）。
 //!
-//! 依赖方向（不变量 I2）：本 crate 只**向下**依赖 `wasmnest-server-core`（组合装配
-//! 契约 `TransportFace` / 链路加密）与 `wasmnest-server-base`（错误/常量/端口 traits/
-//! 过滤链/指标/服务器状态形状），与 `wasmnest-server-websocket` 之间零横向 import（I1）。
+//! 依赖方向（不变量 I2）：本 crate 只**向下**依赖 `wasmnest-base`（错误/常量/端口
+//! traits/过滤链/指标/服务器状态形状 + `transport` feature 的 `TransportFace`
+//! 契约）与链路加密域 `wasmnest-server-link-crypto`；与 `wasmnest-server-websocket`
+//! 之间零横向 import（I1），与宿主组合装配层之间也无依赖——面不再经内核取能力。
 //!
-//! **不依赖宿主 crate**：面内所有「要宿主做的事」经 `wasmnest_server_base::ports::get()`
+//! **端口独立**：本面由宿主经 `wasmnest_base::transport::serve_face` 启在自己的
+//! 监听端口上，WebSocket 面另有自己的端口——两面不共用 `HttpServer`。
+//!
+//! **不依赖宿主 crate**：面内所有「要宿主做的事」经 `wasmnest_base::ports::get()`
 //! 取注入的端口实现——`PluginInvoker`（转发插件 `_http_endpoint` / 激活判定）、
 //! `AuthCenter`（连接裁决）、`PathsPort`（应用数据目录）。端口缺席（无头 / 单测）时
 //! 各点按其自身语义 fail-visible，不静默降级成「无数据」。
@@ -39,7 +43,7 @@ pub mod dtos;
 pub mod face;
 pub mod gateway;
 pub mod middleware;
-pub mod peer_face;
+
 pub mod plugin_binding;
 pub mod registry;
 pub mod routes;
@@ -47,6 +51,9 @@ pub mod wire;
 
 pub use face::HttpTransportFace;
 pub use routes::configure_routes;
+
+#[cfg(test)]
+mod dependency_direction_lock;
 
 // ==================== 契约包身份（WIT 按包拆分） ====================
 

@@ -57,11 +57,11 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 #[cfg(feature = "common-host")]
 use wasmnest_host_kit::{HostModule, HostModuleDesc, ModuleEntry, WasmPluginState};
-use wasmnest_server_base::constants::{
+use wasmnest_base::constants::{
     PLUGIN_WS_CONNECT_TIMEOUT_SECS, PLUGIN_WS_ENDPOINT_PATH_MAX_LEN, PLUGIN_WS_MAX_CONNS_PER_PLUGIN,
     PLUGIN_WS_MAX_MESSAGE_BYTES, PLUGIN_WS_SEND_QUEUE_CAPACITY,
 };
-use wasmnest_server_base::error_boundary::spawn_with_error_boundary;
+use wasmnest_base::error_boundary::spawn_with_error_boundary;
 #[cfg(feature = "common-host")]
 use wasmtime::component::{bindgen, Linker};
 
@@ -126,7 +126,7 @@ struct ClientEntry {
 /// 全局连接表（句柄 → 连接；句柄带 owner，回收只碰本人）
 static CLIENTS: LazyLock<Mutex<HashMap<String, ClientEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-// 降级计数 / 告警标记的持有者已上移地基层（`wasmnest_server_base::ws_frame`，
+// 降级计数 / 告警标记的持有者已上移地基层（`wasmnest_base::ws_frame`，
 // issue #17）：内核的总线插座与本源函数结算同一套语义，两处共用一份计数。
 
 // ==================== 配置 ====================
@@ -527,6 +527,38 @@ pub fn ws_send_binary_to_client(
     })
 }
 
+/// 向端点指定客户端发二进制帧（**同步非阻塞**，宿主进程内搬运热路径）
+///
+/// 权限门与端点属主仲裁与 [`ws_send_binary_to_client`] 完全相同；差别只在传输面
+/// 不走异步桥——出站队列满立即返回错误，由搬运方退避重试。
+pub fn ws_try_send_binary_to_client(
+    ports: &Arc<dyn WsPorts>,
+    plugin_id: &str,
+    endpoint_id: &str,
+    client_id: &str,
+    payload: &[u8],
+) -> Result<(), String> {
+    if !ports.check_permission(plugin_id, PERMISSION_WS_SERVER, "host_websocket_send_binary_to_client") {
+        return Err(denied_server());
+    }
+    owned_endpoint(endpoint_id, plugin_id)?;
+    WsSessionRegistry::global().try_send_binary_to_endpoint_client(endpoint_id, client_id, payload.to_vec())
+}
+
+/// 客户端是否仍在该端点名下在线（同步；attach 前置校验）
+pub fn ws_is_endpoint_client(
+    ports: &Arc<dyn WsPorts>,
+    plugin_id: &str,
+    endpoint_id: &str,
+    client_id: &str,
+) -> Result<bool, String> {
+    if !ports.check_permission(plugin_id, PERMISSION_WS_SERVER, "host_pty_stream_attach") {
+        return Err(denied_server());
+    }
+    owned_endpoint(endpoint_id, plugin_id)?;
+    Ok(WsSessionRegistry::global().is_endpoint_client_now(endpoint_id, client_id))
+}
+
 /// 向端点全部客户端广播文本帧 → 成功入队客户端数
 ///
 /// 部分失败不回滚（失败明细记 debug，成功数供调用方判定）
@@ -778,7 +810,7 @@ pub fn purge_for_plugin(plugin_id: &str, ports: &Arc<dyn WsPorts>) -> usize {
     }
 
     // 降级计数/告警标记随属主回收，避免插件重载后残留旧计数（计数本体在地基层）
-    wasmnest_server_base::ws_frame::clear(plugin_id);
+    wasmnest_base::ws_frame::clear(plugin_id);
     if purged > 0 {
         tracing::info!(plugin_id = %plugin_id, connections = purged, "ws plugin resources purged");
     }
@@ -982,8 +1014,8 @@ pub async fn deliver_endpoint_frame(
 ///
 /// 内核的总线插座 `HostBusPort` 要在 `BusPort::deliver_endpoint_frame` 里回灌端点帧，
 /// 但它不能持有本域端口类型（那会把 `wasmnest-server-websocket` 拽成内核的无条件
-/// 依赖——移动端解析图因此传递拉入 actix/rusqlite）。`server-base` 里的
-/// [`wasmnest_server_base::ports::EndpointFrameSink`] 只表达「投一帧到某端点对端」
+/// 依赖——移动端解析图因此传递拉入 actix/rusqlite）。`wasmnest-base` 里的
+/// [`wasmnest_base::ports::EndpointFrameSink`] 只表达「投一帧到某端点对端」
 /// 这一件事，适配器**留在能力域**（降级语义与丢弃计数是域内知识）。
 ///
 /// 端宿主装配总线端口时这样注入：
@@ -1001,7 +1033,7 @@ pub async fn deliver_endpoint_frame(
 ///
 /// 降级语义与 [`deliver_endpoint_frame`] 逐字一致：未导出 → 丢弃 + 首次 warn +
 /// 计数；投递器未注入 → 只记 debug；投递失败 → error 日志由本域统一落。
-pub fn endpoint_frame_sink(ports: Arc<dyn WsPorts>) -> Arc<dyn wasmnest_server_base::ports::EndpointFrameSink> {
+pub fn endpoint_frame_sink(ports: Arc<dyn WsPorts>) -> Arc<dyn wasmnest_base::ports::EndpointFrameSink> {
     Arc::new(WsEndpointFrameSink { ports })
 }
 
@@ -1010,7 +1042,7 @@ struct WsEndpointFrameSink {
     ports: Arc<dyn WsPorts>,
 }
 
-impl wasmnest_server_base::ports::EndpointFrameSink for WsEndpointFrameSink {
+impl wasmnest_base::ports::EndpointFrameSink for WsEndpointFrameSink {
     fn deliver_endpoint_frame(&self, owner: &str, endpoint_id: &str, client_id: &str, kind: &str, payload: Vec<u8>) {
         let ports = Arc::clone(&self.ports);
         let owner = owner.to_string();
@@ -1028,7 +1060,7 @@ impl wasmnest_server_base::ports::EndpointFrameSink for WsEndpointFrameSink {
 /// 宿主投递器未注入（无头/测试的中间态）→ 仅记 debug，不计数也不 panic；
 /// 插件未导出 `events-ws` → 降级（丢弃 + 首次 warn + 计数，宿主不缓存）。
 ///
-/// 降级动作本体在 `wasmnest_server_base::ws_frame::settle`（issue #17：内核的
+/// 降级动作本体在 `wasmnest_base::ws_frame::settle`（issue #17：内核的
 /// 总线插座也结算同一套语义，两边必须共用一份计数与一份告警去重标记）。
 async fn dispatch_frame(
     ports: &Arc<dyn WsPorts>,
@@ -1039,14 +1071,14 @@ async fn dispatch_frame(
 ) {
     let label = target.label();
     let outcome = ports.dispatch_frame(plugin_id, target, kind, payload);
-    wasmnest_server_base::ws_frame::settle(plugin_id, &label, outcome);
+    wasmnest_base::ws_frame::settle(plugin_id, &label, outcome);
 }
 
 /// 未导出 `events-ws` 的丢弃记录 / 计数（**唯一实现**在地基层，见模块文档）
 ///
 /// 再导出保持既有路径（`plugin_binding::{record_dropped_frame, dropped_frame_count}`）
 /// 与既有诊断面不动。
-pub use wasmnest_server_base::ws_frame::{dropped_frame_count, record_dropped_frame};
+pub use wasmnest_base::ws_frame::{dropped_frame_count, record_dropped_frame};
 
 /// 发布状态事件到插件消息总线（发送者 = `"host"`；订阅侧按精确 topic 分发）
 ///
@@ -1170,6 +1202,7 @@ fn on_plugin_purge(plugin_id: &str) {
 pub static HOOKS: wasmnest_host_kit::DomainHooks = wasmnest_host_kit::DomainHooks {
     name: MODULE_NAME,
     on_manifest_load: None,
+    on_plugin_activate: None,
     on_plugin_purge: Some(on_plugin_purge),
 };
 

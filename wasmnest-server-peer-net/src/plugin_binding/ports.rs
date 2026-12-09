@@ -87,7 +87,7 @@ pub trait PeerPorts: Send + Sync + 'static {
     ///
     /// `None` = 无头 / 测试装配，绑定层退化为直接调引擎（不记账）并落一条
     /// `warn` 说明「无租约装配」。生产桌面 / 移动必须返回 `Some`（有装配锁）。
-    fn service_registry(&self) -> Option<Arc<wasmnest_server_base::service::ServiceRegistry>> {
+    fn service_registry(&self) -> Option<Arc<wasmnest_base::service::ServiceRegistry>> {
         None
     }
 }

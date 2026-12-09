@@ -1,0 +1,9 @@
+# Rust 代码格式化配置（rustfmt）
+edition = "2021"
+
+# 与 server 面既有代码一致：120 列，避免搬移 / 新增文件触发整片重排。
+max_width = 120
+
+use_small_heuristics = "Default"
+reorder_imports = true
+reorder_modules = true

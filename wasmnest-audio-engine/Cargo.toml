@@ -16,7 +16,7 @@ default = []
 # 桌面宿主 WIT 绑定层（bindgen!/HostModule/inventory::submit!/impl Host）；
 # 语义 = 装配桌面 WIT 依赖，行为与开 feature 前逐字不变
 # （ABI / WIT / 权限位 / 句柄形状 / inventory 注册零变化）。
-common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
+common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:inventory"]
 
 # cpal 跨平台采集后端（四端同一套 API：ALSA / WASAPI / CoreAudio / AAudio）。
 # **默认关**：它是 native 依赖（Linux 需 libasound2-dev，Android 需 NDK 链 libaaudio），
@@ -53,10 +53,8 @@ cpal = { version = "0.18", default-features = false, optional = true }
 # 机制内核：插件实例状态（`add_to_linker::<S,D>` 的单态 S 必须在本 crate 可命名）
 wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.1.0" }
 
-# WIT 契约绑定（`bindgen!` 在 src/plugin_binding.rs，本 crate 自带 provider 侧生成）
-wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
-
 # `Linker` / `HasSelf` / `add_to_linker::<S,D>` 的宿主侧类型与函数；版本随两端宿主锁版
+# （`bindgen!` 由 `wasmtime::component` 再导出，本 crate 不需要直接依赖 wit-bindgen）
 wasmtime = { version = "48", features = ["component-model"], optional = true }
 
 # 能力模块自报（`inventory::submit!` 展开为 linker-section 静态提交）

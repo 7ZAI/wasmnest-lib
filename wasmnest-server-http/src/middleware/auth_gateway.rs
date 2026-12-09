@@ -28,7 +28,7 @@ use actix_web::middleware::Next;
 use actix_web::{Error, HttpMessage, HttpResponse};
 use serde_json::json;
 
-use wasmnest_server_base::identity::AuthenticatedIdentity;
+use wasmnest_base::identity::AuthenticatedIdentity;
 
 /// 从 request extensions 提取认证中心交回的连接身份
 ///
@@ -64,7 +64,7 @@ pub fn authenticate_with_center(req: &actix_web::dev::ServiceRequest) -> Option<
 fn authenticate(token: &str) -> Option<AuthenticatedIdentity> {
     // 宿主壳注入的 AuthCenter 端口：无端口（无头/单测）即无中心可问 → None
     // （生产运行期不存在此路径，与既有「无端口注册表 → 跳过」分支同语义）
-    let Some(ports) = wasmnest_server_base::ports::get() else {
+    let Some(ports) = wasmnest_base::ports::get() else {
         return None;
     };
     match ports.auth_center.enforce_connection_policy(token) {

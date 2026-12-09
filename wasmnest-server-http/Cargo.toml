@@ -16,13 +16,13 @@ default = []
 # 桌面宿主 WIT 绑定层（bindgen!/HostModule/inventory::submit!/impl Host）；
 # 语义 = 装配桌面 WIT 依赖，行为与开 feature 前逐字不变
 # （ABI / WIT / 权限位 / 事件形状 / inventory 注册零变化）。
-common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
+common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:inventory"]
 
 [dependencies]
 # Actix Web（HTTP 路由 + 中间件 + 测试 harness）
 actix-web = "4"
 
-# TransportFace::wrap 的 BoxService 装箱契约（类型与 wasmnest-server-core 同源）
+# TransportFace::wrap 的 BoxService 装箱契约（类型与 wasmnest-base::transport 同源）
 actix-service = "2"
 
 # 异步（背景图端点 tokio::fs；测试 harness）
@@ -42,11 +42,14 @@ futures-util = "0.3"
 # 桌面 SDK wasmnest-plugin-api 不再被本 crate 依赖。
 # 基础层（AppError/Result、常量、NetworkConfig、端口 traits 与全局注册表、
 # 流量过滤链 TrafficFilterChain/Direction/FilterContext/TrafficChannel、指标、
-# 服务器状态形状）
-wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.0.1" }
+# 服务器状态形状）+ `transport` feature 的传输面组合契约（TransportFace）。
+# `transport` 显式开启：face 契约与 Actix 服务端启动同住基底，本面不再依赖第二层薄壳。
+wasmnest-base = { path = "../wasmnest-base", version = "0.0.1", features = ["transport"] }
 
-# 内核层（组合装配契约 TransportFace、链路加密 NEGOTIATION_HEADER）
-wasmnest-server-core = { path = "../wasmnest-server-core", version = "0.0.1" }
+# 链路加密域（策略 / 过滤器 / NEGOTIATION_HEADER）。
+# 传输面的共享下层，不是另一个传输面：http 与 websocket 都直接依赖它，
+# 彼此之间仍零横向 import。
+wasmnest-server-link-crypto = { path = "../wasmnest-server-link-crypto", version = "0.0.1" }
 
 # ==================== 插件绑定层（host-http 能力域） ====================
 # 全部 optional：只随 `common-host` feature 进编译图（能力域脱绑 P1）——
@@ -59,7 +62,7 @@ wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = 
 # 模块是 **guest 视角**（import 是调用函数，不是 `Host` trait + `add_to_linker`），
 # 能力 crate 要自己装配就必须跑 provider 侧 `bindgen!`。两侧生成的 `Host` trait
 # **同名但不同类型**，故宿主必须同时删掉自己的 http `Host` impl（否则重复注册）。
-wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
+# WIT 绑定生成（`bindgen!` 由 `wasmtime::component` 再导出，本 crate 无需直接依赖 wit-bindgen）
 
 # `Linker` / `HasSelf` / `add_to_linker::<S,D>` 的宿主侧类型与函数；
 # 版本随两端宿主锁版

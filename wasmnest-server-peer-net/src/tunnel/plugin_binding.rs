@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use wasmnest_p2p_engine::probe::{ProbeError, ProbeReport};
 use wasmnest_p2p_engine::Multiaddr;
-use wasmnest_server_base::service::ServiceRegistry;
+use wasmnest_base::service::ServiceRegistry;
 
 use crate::tunnel::frame::TunnelKind;
 use crate::tunnel::manager::{TunnelConfig, TunnelManager};

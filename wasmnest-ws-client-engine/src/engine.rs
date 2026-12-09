@@ -69,7 +69,7 @@ const STATE_CLOSED: u8 = 2;
 /// 单插件并发连接数上限（超限时 [`connect`] 直接 `Err`，无任何副作用）
 ///
 /// **跨端已知差异（待裁决）**：桌面 `host-websocket` 客户端域消费
-/// `wasmnest_server_base::constants::PLUGIN_WS_MAX_CONNS_PER_PLUGIN = 32`，本引擎
+/// `wasmnest_base::constants::PLUGIN_WS_MAX_CONNS_PER_PLUGIN = 32`，本引擎
 /// （移动端）/ 同一 `host-websocket` 契约取 8。两侧不是同一份实现，差异未在契约
 /// 层登记；收紧或对齐需产品裁决（见 2026-11-09 审核 ws-client #1）。
 const MAX_CONNS_PER_PLUGIN: usize = 8;

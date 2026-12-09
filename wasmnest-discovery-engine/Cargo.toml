@@ -18,7 +18,7 @@ default = []
 # （桌面 / 移动）同开此 feature——`Host` impl 与能力模块自报都住 lib，宿主只注入
 # 平台差异端口。语义 = 装配 WIT 依赖，行为与开 feature 前逐字不变
 # （ABI / WIT / 权限位 / 事件形状 / inventory 注册零变化）。
-common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
+common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:inventory"]
 
 [dependencies]
 # 虚拟网卡过滤的接口枚举（共享守护初始化一次；mDNS 机制随守护归位本 crate，
@@ -52,7 +52,7 @@ wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = 
 # **guest 视角**（import 是调用函数，不是 `Host` trait + `add_to_linker`），
 # 能力 crate 要自己装配就必须跑 provider 侧 `bindgen!`。两侧生成的是同名但
 # **不同类型**的 trait，故宿主必须同时删掉自己的 mdns `Host` impl（否则重复注册）。
-wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
+# WIT 绑定生成（`bindgen!` 由 `wasmtime::component` 再导出，本 crate 无需直接依赖 wit-bindgen）
 
 # `Linker` / `HasSelf` / `add_to_linker::<S,D>` 的宿主侧类型与函数；
 # 版本随两端宿主锁版

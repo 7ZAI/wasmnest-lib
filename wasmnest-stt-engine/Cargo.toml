@@ -14,7 +14,7 @@ publish = false
 default = []
 
 # 桌面宿主 WIT 绑定层（bindgen!/HostModule/inventory::submit!/impl Host）
-common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:wit-bindgen", "dep:inventory"]
+common-host = ["dep:wasmnest-host-kit", "dep:wasmtime", "dep:inventory"]
 
 # whisper.cpp 后端（GGML 模型，CPU/GPU 由 whisper-rs 的编译期特性决定）
 # **默认关**：它是 native 依赖（C++ 工具链 + cmake），开在默认树上会让
@@ -55,7 +55,7 @@ sha2 = "0.10"
 # 全部 optional：只随 `common-host` feature 进编译图——
 # 无 feature 时 `cargo tree` 不出现以下 crate（纯引擎形态）。
 wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.1.0" }
-wit-bindgen = { version = "=0.60.0", features = ["macros"], optional = true }
+# WIT 绑定生成（`bindgen!` 由 `wasmtime::component` 再导出，本 crate 无需直接依赖 wit-bindgen）
 wasmtime = { version = "48", features = ["component-model"], optional = true }
 inventory = { version = "0.3", optional = true }
 

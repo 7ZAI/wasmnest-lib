@@ -9,7 +9,7 @@
 //! 一个握手端点；旧路径请求得到宿主通用 404，不提供 alias 或 fallback
 //! （结构锁：路由字符串只允许出现在迁移说明/测试反例）。
 //!
-//! 依赖方向：本文件只**向下**依赖 `wasmnest-server-core` 与系统常量，
+//! 依赖方向：本文件只**向下**依赖 `wasmnest-server-link-crypto` 与系统常量，
 //! 与 `http` 面零横向 import（由边界锁固定）。
 
 use actix_web::{web, Error, HttpMessage, HttpRequest, HttpResponse};
@@ -18,15 +18,15 @@ use actix_web_actors::ws as actix_ws;
 use crate::channel::plugin::PluginChannel;
 use crate::conn::{ConnSpec, WsConnBase};
 use crate::registry::WsSessionRegistry;
-use wasmnest_server_base::constants::PLACEHOLDER_PEER_ADDR;
-use wasmnest_server_base::face::RequestFace;
+use wasmnest_base::constants::PLACEHOLDER_PEER_ADDR;
+use wasmnest_base::face::RequestFace;
 
 /// 配对窗口不放行任何 WS 升级：配对端点只有 HTTP 的 `/api/auth/*`
 /// 这一面。peer 面标记由 listener 注入，终端端点仍按端点档位要求 JWT。
 fn pairing_ws_upgrade_allowed(face: &RequestFace) -> bool {
     !face.is_pairing()
 }
-use wasmnest_server_core::link_crypto::{
+use wasmnest_server_link_crypto::{
     app_policy, coded_reason, derive_ws_session_ciphers, is_loopback_peer, parse_negotiation, ws_register_ciphers,
     ws_remove_ciphers, EncryptionPolicy, CODE_ENCRYPTION_REQUIRED, CODE_ENCRYPTION_UNSUPPORTED, ERROR_HEADER,
     NEGOTIATION_HEADER, PROTOCOL_VERSION, WS_POLICY_HEADER,
@@ -54,9 +54,9 @@ fn reject_crypto(code: &'static str, detail: String) -> HttpResponse {
 pub fn ws_frame_limit() -> usize {
     // 宿主壳经 ConfigPort 注入（拆 lib 后 ws 面不反向引用宿主 AppConfig）；
     // 无端口（无头/单测）取缺省值
-    let config = match wasmnest_server_base::ports::get() {
+    let config = match wasmnest_base::ports::get() {
         Some(ports) => ports.config.network(),
-        None => wasmnest_server_base::config::NetworkConfig::default(),
+        None => wasmnest_base::config::NetworkConfig::default(),
     };
     std::cmp::max(
         config.ws_max_frame_size_kb * 1024,
@@ -301,7 +301,7 @@ fn parse_ws_offer(req: &HttpRequest) -> Result<Option<String>, String> {
 fn negotiate_ws_offer(
     policy: EncryptionPolicy,
     offer: Option<&str>,
-) -> Result<Option<wasmnest_server_core::link_crypto::WsHandshake>, String> {
+) -> Result<Option<wasmnest_server_link_crypto::WsHandshake>, String> {
     let Some(ek_b64) = offer else {
         return Ok(None);
     };
@@ -322,7 +322,7 @@ mod tests {
 
     fn ready_identity() {
         let dir = tempfile::tempdir().expect("tempdir");
-        wasmnest_server_core::link_crypto::init_identity(dir.path()).expect("link identity");
+        wasmnest_server_link_crypto::init_identity(dir.path()).expect("link identity");
     }
 
     #[test]
@@ -384,9 +384,9 @@ mod tests {
         let _guard = LINK_CRYPTO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ready_identity();
 
-        let (private, public) = wasmnest_server_core::link_crypto::generate_ephemeral();
+        let (private, public) = wasmnest_server_link_crypto::generate_ephemeral();
         let _ = private;
-        let ek_b64 = wasmnest_server_core::link_crypto::b64_encode(&public);
+        let ek_b64 = wasmnest_server_link_crypto::b64_encode(&public);
 
         for policy in [EncryptionPolicy::Preferred, EncryptionPolicy::Required] {
             let handshake = negotiate_ws_offer(policy, Some(&ek_b64))
@@ -413,7 +413,7 @@ async fn endpoint_owner_activated(plugin_id: &str) -> bool {
     // 宿主壳注入的 PluginInvoker 端口：无端口（无头/单测上下文）→ 无从判定 →
     // 放行（端点本身只可能由运行中的插件注册，端点表存在性已是最强证据；
     // 停用流程会 purge_for_plugin 回收端点，本闸门只是防御性兜底）
-    let Some(ports) = wasmnest_server_base::ports::get() else {
+    let Some(ports) = wasmnest_base::ports::get() else {
         return true;
     };
     ports.plugin_invoker.is_activated(plugin_id).await

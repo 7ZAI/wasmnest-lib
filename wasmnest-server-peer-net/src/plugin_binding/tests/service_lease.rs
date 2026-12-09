@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmnest_server_base::service::{ScopedService, ServiceRegistry};
+use wasmnest_base::service::{ScopedService, ServiceRegistry};
 
 use crate::plugin_binding::ports::{BoxedBlocked, PeerPorts, HEADLESS_UNAVAILABLE};
 

@@ -214,7 +214,7 @@ async fn http_fetch_oversized_response_rejected() {
     disable_proxy_for_loopback();
     let addr = spawn_mock_server(vec![
         0u8;
-        wasmnest_server_base::constants::PLUGIN_HTTP_RESPONSE_BODY_LIMIT_BYTES
+        wasmnest_base::constants::PLUGIN_HTTP_RESPONSE_BODY_LIMIT_BYTES
             + 1
     ])
     .await;

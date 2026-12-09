@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 use wasmnest_p2p_engine::error::{DialCause, P2pError};
 use wasmnest_p2p_engine::relay::{RelayEndpoint, RelayState};
 use wasmnest_p2p_engine::Multiaddr;
-use wasmnest_server_base::face::PeerFaceResolver;
+use wasmnest_base::face::PeerFaceResolver;
 
 use crate::base::identity::NodeId;
 use crate::tunnel::client::{ClientConnector, TunnelStreamOpener};

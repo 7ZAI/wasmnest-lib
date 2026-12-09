@@ -8,7 +8,7 @@
 //! 各自独立的守护进程——mDNS 基础能力服务收敛后，守护句柄
 //! 由宿主壳经 `MdnsPort` 端口层**注入**本模块（[`spawn_peer_mdns_daemon`] 的
 //! `daemon` 参数），本模块不再自建 `ServiceDaemon`（端口 trait 定义见
-//! `wasmnest-server-base` 的 `MdnsPort`）。因此「多实例共存」不是本模块可依赖的
+//! `wasmnest-base` 的 `MdnsPort`）。因此「多实例共存」不是本模块可依赖的
 //! 性质：新增发现服务必须走同一个共享守护，否则会出现两个守护争抢同一组播端口。
 //! 本模块不触碰旧链路与 file_service announce（冻结区）。
 //!

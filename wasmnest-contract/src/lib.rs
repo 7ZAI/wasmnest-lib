@@ -69,7 +69,7 @@ pub const WORKER_INTERFACE: &str = "worker";
 
 // ==================== 跨层共享词汇（零依赖护栏常量） ====================
 //
-// 这些常量原本住在能力域实现 crate（`host-api-core::database` / `server-base::error`），
+// 这些常量原本住在能力域实现 crate（`host-api-core::database` / `wasmnest-base::error`），
 // 迫使「只想要一个护栏数值」的叶子地基与中性 crate 反向依赖实现层。它们既不含机制
 // 实现也不含平台判断，只是**跨层共享词汇**，故真源归位本 crate（零依赖，任何层可
 // 直接依赖）；旧路径以 `pub use` 保留，下游零改动。
@@ -95,8 +95,112 @@ pub const PLUGIN_DB_EXECUTE_BATCH_MAX_STATEMENTS: usize = 64;
 /// 未显式映射的错误统一兜底到的语义码（默认兜底 + 显式覆盖）
 ///
 /// code 即前端 i18n key 的后半段（`errors.host.internal`），零映射层；改码 = 破坏性变更。
-/// 消费方：`server-base` 错误信封（re-export）与 CLI wire 的兜底码。
+/// 消费方：`wasmnest-base` 错误信封（re-export）与 CLI wire 的兜底码。
 pub const DEFAULT_ERROR_CODE: &str = "host.internal";
+
+// ==================== OS 面契约分片（只持 WIT，零 Rust 实现） ====================
+//
+// clipboard / notify 是「双端同功能、共享引擎为零」的 OS 面能力：桌面经系统
+// 剪贴板 / 通知 API 实现，移动经平台桥实现，底层机制不同且都只有几行宿主代码，
+// 没有可共享的引擎实现。契约分片因此直接住本 crate 的 `wit/` 下，由双端
+// `compose.json` 的 `caps.clipboard` / `caps.notify` 直指。
+//
+// **crate 合并 ≠ 包合并**：两域仍是独立 WIT 包（`wasmnest:clipboard@0.0.1` /
+// `wasmnest:notify@0.0.1`），版本各自 bump，互不牵连。
+//
+// 本段只加 WIT 分片与包身份常量，不引入任何依赖——本 crate 的「零依赖」定位不变。
+
+/// 剪贴板域契约（`host-clipboard` 唯一真源在 `wit/clipboard.wit`）
+pub mod clipboard {
+    /// 本域 WIT 包全名（`namespace:name@version`）
+    ///
+    /// 与 `wit/clipboard.wit` 的 `package` 行逐字一致（下方锁测试断言），也是宿主
+    /// `MODULE_INTERFACES` 各项的前缀。域包独立版本：只在本域 WIT 变更时 bump，
+    /// 不随 `wasmnest:plugin` 全局版本前进。
+    pub const WIT_PACKAGE: &str = "wasmnest:clipboard@0.0.1";
+}
+
+/// 通知域契约（`host-notify` 唯一真源在 `wit/notify.wit`）
+pub mod notify {
+    /// 本域 WIT 包全名（`namespace:name@version`）
+    ///
+    /// 与 `wit/notify.wit` 的 `package` 行逐字一致（下方锁测试断言），也是宿主
+    /// `MODULE_INTERFACES` 各项的前缀。域包独立版本：只在本域 WIT 变更时 bump，
+    /// 不随 `wasmnest:plugin` 全局版本前进。
+    pub const WIT_PACKAGE: &str = "wasmnest:notify@0.0.1";
+}
+
+/// OS 契约分片自证：包身份 ↔ 分片 `package` 行 / 端组合 world / 无未登记分片
+///
+/// 双端 `compose.json` 的 `caps.{clipboard,notify}` 直接指向这两份分片——本 crate
+/// 是它们的唯一真源，任何一侧手改都会在这里现形。
+#[cfg(test)]
+mod contract_room_lock {
+    use super::{clipboard, notify};
+
+    /// 登记表：域 / WIT 包身份 / 分片路径 / 分片原文。
+    /// 新增分片只改这一处（缺登记 = 包的 `package` 行无人校验）。
+    const SLICES: &[(&str, &str, &str, &str)] = &[
+        (
+            "clipboard",
+            clipboard::WIT_PACKAGE,
+            "clipboard.wit",
+            include_str!("../wit/clipboard.wit"),
+        ),
+        (
+            "notify",
+            notify::WIT_PACKAGE,
+            "notify.wit",
+            include_str!("../wit/notify.wit"),
+        ),
+    ];
+
+    /// 常量 ↔ 分片真源 package 行（两侧任一手改即红），并钉住末段
+    /// `world cap-<domain>`（端组合入口，双端 `caps.<domain>` 直指分片）
+    #[test]
+    fn wit_package_and_world_match_slice() {
+        for (domain, package, file, raw) in SLICES {
+            let line = raw
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with("package "))
+                .unwrap_or_else(|| panic!("wit/{file} 缺 package 行"));
+            assert_eq!(
+                line,
+                format!("package {package};"),
+                "wit/{file} 的 package 行与 {domain}::WIT_PACKAGE 不一致"
+            );
+
+            let world = format!("world cap-{domain} {{");
+            assert!(
+                raw.lines().any(|l| l.trim() == world),
+                "wit/{file} 缺端组合 world `{world}`"
+            );
+        }
+    }
+
+    /// `wit/` 下不得出现未登记的分片：未进 [`SLICES`] 的分片不会被任何断言
+    /// 校验 package 行，也不会被双端 `compose.json` 指向——等于死契约。
+    #[test]
+    fn wit_dir_has_no_unregistered_slice() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wit");
+        let mut found: Vec<String> = std::fs::read_dir(&dir)
+            .expect("读不到 wit/ 目录")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".wit"))
+            .collect();
+        found.sort();
+
+        let mut registered: Vec<String> = SLICES.iter().map(|(_, _, f, _)| f.to_string()).collect();
+        registered.sort();
+
+        assert_eq!(
+            found, registered,
+            "wit/ 分片清单与 SLICES 登记表不一致（新增分片必须登记 + 被 compose.json 消费）"
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -121,7 +225,7 @@ mod tests {
     }
 
     /// 零依赖锁：本 crate 的定位是「任何层可直接依赖的零依赖共享词汇」。一旦
-    /// `[dependencies]` 出现任何条目，叶子层（`server-base` / `host-api-core`）的
+    /// `[dependencies]` 出现任何条目，叶子层（`wasmnest-base` / `host-api-core`）的
     /// 反向依赖就会从「一个数值」变成一整棵依赖树——扩容即静默失效。
     ///
     /// 判据扫 `Cargo.toml` 的依赖段（`[dependencies.*]` 也算），不是源码 needle。

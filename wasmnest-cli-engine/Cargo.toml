@@ -10,7 +10,7 @@
 #   内核既有 `command` 导出与分发，一期零契约变更零 bump）；
 # - 零 wasm / 零异步运行时（目录与解析是纯函数；socket accept 等异步面住装配侧）；
 # - 内部依赖仅 wasmnest-contract（零依赖共享词汇：兜底语义码）。**不依赖**
-#   server-base：`WireError` 是纯 wire 类型，宿主错误 → 语义码的映射住宿主侧
+#   wasmnest-base：`WireError` 是纯 wire 类型，宿主错误 → 语义码的映射住宿主侧
 #   （2026-11-08 P0：此前为复用 `AppError` 枚举把桌面 server 整条依赖链拖进 CLI）。
 
 [package]
@@ -27,7 +27,7 @@ publish = false
 
 [dependencies]
 # 零依赖共享词汇（兜底语义码 DEFAULT_ERROR_CODE）——本 crate 不需要宿主错误信封：
-# 2026-11-08（P0）摘掉 server-base 依赖边，WireError 是纯 wire 类型，域错误映射住宿主。
+# 2026-11-08（P0）摘掉 wasmnest-base 依赖边，WireError 是纯 wire 类型，域错误映射住宿主。
 wasmnest-contract = { path = "../wasmnest-contract", version = "0.0.1" }
 
 # wire 帧 / 目录元数据的序列化（JSON 行分帧 + manifest cli 段解析）

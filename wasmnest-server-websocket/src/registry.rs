@@ -366,6 +366,51 @@ impl WsSessionRegistry {
         self.send_binary_to_client(client_id, data).await
     }
 
+    // ==================== 同步非阻塞出口（宿主内部搬运热路径） ====================
+
+    /// 该 client_id 是否登记在指定端点名下（同步视图）
+    ///
+    /// 供宿主进程内的字节搬运使用：热路径每帧查一次，不能进异步桥。
+    pub fn is_endpoint_client_now(&self, endpoint_id: &str, client_id: &str) -> bool {
+        let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        sessions
+            .get(client_id)
+            .is_some_and(|entry| entry.endpoint_id.as_deref() == Some(endpoint_id))
+    }
+
+    /// 向端点指定客户端发二进制帧（**同步、非阻塞**）
+    ///
+    /// 语义与 [`Self::send_binary_to_endpoint_client`] 逐字相同（端点归属校验 +
+    /// 关闭态拒绝 + 队列满即错），只是去掉了 async 外壳：调用方已在外层完成属主与
+    /// 权限校验时用本方法，避免每 16 KiB 帧过一次异步桥。
+    pub fn try_send_binary_to_endpoint_client(
+        &self,
+        endpoint_id: &str,
+        client_id: &str,
+        data: Vec<u8>,
+    ) -> Result<(), String> {
+        if !self.is_endpoint_client_now(endpoint_id, client_id) {
+            return Err(format!("client {client_id} not found in endpoint {endpoint_id}"));
+        }
+        self.try_send_binary_to_client_now(client_id, data)
+    }
+
+    /// 向指定客户端发二进制帧（同步；不做端点归属校验）
+    fn try_send_binary_to_client_now(&self, client_id: &str, data: Vec<u8>) -> Result<(), String> {
+        let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = sessions.get(client_id) else {
+            return Err(format!("Client {} not found", client_id));
+        };
+        if entry.closing {
+            return Err(format!("Client {} is closing", client_id));
+        }
+        match entry.actor_addr.try_send(SendBinaryMessage { data }) {
+            Ok(()) => Ok(()),
+            Err(SendError::Full(_)) => Err("ws send queue full".to_string()),
+            Err(SendError::Closed(_)) => Err(format!("Client {} is closed", client_id)),
+        }
+    }
+
     /// 向端点全部客户端广播二进制帧 → 成功入队客户端数
     pub async fn broadcast_binary_to_endpoint(&self, endpoint_id: &str, data: Vec<u8>) -> usize {
         let targets = self.list_by_endpoint(endpoint_id).await;

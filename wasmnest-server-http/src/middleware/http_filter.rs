@@ -25,9 +25,9 @@ use actix_web::{
 use tracing::{Instrument, Level};
 
 use crate::dtos::common_dto::{ApiResponse, CODE_INVALID_REQUEST};
-use wasmnest_server_base::face::RequestFace;
-use wasmnest_server_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
-use wasmnest_server_core::link_crypto::{EncryptionPolicy, LinkEncryptionFilter};
+use wasmnest_base::face::RequestFace;
+use wasmnest_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
+use wasmnest_server_link_crypto::{EncryptionPolicy, LinkEncryptionFilter};
 
 // ==================== Transform（构造层） ====================
 
@@ -91,7 +91,7 @@ where
         // 提到快速路径之前——下面那条 fail-visible 裁决要先看它。
         let negotiation = req
             .headers()
-            .get(wasmnest_server_core::link_crypto::NEGOTIATION_HEADER)
+            .get(wasmnest_server_link_crypto::NEGOTIATION_HEADER)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
@@ -112,12 +112,11 @@ where
         //
         // 成本：未参与时每个非 HEAD/WS 请求多一次 header 查找（表已解析完的一次
         // 哈希查）。换来的是不再出现「200 + 误导性业务码」。
-        if !skip_filtering && !negotiation.is_empty() && !chain.contains(wasmnest_server_core::link_crypto::FILTER_NAME)
-        {
+        if !skip_filtering && !negotiation.is_empty() && !chain.contains(wasmnest_server_link_crypto::FILTER_NAME) {
             // 拒绝码 = `encryption-required`：对端**发起过**协商，是本端没参与
             // （旧服务端 / 没开加密的端）。与「对端压根没协商」（unsupported）分开。
-            let message = wasmnest_server_core::link_crypto::coded_reason(
-                wasmnest_server_core::link_crypto::CODE_ENCRYPTION_REQUIRED,
+            let message = wasmnest_server_link_crypto::coded_reason(
+                wasmnest_server_link_crypto::CODE_ENCRYPTION_REQUIRED,
                 "encrypted request rejected: link-crypto is not active on this server \
 (no app has enabled link encryption). Enable link encryption in the target app's settings, \
 or turn off encryption on the client.",
@@ -132,7 +131,7 @@ or turn off encryption on the client.",
                 Ok(reject_with_crypto_code(
                     http_req,
                     message,
-                    Some(wasmnest_server_core::link_crypto::CODE_ENCRYPTION_REQUIRED),
+                    Some(wasmnest_server_link_crypto::CODE_ENCRYPTION_REQUIRED),
                 ))
             });
         }
@@ -162,8 +161,8 @@ or turn off encryption on the client.",
             {
                 // HEAD 与 GET 同判据、同拒绝码：HEAD 是明文探测通道，也是旧客户端
                 // 唯一可能「看起来成功」的路径，不能在这里放宽成无码拒绝。
-                let message = wasmnest_server_core::link_crypto::coded_reason(
-                    wasmnest_server_core::link_crypto::CODE_ENCRYPTION_UNSUPPORTED,
+                let message = wasmnest_server_link_crypto::coded_reason(
+                    wasmnest_server_link_crypto::CODE_ENCRYPTION_UNSUPPORTED,
                     format!(
                         "link encryption required but this request carries no negotiation header: \
                          endpoint '{endpoint}' of plugin '{owner}' (channel 'http', policy 'required')"
@@ -178,7 +177,7 @@ or turn off encryption on the client.",
                     Ok(reject_with_crypto_code(
                         http_req,
                         message,
-                        Some(wasmnest_server_core::link_crypto::CODE_ENCRYPTION_UNSUPPORTED),
+                        Some(wasmnest_server_link_crypto::CODE_ENCRYPTION_UNSUPPORTED),
                     ))
                 });
             }
@@ -245,7 +244,7 @@ fn reject_with_crypto_code(
 ) -> ServiceResponse {
     let mut builder = HttpResponse::BadRequest();
     if let Some(code) = code {
-        builder.insert_header((wasmnest_server_core::link_crypto::ERROR_HEADER, code));
+        builder.insert_header((wasmnest_server_link_crypto::ERROR_HEADER, code));
     }
     let response = builder.json(ApiResponse::<()>::error(CODE_INVALID_REQUEST, &message));
     ServiceResponse::new(http_req, response)
@@ -304,7 +303,7 @@ where
             let response = reject_with_crypto_code(
                 http_req,
                 format!("Traffic filter rejected request: {rej}"),
-                wasmnest_server_core::link_crypto::reason_code(&rej.reason),
+                wasmnest_server_link_crypto::reason_code(&rej.reason),
             );
             return Ok(response);
         }
@@ -334,8 +333,8 @@ where
         if let Err(rej) = chain.run_outbound(&mut out_ctx) {
             tracing::warn!(peer = %peer, route = %path, %rej, "HTTP outbound response rejected by traffic filter");
             let mut response = HttpResponse::InternalServerError();
-            if let Some(code) = wasmnest_server_core::link_crypto::reason_code(&rej.reason) {
-                response.insert_header((wasmnest_server_core::link_crypto::ERROR_HEADER, code));
+            if let Some(code) = wasmnest_server_link_crypto::reason_code(&rej.reason) {
+                response.insert_header((wasmnest_server_link_crypto::ERROR_HEADER, code));
             }
             let response = response.json(ApiResponse::<()>::error(
                 CODE_INVALID_REQUEST,
@@ -483,7 +482,7 @@ fn request_id_is_stable_format_and_unique_enough() {
 mod tests {
     use super::*;
     use actix_web::{test, web, App};
-    use wasmnest_server_base::filter::{TrafficFilter, Verdict};
+    use wasmnest_base::filter::{TrafficFilter, Verdict};
 
     /// 全局链是进程级单例，串行化触碰它的集成测试
     static GLOBAL_CHAIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -524,7 +523,7 @@ mod tests {
 
     impl TrafficFilter for LinkCryptoNamedNoop {
         fn name(&self) -> &str {
-            wasmnest_server_core::link_crypto::FILTER_NAME
+            wasmnest_server_link_crypto::FILTER_NAME
         }
         fn on_inbound(&self, _ctx: &mut FilterContext<'_>) -> Verdict {
             Verdict::Continue
@@ -559,7 +558,7 @@ mod tests {
         let req = test::TestRequest::post()
             .uri("/echo")
             .insert_header((
-                wasmnest_server_core::link_crypto::NEGOTIATION_HEADER,
+                wasmnest_server_link_crypto::NEGOTIATION_HEADER,
                 "v1 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             ))
             .set_payload("hello")
@@ -595,7 +594,7 @@ mod tests {
         .await;
         let req = test::TestRequest::post()
             .uri("/echo")
-            .insert_header((wasmnest_server_core::link_crypto::NEGOTIATION_HEADER, "v1 AAAA"))
+            .insert_header((wasmnest_server_link_crypto::NEGOTIATION_HEADER, "v1 AAAA"))
             .set_payload("hello")
             .to_request();
         let res = test::call_service(&app, req).await;
@@ -615,7 +614,7 @@ mod tests {
     #[actix_web::test]
     async fn required_endpoint_without_negotiation_answers_unsupported_code() {
         use crate::wire::EndpointAuth;
-        use wasmnest_server_core::link_crypto::{
+        use wasmnest_server_link_crypto::{
             self as crypto, CODE_ENCRYPTION_REQUIRED, CODE_ENCRYPTION_UNSUPPORTED, ERROR_HEADER,
         };
 

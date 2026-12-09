@@ -10,12 +10,17 @@
 //! 输出订阅器与终端协议模块已整体删除（协议归 `com.wasmnest.bedcode` 插件，
 //! 宿主只转原始 text/binary 帧）。
 //!
-//! 依赖方向：只**向下**依赖 `wasmnest-server-core`（组合装配契约 `TransportFace` /
-//! 链路加密）与 `wasmnest-server-base`（错误 / 常量 / 端口 traits / 过滤链 / 指标），
-//! 与 HTTP 面 `wasmnest-server-http` 之间零横向依赖——两向都由 crate 依赖清单静态钉死
-//! （见 `dependency_direction_lock`），本 crate 亦不依赖宿主 crate。
+//! 依赖方向：只**向下**依赖 `wasmnest-base`（错误 / 常量 / 端口 traits / 过滤链 /
+//! 指标 + `transport` feature 的 `TransportFace` 契约）与链路加密域
+//! `wasmnest-server-link-crypto`；与 HTTP 面 `wasmnest-server-http` 之间零横向依赖
+//! ——两向都由 crate 依赖清单静态钉死（见 `dependency_direction_lock`），本 crate
+//! 亦不依赖宿主 crate，也不依赖任何组合装配层。
 //!
-//! **不依赖宿主类型**：需要宿主做的事全部经 `wasmnest_server_base::ports::get()` 取注入
+//! **端口独立**：本面由宿主经 `wasmnest_base::transport::serve_face` 启在自己的
+//! 监听端口上（`NetworkConfig::ws_port`），不挂在 HTTP 面的端口上，也不依赖 HTTP
+//! 面是否启动。
+//!
+//! **不依赖宿主类型**：需要宿主做的事全部经 `wasmnest_base::ports::get()` 取注入
 //! 端口——`BusPort`（总线发布/订阅 + 插件端点帧投递）、`EventSink`（前端事件）、
 //! `ConfigPort`（网络配置）、`RuntimePort`（ambient AppHandle）。服务器启动与生命周期
 //! 由宿主组合根持有（本面只提供 [`WebSocketTransportFace`] 与连接注册表）。
@@ -43,7 +48,7 @@ pub mod routes;
 pub mod wire;
 
 use actix_web::web;
-use wasmnest_server_core::TransportFace;
+use wasmnest_base::transport::TransportFace;
 
 pub use routes::configure_routes;
 

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmnest_server_base::ports::{
+use wasmnest_base::ports::{
     BusMessageHandler, BusPort, EventSink, MdnsPort, MdnsTypeSubscription, PathsPort, SystemInfoPort,
 };
 
@@ -71,11 +71,11 @@ pub(crate) fn headless_ctx_with_data_dir(dir: PathBuf) -> Arc<PeerCtx> {
 struct DirPaths(PathBuf);
 
 impl PathsPort for DirPaths {
-    fn app_data_dir(&self) -> wasmnest_server_base::error::Result<PathBuf> {
+    fn app_data_dir(&self) -> wasmnest_base::error::Result<PathBuf> {
         Ok(self.0.clone())
     }
 
-    fn download_dir(&self) -> wasmnest_server_base::error::Result<PathBuf> {
+    fn download_dir(&self) -> wasmnest_base::error::Result<PathBuf> {
         Ok(std::env::temp_dir().join(format!("wasmnest-peer-downloads-{}", std::process::id())))
     }
 }
@@ -112,13 +112,13 @@ pub(crate) fn headless_ctx_with_platform_dir() -> Arc<PeerCtx> {
 struct TempPaths;
 
 impl PathsPort for TempPaths {
-    fn app_data_dir(&self) -> wasmnest_server_base::error::Result<std::path::PathBuf> {
+    fn app_data_dir(&self) -> wasmnest_base::error::Result<std::path::PathBuf> {
         Ok(std::path::PathBuf::from(
             std::env::temp_dir().join(format!("wasmnest-peer-appdata-{}", std::process::id())),
         ))
     }
 
-    fn download_dir(&self) -> wasmnest_server_base::error::Result<std::path::PathBuf> {
+    fn download_dir(&self) -> wasmnest_base::error::Result<std::path::PathBuf> {
         Ok(std::path::PathBuf::from(
             std::env::temp_dir().join(format!("wasmnest-peer-downloads-{}", std::process::id())),
         ))
@@ -184,11 +184,11 @@ impl EventSink for NullEventSink {
 struct FixedPaths;
 
 impl PathsPort for FixedPaths {
-    fn app_data_dir(&self) -> wasmnest_server_base::error::Result<PathBuf> {
+    fn app_data_dir(&self) -> wasmnest_base::error::Result<PathBuf> {
         Ok(PathBuf::from("/nonexistent/wasmnest-test-data"))
     }
 
-    fn download_dir(&self) -> wasmnest_server_base::error::Result<PathBuf> {
+    fn download_dir(&self) -> wasmnest_base::error::Result<PathBuf> {
         Ok(PathBuf::from("/nonexistent/wasmnest-test-downloads"))
     }
 }

@@ -18,8 +18,8 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
-use wasmnest_server_base::constants::{PLUGIN_WS_MAX_CLIENTS_PER_ENDPOINT, PLUGIN_WS_MAX_ENDPOINTS_PER_PLUGIN};
-use wasmnest_server_base::ports::BusPort;
+use wasmnest_base::constants::{PLUGIN_WS_MAX_CLIENTS_PER_ENDPOINT, PLUGIN_WS_MAX_ENDPOINTS_PER_PLUGIN};
+use wasmnest_base::ports::BusPort;
 
 /// 端点句柄前缀（`wse-<uuid>`；与客户端域 `wsc-<uuid>` 对称）
 pub const ENDPOINT_HANDLE_PREFIX: &str = "wse-";
@@ -228,7 +228,7 @@ pub fn clear_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmnest_server_base::ports::BusMessageHandler;
+    use wasmnest_base::ports::BusMessageHandler;
 
     /// 唯一属主（全局表按属主隔离，并行用例互不干扰）
     fn owner(seed: &str) -> String {

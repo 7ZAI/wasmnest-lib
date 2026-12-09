@@ -26,7 +26,7 @@ use crate::base::transfer::DEFAULT_ASK_TIMEOUT_SECS;
 use crate::base::{NodeId, ReceivePolicy, SharedDirHandler, TransferConfig, TransferEvent};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use wasmnest_server_base::error::{AppError, Result};
+use wasmnest_base::error::{AppError, Result};
 
 use super::PeerCtx;
 

@@ -64,7 +64,7 @@ pub mod types;
 pub use advertiser::MdnsAdvertiser;
 pub use ports::{install_ports, DiscoveryPorts, DiscoveryTask};
 /// 类型中枢出口（宿主 glue：`subscribe_type` 的值经 `MdnsBrowseSubscription::into_parts`
-/// 转成端口侧 `MdnsTypeSubscription`；见 `wasmnest-server-base::ports`）
+/// 转成端口侧 `MdnsTypeSubscription`；见 `wasmnest-base::ports`）
 pub use type_hub::{
     request_type_requery, subscribe_type, MdnsBrowseSubscription, TaskSpawner, TypeDaemon,
     TypeHubSet,
@@ -224,6 +224,7 @@ fn on_plugin_purge(plugin_id: &str) {
 pub static HOOKS: wasmnest_host_kit::DomainHooks = wasmnest_host_kit::DomainHooks {
     name: MODULE_NAME,
     on_manifest_load: None,
+    on_plugin_activate: None,
     on_plugin_purge: Some(on_plugin_purge),
 };
 

@@ -200,7 +200,7 @@ struct AnnounceRequest<'a> {
 
 /// 派生任务：随节点生命周期启停（`stop_locked` abort）。
 pub(crate) fn spawn(ctx: std::sync::Arc<PeerCtx>) -> tokio::task::JoinHandle<()> {
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary("peer_net_relay_rendezvous", run(ctx))
+    wasmnest_base::error_boundary::spawn_with_error_boundary("peer_net_relay_rendezvous", run(ctx))
 }
 
 async fn run(ctx: std::sync::Arc<PeerCtx>) {
@@ -506,8 +506,8 @@ struct RelayRoomHandler {
     ctx: std::sync::Arc<PeerCtx>,
 }
 
-impl wasmnest_server_base::ports::BusMessageHandler for RelayRoomHandler {
-    fn on_message(&self, msg: &wasmnest_server_base::wire::BusMessage) -> anyhow::Result<()> {
+impl wasmnest_base::ports::BusMessageHandler for RelayRoomHandler {
+    fn on_message(&self, msg: &wasmnest_base::wire::BusMessage) -> anyhow::Result<()> {
         let room = msg.payload.get("room").and_then(|v| v.as_str()).unwrap_or("");
         // 缺省 = 只同步房间码，保留当前开关（刷新路径 / 兼容只发 room 的调用方）
         let enabled = msg.payload.get("enabled").and_then(|v| v.as_bool());
@@ -523,7 +523,7 @@ pub(crate) fn spawn_room_subscriber(ctx: std::sync::Arc<PeerCtx>) {
     if ROOM_SUBSCRIBED.swap(true, Ordering::SeqCst) {
         return;
     }
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary("peer_net_relay_room_subscriber", async move {
+    wasmnest_base::error_boundary::spawn_with_error_boundary("peer_net_relay_room_subscriber", async move {
         loop {
             if ctx.ports.bus.is_ready() {
                 ctx.ports

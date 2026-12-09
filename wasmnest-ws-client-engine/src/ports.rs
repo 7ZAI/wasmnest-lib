@@ -1,6 +1,6 @@
 //! 宿主端口：本能力域与宿主之间**唯一**的边界
 //!
-//! ## 设计依据（`wasmnest-discovery-engine::ports` / `wasmnest-server-base::ports` 先例）
+//! ## 设计依据（`wasmnest-discovery-engine::ports` / `wasmnest-base::ports` 先例）
 //!
 //! 消费方（本 crate）声明端口，宿主实现。本 crate **不依赖平台、不依赖宿主 bin crate、
 //! 不依赖任何一侧 SDK**，任何宿主换一个端口实现即可复用。

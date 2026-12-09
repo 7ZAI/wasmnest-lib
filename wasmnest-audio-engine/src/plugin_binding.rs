@@ -221,6 +221,7 @@ fn on_plugin_purge(plugin_id: &str) {
 pub static HOOKS: DomainHooks = DomainHooks {
     name: MODULE_NAME,
     on_manifest_load: Some(on_manifest_load),
+    on_plugin_activate: None,
     on_plugin_purge: Some(on_plugin_purge),
 };
 

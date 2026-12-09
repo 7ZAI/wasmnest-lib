@@ -176,7 +176,7 @@ fn manifest_has_no_platform_or_product_dependencies() {
         "wasmnest-plugin-api",
         "wasmnest-wasm-core",
         "wasmnest-host-api-core",
-        "wasmnest-server-base",
+        "wasmnest-base",
         "wasmnest-pty-engine",
     ] {
         for (line, raw) in &lines {

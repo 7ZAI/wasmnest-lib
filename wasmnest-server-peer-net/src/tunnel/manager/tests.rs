@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wasmnest_p2p_engine::Multiaddr;
-use wasmnest_server_base::face::PeerFaceResolver;
+use wasmnest_base::face::PeerFaceResolver;
 
 use crate::tunnel::frame::read_reply;
 use crate::tunnel::server::{BackendConnector, TunnelServer};

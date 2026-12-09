@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmnest_server_base::ports::{BusMessageHandler, BusPort};
+use wasmnest_base::ports::{BusMessageHandler, BusPort};
 
 use super::*;
 use crate::plugin_binding::ports::{BoxedBlocked, FrameDispatch, WsFrameTarget, WsPorts};
