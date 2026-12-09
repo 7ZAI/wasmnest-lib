@@ -1,18 +1,14 @@
-//! 单元测试面（从 `fs_auth.rs` 内联 `mod tests` 抽出，issue #18）
+//! 单元测试面（从 `fs_auth.rs` 内联 `mod tests` 抽出）
 //!
 //! 模块路径与内联形态等价（`security::fs_auth::tests`），私有项可见性不变。
 
 use super::*;
-use crate::db::Database;
 use crate::storage::PluginStorage;
 use std::sync::Arc;
 
-/// 校验器共用的内存库（生产初始化跑一遍：迁移被破坏时本模块用例随之变红）
+/// 校验器共用的内存存储（KV + 授权账本；不再需要 SQLite）
 fn checker_storage() -> Arc<PluginStorage> {
-    let db = Database::new(&std::path::Path::new(":memory:")).unwrap();
-    db.init_schema().unwrap();
-    // Mutex 为 tokio::sync::Mutex（super::* 引入），与 PluginStorage 签名一致
-    Arc::new(PluginStorage::new(Arc::new(std::sync::Mutex::new(db))))
+    PluginStorage::test_storage()
 }
 
 /// 内存数据库 + 无投递口（None）的校验器：无法弹窗，未授权路径应保守拒绝

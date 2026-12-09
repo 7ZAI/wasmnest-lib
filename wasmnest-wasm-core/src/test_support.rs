@@ -15,12 +15,36 @@
 //! 两子模块各由一侧宿主测试编译（桌面宿主开默认 features、移动宿主
 //! `default-features = false` + dev-deps `test-support`）；**两侧都用的符号只在本
 //! 模块定义一份**——第二份副本是第二真源，改动时会静默漂移。
+//!
+//! ## 编译面
+//!
+//! 本模块与两个子模块都是**测试基建**：生产源码零消费者（唯一引用点是
+//! `host_api::install_capability_domain_ports` 的 `#[cfg(test)]` 分支），故整模块
+//! 只在 `cfg(test)` 下编译；宿主侧靠 dev-dependency 的 `test-support` /
+//! `desktop-assembly` feature 带入。这样才能让 `--no-default-features` 与
+//! `--no-default-features --features test-support` 两种形态的测试二进制可编译。
+//!
+//! ## 运行时夹具的三种供给
+//!
+//! - 桌面装配（`desktop-assembly`）：完整夹具 [`desktop_runtime`]（原 `common`）；
+//! - 纯 `test-support`（移动面）：最小夹具 [`runtime_setup`]（同一条构造链，不装桌面面专属端口）；
+//! - 两 feature 同时开：`common` 面优先（宿主侧 dev-dep 组合形态），`runtime_setup`
+//!   不再导出同名符号，避免两份入口并存。
 
 #[cfg(feature = "desktop-assembly")]
 mod common;
 
+// 桌面面的通用符号（`setup_wasm_runtime` 一族 / `TestInstanceDispatcher` / 属主转发面 /
+// 认证中心闸门…）
 #[cfg(feature = "desktop-assembly")]
 pub use common::*;
+
+// 纯移动面：仅在桌面装配缺席时补运行时夹具
+#[cfg(all(feature = "test-support", not(feature = "desktop-assembly")))]
+mod bare_runtime;
+
+#[cfg(all(feature = "test-support", not(feature = "desktop-assembly")))]
+pub use bare_runtime::*;
 
 #[cfg(feature = "test-support")]
 pub mod bare;

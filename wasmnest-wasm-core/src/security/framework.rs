@@ -530,11 +530,7 @@ mod tests {
         Arc<FsAuthorizer>,
         SecurityFramework,
     ) {
-        let db = crate::db::Database::new(&std::path::Path::new(":memory:")).expect("in-memory db");
-        db.init_schema().expect("init schema");
-        let storage = Arc::new(crate::storage::PluginStorage::new(Arc::new(
-            std::sync::Mutex::new(db),
-        )));
+        let storage = crate::storage::PluginStorage::test_storage();
         let permission = Arc::new(PermissionManager::new());
         // 豁免表宿主注入——本测试环境注入测试表（.claude 项目段），
         // 使 first-party 断言成立；第三方插件不在表内 → 无豁免
@@ -735,7 +731,7 @@ mod tests {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, "x").unwrap();
 
-        let store = AuthPolicyStore::new(storage.db());
+        let store = AuthPolicyStore::with_ledger(storage.auth_ledger());
         store
             .set_strategy("com.test.p", AuthResource::Fs, AuthStrategy::AlwaysAllow)
             .await

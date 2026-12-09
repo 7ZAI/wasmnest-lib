@@ -1,7 +1,7 @@
 //! 插件管理模块（core-plugin-manager）——内核核心模块
 //!
 //! 插件加载、注册、生命周期与 WASM 运行时管理：
-//! - [`loader`] / [`registry`] / [`watcher`]：插件包加载、注册表、dev 监听
+//! - [`loader`] / [`registry`]：插件包加载、注册表（dev 热重载监听归桌面宿主）
 //! - [`host`]：PluginHost 装配与命令面
 //! - [`runtime`]：wasmtime Engine/Linker/Store/Instance 生命周期
 //! - [`capability`]：能力注册表与系统组件装配（manifest type/dependencies、
@@ -14,7 +14,7 @@
 //! 插件存储（`PluginStorage`）中立化到 `crate::storage`。
 
 // 装配面（单形态 2026-10-13，runtime-single-form）：无 common/bare 分叉——桌面
-// PluginHost 装配树（capability / host / task / watcher）随 `desktop-assembly`
+// PluginHost 装配树（capability / host / task）随 `desktop-assembly`
 // （桌面专属装配面，移动不开）；统一运行时壳（runtime.rs + component.rs）双端共用。
 // 域实现真源在两端宿主 `src-tauri/src/plugin/host_domains/`。
 // 机制面（downloader / loader / registry / types / validation）双端共享。
@@ -31,8 +31,7 @@ pub mod runtime;
 pub(crate) mod task;
 pub mod types;
 pub mod validation;
-#[cfg(all(debug_assertions, feature = "desktop-assembly"))]
-pub mod watcher;
+
 // worker 调度器属双端机制层（常编译）：主插件的 `host-worker` 入口在 core 绑定层，
 // 两端共用；终态投递经 `PluginServices` 端口回到各端宿主。
 pub mod worker;

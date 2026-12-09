@@ -15,7 +15,6 @@
 //! `tests/support/fixtures.rs`（与 mock_plugin_ws 同型）。
 
 // 共享符号单点定义在父模块（`test_support.rs`），本消费面不另存副本
-use super::TEST_PLUGIN_ID;
 
 pub mod mock_plugin_ws;
 
@@ -29,10 +28,7 @@ pub fn test_engine() -> wasmtime::Engine {
 /// 构造最小宿主上下文（db 内存库 + 内存 storage；app_handle=None 无头形态；
 /// 端口 = UnimplementedPorts 占位——夹具用例不触引擎调用）
 pub fn build_host_ctx() -> std::sync::Arc<crate::host_api::WasmHostContext> {
-    use std::sync::{Arc, Mutex};
-    let db = std::sync::Arc::new(std::sync::Mutex::new(crate::db::Database::from_connection(
-        rusqlite::Connection::open_in_memory().expect("open in-memory db"),
-    )));
+    use std::sync::Arc;
     let storage = crate::storage::PluginStorage::test_storage();
     // 无头/测试上下文：fs_auth 的 app_handle 亦为 None（桌面端 build_host_ctx 同形态）
     // first_party_dirs 空 = 移动形态（桌面 first-party 概念不启用）
@@ -42,10 +38,18 @@ pub fn build_host_ctx() -> std::sync::Arc<crate::host_api::WasmHostContext> {
         Vec::new(),
     ));
     let status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(|_, _| {});
-    Arc::new(crate::host_api::WasmHostContext::new_headless(
-        db,
+    let parts = crate::host_api::context::HostStorageParts {
         storage,
-        None,
+        settings: Arc::new(wasmnest_host_api_core::settings::MemorySettingsStore::default()),
+        secrets: Arc::new(wasmnest_host_api_core::secrets::MemorySecretsStore::default()),
+        plugin_db_factory: Arc::new(wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory),
+        plugin_db_root: Some(std::env::temp_dir()),
+        events: None,
+        prompts: None,
+        paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+    };
+    Arc::new(crate::host_api::WasmHostContext::new_headless(
+        parts,
         fs_auth,
         Arc::new(crate::bus::MessageBus::new()),
         status_reporter,
@@ -94,7 +98,6 @@ pub fn setup_headless_runtime_with_config(
     let storage = crate::storage::PluginStorage::test_storage();
     let mut runtime = crate::manager::runtime::WasmRuntime::with_setup(
         storage,
-        None,
         crate::manager::runtime::EngineSetup::new(core_config).with_abi(abi),
     )?;
     // AOT 缓存目录：无头装配注入（生产路径经 app_handle 取；测试用例断言
@@ -264,21 +267,12 @@ impl MockPorts {
 
 #[async_trait::async_trait]
 impl HostEnginePorts for MockPorts {
-    async fn egress_check(
-        &self,
-        app: &tauri::AppHandle,
-        url: &str,
-        source: &str,
-    ) -> Result<(), String> {
+    async fn egress_check(&self, url: &str, source: &str) -> Result<(), String> {
         if self.egress_allow {
             Ok(())
         } else {
-            self.base.egress_check(app, url, source).await
+            self.base.egress_check(url, source).await
         }
-    }
-
-    fn egress_redirect_policy(&self) -> reqwest::redirect::Policy {
-        reqwest::redirect::Policy::none()
     }
 
     fn auth_engine(&self) -> Option<Arc<dyn AuthEnginePort>> {
@@ -315,36 +309,32 @@ impl HostEnginePorts for MockPorts {
         self.app_downloads_dir.clone()
     }
 
-    fn current_node_id(&self, _app: &tauri::AppHandle) -> Option<String> {
+    fn current_node_id(&self) -> Option<String> {
         None
     }
 
-    async fn platform_pick_files(&self, app: &tauri::AppHandle) -> crate::Result<Vec<String>> {
-        self.base.platform_pick_files(app).await
+    async fn platform_pick_files(&self) -> crate::Result<Vec<String>> {
+        self.base.platform_pick_files().await
     }
     async fn platform_pick_shared_directory(
         &self,
     ) -> crate::Result<Option<(String, String, String)>> {
         self.base.platform_pick_shared_directory().await
     }
-    async fn resolve_downloads_dir(&self, app: &tauri::AppHandle) -> crate::Result<String> {
-        self.base.resolve_downloads_dir(app).await
+    async fn resolve_downloads_dir(&self) -> crate::Result<String> {
+        self.base.resolve_downloads_dir().await
     }
     async fn delete_file_android(&self, path: String) -> crate::Result<()> {
         self.base.delete_file_android(path).await
     }
-    async fn is_within_app_downloads_dir(
-        &self,
-        app: &tauri::AppHandle,
-        path: &str,
-    ) -> crate::Result<bool> {
-        self.base.is_within_app_downloads_dir(app, path).await
+    async fn is_within_app_downloads_dir(&self, path: &str) -> crate::Result<bool> {
+        self.base.is_within_app_downloads_dir(path).await
     }
-    fn saf_io(&self, app: &tauri::AppHandle) -> Option<Arc<dyn SafIoPort>> {
-        self.base.saf_io(app)
+    fn saf_io(&self) -> Option<Arc<dyn SafIoPort>> {
+        self.base.saf_io()
     }
-    async fn app_data_dir(&self, app: &tauri::AppHandle) -> crate::Result<PathBuf> {
-        self.base.app_data_dir(app).await
+    async fn app_data_dir(&self) -> crate::Result<PathBuf> {
+        self.base.app_data_dir().await
     }
     async fn notify_show(
         &self,
@@ -420,10 +410,6 @@ pub fn build_host_ctx_with(
 fn build_host_ctx_with_arc(
     ports: Arc<dyn crate::host_api::HostEnginePorts>,
 ) -> Arc<crate::host_api::WasmHostContext> {
-    use std::sync::Mutex;
-    let db = Arc::new(Mutex::new(crate::db::Database::from_connection(
-        rusqlite::Connection::open_in_memory().expect("open in-memory db"),
-    )));
     let storage = crate::storage::PluginStorage::test_storage();
     let fs_auth = Arc::new(crate::security::fs_auth::FsAuthChecker::new(
         storage.clone(),
@@ -431,10 +417,18 @@ fn build_host_ctx_with_arc(
         Vec::new(),
     ));
     let status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(|_, _| {});
-    Arc::new(crate::host_api::WasmHostContext::new_with_ports(
-        db,
+    let parts = crate::host_api::context::HostStorageParts {
         storage,
-        None,
+        settings: Arc::new(wasmnest_host_api_core::settings::MemorySettingsStore::default()),
+        secrets: Arc::new(wasmnest_host_api_core::secrets::MemorySecretsStore::default()),
+        plugin_db_factory: Arc::new(wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory),
+        plugin_db_root: Some(std::env::temp_dir()),
+        events: None,
+        prompts: None,
+        paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+    };
+    Arc::new(crate::host_api::WasmHostContext::new_with_ports(
+        parts,
         fs_auth,
         Arc::new(crate::bus::MessageBus::new()),
         status_reporter,

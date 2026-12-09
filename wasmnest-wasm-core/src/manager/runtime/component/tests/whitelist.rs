@@ -5,16 +5,11 @@
 
 use super::*;
 
-// 单形态（2026-10-13）：lib test 二进制经 dev-deps 开启 server crates 的
-// `common-host`（DomainHooks 停用回收钩子必需）——其 HostModule 自报进测试
-// 二进制，白名单（纯 `expected_host_modules`）须在此声明同名模块才能双向匹配
-// （与生产形态解耦：桌面宿主在生产二进制声明，移动不自报）。
-wasmnest_host_kit::expect_host_module!(wasmnest_server_websocket::plugin_binding::MODULE_NAME);
-wasmnest_host_kit::expect_host_module!(wasmnest_server_peer_net::plugin_binding::MODULE_NAME);
-wasmnest_host_kit::expect_host_module!(
-    wasmnest_server_peer_net::tunnel::plugin_binding::MODULE_NAME
-);
-wasmnest_host_kit::expect_host_module!(wasmnest_server_http::plugin_binding::MODULE_NAME);
+// 单形态（2026-10-13）：能力域 HostModule 自报全部住各端宿主，内核测试二进制
+// 不链接任何能力域 crate（HTTP 执行器 / WS 端点 / peer 上下文均已迁宿主），
+// 故本文件不声明任何模块期望——收集集为空，双向比对退化为「白名单也必为空」，
+// 这正是「内核零具体域链接」的可执行判据。宿主侧真实白名单的双向比对由各端
+// 宿主集成锁承担。
 
 /// 自动收集到的能力模块集与树内白名单**完全相等**（双向）
 ///
@@ -99,7 +94,7 @@ fn collected_module_names_are_unique() {
 ///
 /// **判据与词表的单一真源在 host-kit**（`ModuleRegistry::product_noun_violations`）：
 /// `inventory` 收集按**测试二进制**隔离，本文件只能看到本二进制收集到的模块（经
-/// dev-deps 开 `common-host` 的三个 server 能力域）；各端宿主 adapter 自报的模块由
+/// dev-deps 开 `common-host` 的 peer 能力域）；各端宿主 adapter 自报的模块由
 /// 各端宿主自己的锁扫描（桌面 / 移动各一份）。匹配粒度 = 词段相等而非子串包含的
 /// 契约例随判据住在 `wasmnest-host-kit/src/registry.rs`。
 #[test]

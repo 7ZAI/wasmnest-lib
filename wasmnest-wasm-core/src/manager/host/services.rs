@@ -521,10 +521,10 @@ impl crate::bus::MessageDispatcher for PluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Database;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::Mutex;
+    use wasmnest_host_sqlite::Database;
 
     /// 构造最小 PluginHost（与 commands.rs 测试同模式）
     async fn test_plugin_host() -> Arc<PluginHost> {
@@ -538,11 +538,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wasmnest-svc-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let host = PluginHost::new(
-            db,
+            crate::manager::host::sqlite_test_parts(db, dir.clone()),
             &dir,
             &dir,
-            None,
-            None,
             Vec::new(),
             crate::manager::runtime::AbiPolicy::UNCONSTRAINED,
             std::sync::Arc::new(crate::host_api::ports::UnimplementedHostFacts),
@@ -591,11 +589,9 @@ mod tests {
                 .init_schema()
                 .expect("init schema");
             let host = PluginHost::new(
-                db,
+                crate::manager::host::sqlite_test_parts(db, dir.clone()),
                 &dir,
                 &dir,
-                None,
-                None,
                 Vec::new(),
                 crate::manager::runtime::AbiPolicy::UNCONSTRAINED,
                 std::sync::Arc::new(crate::host_api::ports::UnimplementedHostFacts),

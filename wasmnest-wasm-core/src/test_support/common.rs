@@ -26,16 +26,15 @@ use tokio::sync::{Mutex, RwLock, SemaphorePermit};
 use super::TEST_PLUGIN_ID;
 use crate::bus::MessageBus;
 use crate::config::{CallModel, CoreConfig};
-use crate::db::Database;
-use crate::host_api::context::WasmHostContext;
+use crate::host_api::context::{HostStorageParts, WasmHostContext};
 use crate::manager::capability::CapabilityRegistry;
 use crate::manager::host::{GuestOp, GuestReply};
 use crate::manager::runtime::{EngineSetup, LoadedWasmPlugin, WasmRuntime};
 use crate::manager::task::{register_unit_executor, CoreTaskEngine};
 use crate::permission::PermissionManager;
-use crate::security::fs_auth::FsAuthChecker;
-use crate::storage::PluginStorage;
 use crate::system::config::AppConfig;
+use wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory;
+use wasmnest_host_api_core::settings::MemorySettingsStore;
 
 // ==================== 无头运行时装配 ====================
 
@@ -60,6 +59,30 @@ pub fn setup_wasm_runtime_with_config(
 /// `EngineSetup::with_customizer`，与生产 `PluginHost::new` → `WasmRuntime::with_setup`
 /// 同一条装配路径）
 pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<WasmHostContext>) {
+    // 默认无头装配：内存 KV / 账本 / 设置项 + fail-visible 私有库工厂。
+    // 需要真实 SQLite 私有库的宿主测试经 [`setup_wasm_runtime_with_parts`] 注入
+    // 自己的工厂（平台仓 test_support 已这样做）。
+    let parts = HostStorageParts {
+        storage: crate::storage::PluginStorage::test_storage(),
+        settings: Arc::new(MemorySettingsStore::default()),
+        secrets: Arc::new(wasmnest_host_api_core::secrets::MemorySecretsStore::default()),
+        plugin_db_factory: Arc::new(UnavailablePluginDbFactory),
+        plugin_db_root: Some(plugin_db_root()),
+        events: None,
+        prompts: None,
+        paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+    };
+    setup_wasm_runtime_with_parts(setup, parts)
+}
+
+/// 以宿主装配好的持久化面构建无头运行时（宿主测试注入真实 SQLite 仓储）
+pub fn setup_wasm_runtime_with_parts(
+    setup: EngineSetup,
+    parts: HostStorageParts,
+) -> (WasmRuntime, Arc<WasmHostContext>) {
+    let setup = setup
+        .with_paths(parts.paths.clone())
+        .with_prompts(parts.prompts.clone());
     // AppConfig 初始化
     static CONFIG_INIT: std::sync::Once = std::sync::Once::new();
     CONFIG_INIT.call_once(|| {
@@ -89,22 +112,7 @@ pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<Wa
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        let db = Database::new(&PathBuf::from(":memory:")).unwrap();
-        db.init_schema().unwrap();
-        let db = Arc::new(std::sync::Mutex::new(db));
-
-        let storage = Arc::new(PluginStorage::new(db.clone()));
-
-        // 配置管理器持一个建好 schema 的内核库：legacy 迁移通道经
-        // `host-session.config-*` 读 `session_configs`，表不存在即报
-        // `no such table`（旧教训）。会话管理器自 v21 起无库依赖
-        // （内核不再读配置表），故此处不再共库——变量保留仅为驱动
-        // 建表副作用（init_schema），有意不读（下划线前缀）。
-        let _kernel_db = Arc::new(std::sync::Mutex::new({
-            let db = Database::new(&PathBuf::from(":memory:")).unwrap();
-            db.init_schema().unwrap();
-            db
-        }));
+        let storage = parts.storage.clone();
         let permission = Arc::new(PermissionManager::new());
         permission.grant_permissions(
             TEST_PLUGIN_ID,
@@ -117,7 +125,7 @@ pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<Wa
         let message_bus = Arc::new(MessageBus::new());
 
         // 无头构建：不创建 AppHandle（tao 事件循环不允许在测试线程初始化）
-        let mut wasm_runtime = WasmRuntime::with_setup(storage.clone(), None, setup).unwrap();
+        let mut wasm_runtime = WasmRuntime::with_setup(storage.clone(), setup).unwrap();
         // guest 事件派发器：缺省 `UnwiredGuestEvents`（派发即
         // fail-visible，不静默丢消息）——需要 `events` 导出投递的宿主集成测试自行
         // 注入 `DesktopGuestEvents`（见桌面 `tests/support/mod.rs` 的 setup_wasm_runtime）。
@@ -126,22 +134,16 @@ pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<Wa
             Some(std::env::temp_dir().join(format!("wasmnest_aot_{}", std::process::id())));
 
         let host_ctx = WasmHostContext::new(
-            db,
-            Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            storage,
-            None,
+            parts,
             permission,
             wasm_runtime.fs_auth().clone(),
             message_bus,
             Arc::new(CapabilityRegistry::new()),
         );
-        // 注入插件私有库根目录（无头上下文无 AppHandle，见字段文档）：
-        // S1 闭环需要真实私有库（host-plugin-database）
-        host_ctx.set_plugin_db_root(Some(plugin_db_root()));
         let host_ctx = Arc::new(host_ctx);
 
         // 能力域端口（lib-split 分批迁出）：迁出 `wasm_core` 的
-        // 能力域（mdns / ws / peer-net / http）经端口取宿主能力，使权限判定与引擎上下文的
+        // 能力域（mdns / ws / peer-net）经端口取宿主能力，使权限判定与引擎上下文的
         // 取法落在**本用例自己的**管理器/总线/库上（进程级只有一格，见
         // `wasmnest_host_kit::ports` 模块文档「两条通道」）。走与生产同一个装配入口
         // （`PluginHost::new` 装的就是它）——本夹具曾逐域抄一份且漏掉 mdns，于是依赖
@@ -154,12 +156,15 @@ pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<Wa
         host_ctx
             .set_task_engine(Arc::new(CoreTaskEngine::new(host_ctx.clone())))
             .await;
-        // 单元执行器注册表（与 PluginHost 生产装配同构，批次 05）：遍历域
-        // 自报条目注册（幂等去重按具体类型，多测试共用进程级注册表）。内核测试
-        // 二进制只含内核内自报的 fs / http 执行器；process 执行器随域住宿主。
-        for entry in crate::host_api::unit_executor::collected_unit_executors() {
-            register_unit_executor((entry.make)());
-        }
+        // 单元执行器注册表（与 PluginHost 生产装配同构，批次 05）：经统一入口
+        // 校验重名并逐条注册（幂等去重按具体类型，多测试共用进程级注册表）。内核
+        // 测试二进制只含内核内自报的 fs 执行器；http / process 执行器随域住宿主。
+        crate::host_api::unit_executor::register_collected_unit_executors_with(
+            |_name, executor| {
+                register_unit_executor(executor);
+            },
+        )
+        .expect("unit executor self-report invalid");
         // worker 调度器（与 PluginHost 生产装配同构的两阶段注入）：`host-worker`
         // 入口经宿主上下文取调度器，无头用例不注入即全部命中「调度器未装配」
         host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());
@@ -169,42 +174,6 @@ pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<Wa
 }
 
 // ==================== 轻量无头宿主上下文（域函数单测用） ====================
-
-/// 构造轻量无头宿主上下文（**不建 WasmRuntime / 不 init AppConfig / 不装域端口**）
-///
-/// 与 [`setup_wasm_runtime`] 的差异：后者是「真实组件全链路」夹具（wasmtime 引擎 +
-/// 域端口装配 + 单元执行器注册表），而**域函数单测**只需要窄 scope 面
-/// （`DbScope` / `SecretsScope` / `PermissionScope`）——九件套里只有数据库需要可配。
-///
-/// `db_path`：`None` = 内存库（默认）；`Some(path)` = 文件后备库（持久化用例两代
-/// 上下文指同一文件，模拟重启）。
-///
-/// **为什么放本模块**（常编译 pub）：迁宿主的域（批次 04 起路径 B）其单测随域
-/// 住进宿主 `src/plugin/<domain>.rs`，而 `manager::capability` 注册表面不对外——宿主
-/// 侧无法手工拼 `WasmHostContext::new` 的注册表参数，只能经本 crate 的公开测试基建
-/// 拿上下文（`test_tokens` 常编译同款裁决）。
-pub fn build_host_ctx_at(db_path: Option<&std::path::Path>) -> Arc<WasmHostContext> {
-    let db = match db_path {
-        Some(path) => Database::new(path).expect("open db"),
-        None => Database::new(&PathBuf::from(":memory:")).expect("in-memory db"),
-    };
-    db.init_schema().expect("init schema");
-    let db = Arc::new(std::sync::Mutex::new(db));
-    let storage = Arc::new(PluginStorage::new(db.clone()));
-    let permission = Arc::new(PermissionManager::new());
-    let fs_auth = Arc::new(FsAuthChecker::new(storage.clone(), None, Vec::new()));
-    let message_bus = Arc::new(MessageBus::new());
-    Arc::new(WasmHostContext::new(
-        db,
-        Arc::new(std::sync::Mutex::new(HashMap::new())),
-        storage,
-        None,
-        permission,
-        fs_auth,
-        message_bus,
-        Arc::new(CapabilityRegistry::new()),
-    ))
-}
 
 /// 无头测试的插件私有库根目录（`aot_cache_dir` 同模式：进程级固定路径，
 /// 供需要用真实私有库的用例定位/清理 `com.wasmnest.bedcode/plugin.db`）
@@ -452,180 +421,27 @@ impl TestOwnerHandle {
 
 // ==================== 内核测试二进制的域端口替身（仅 cfg(test)） ====================
 
-/// **仅本 crate 的 lib 测试二进制编译**（cfg(test)）：宿主集成测试链的是**不带
-/// cfg(test)** 的本 crate，此模块在那边不存在 ⇒ 不可能盖掉宿主装配的真端口
-/// （域的 `install_ports` 是 `OnceLock`，首个装配者胜出）。
+/// 内核测试二进制的传输端点使用面占位（仅 `cfg(test)`）
 ///
-/// **为什么需要**（纯净性收口批次 03）：ws / http 的端口 adapter 已迁
-/// 宿主 `src-tauri/src/plugin/{ws,http}.rs`，而**内核测试二进制不链宿主 lib** ⇒ 宿主
-/// 自报的装配器不在场，两条通道（进程级 `install_ports` / 实例级 `set_domain_ports`）
-/// 都无人装配 ⇒ 凡走真实组件全链路的用例（`manager::host` 的激活/停用/实例调用模型、
-/// `manager::runtime` 的 http_e2e）会在域的 `ports()` 上 panic。
-///
-/// 替身按**宿主 adapter 的同一语义**实现：权限门走同一份 `host_api::check_permission`、
-/// publish 走本实例总线（sender 恒 `host`）、桥走同一份 `runtime_util::block_on_async`、
-/// `bus_port` 的帧投递侧用绑定到本总线的 `BusBoundWsPorts`。唯一差异是无头事实：
-/// 测试上下文没有 `AppHandle` ⇒ `event_sink` 为 `None`（宿主 adapter 在同形上下文下
-/// 取到的也是 `None`）。
+/// WS 声明端点与 HTTP 执行器均已迁宿主，内核测试二进制不再装配域端口；
+/// 这里只装一个默认 false 的 [`TransportEndpointUsage`]，具体生命周期用例
+/// 通过 `WasmHostContext::set_transport_endpoint_usage` 覆盖。
 #[cfg(test)]
 pub(crate) mod kernel_test_domain_ports {
-    use std::any::Any;
     use std::sync::Arc;
 
-    use wasmnest_server_base::ports::BusPort;
-    use wasmnest_server_http::plugin_binding::ports::{
-        BoxedBlocked as HttpBoxedBlocked, HttpEventSink, HttpPorts, OutboundAuth,
-    };
-    use wasmnest_server_websocket::plugin_binding::ports::{
-        BoxedBlocked as WsBoxedBlocked, FrameDispatch, WsFrameTarget, WsPorts,
-    };
-
-    use crate::bus::{BusBoundWsPorts, HostBusPort, MessageBus, WsFrameDispatch};
-    use crate::host_api::check_permission;
     use crate::host_api::context::WasmHostContext;
-    use crate::runtime_util::block_on_async;
 
-    /// 装本 crate 测试二进制需要的迁出域端口替身（ws / http；两条通道都装，
-    /// 与宿主 adapter 的 `install` 同形）
+    /// 默认「无传输端点」：不伪造空壳广播；用例可注入自己的判定
+    struct NoEndpoints;
+
+    impl crate::host_api::ports::TransportEndpointUsage for NoEndpoints {
+        fn has_endpoints(&self, _plugin_id: &str) -> bool {
+            false
+        }
+    }
+
     pub(crate) fn install(host_ctx: &Arc<WasmHostContext>) {
-        let ws: Arc<dyn WsPorts> = Arc::new(TestWsPorts::new(host_ctx.clone()));
-        host_ctx.set_domain_ports(
-            wasmnest_server_websocket::plugin_binding::PORTS_KEY,
-            Arc::clone(&ws),
-        );
-        wasmnest_server_websocket::plugin_binding::install_ports(ws);
-
-        let http: Arc<dyn HttpPorts> = Arc::new(TestHttpPorts {
-            ctx: host_ctx.clone(),
-        });
-        host_ctx.set_domain_ports(
-            wasmnest_server_http::plugin_binding::PORTS_KEY,
-            Arc::clone(&http),
-        );
-        wasmnest_server_http::plugin_binding::install_ports(http);
-    }
-
-    /// ws 端口替身（与宿主 `src/plugin/ws.rs` 的 `HostWsPorts` 同语义，仅测试）
-    struct TestWsPorts {
-        bus: Arc<MessageBus>,
-        ctx: Arc<WasmHostContext>,
-    }
-
-    impl TestWsPorts {
-        fn new(ctx: Arc<WasmHostContext>) -> Self {
-            Self {
-                bus: ctx.message_bus().clone(),
-                ctx,
-            }
-        }
-    }
-
-    impl WsPorts for TestWsPorts {
-        fn check_permission(&self, plugin_id: &str, permission: &str, api: &str) -> bool {
-            // 与宿主 adapter 同一条判定路径（同一份 PermissionManager、同一条拒绝 warn）
-            check_permission(self.ctx.as_ref(), plugin_id, permission, api)
-        }
-
-        fn publish(&self, topic: &str, payload: serde_json::Value) {
-            // sender 恒为 `host`（与宿主 adapter / BusBoundWsPorts 一致）
-            self.bus.publish(topic, "host", payload);
-        }
-
-        fn bus_port(&self) -> Arc<dyn BusPort> {
-            // 端点登记的总线端口：帧投递侧用绑定到本总线的窄端口（与宿主 adapter 同形）
-            Arc::new(HostBusPort::new(
-                Arc::clone(&self.bus),
-                Arc::new(BusBoundWsPorts::new(Arc::clone(&self.bus))),
-            ))
-        }
-
-        fn dispatch_frame(
-            &self,
-            plugin_id: &str,
-            target: WsFrameTarget<'_>,
-            kind: &str,
-            payload: Vec<u8>,
-        ) -> FrameDispatch {
-            // `events-ws` 帧回灌不经 topic 订阅，直接按属主寻址投给插件实例
-            //（与宿主 adapter 逐字同语义）
-            let Some(dispatcher) = block_on_async({
-                let bus = Arc::clone(&self.bus);
-                async move { bus.dispatcher().await }
-            }) else {
-                return FrameDispatch::Unavailable;
-            };
-            let frame = match target {
-                WsFrameTarget::Client(handle) => WsFrameDispatch::Client {
-                    handle: handle.to_string(),
-                    kind: kind.to_string(),
-                    payload,
-                },
-                WsFrameTarget::EndpointClient {
-                    endpoint_id,
-                    client_id,
-                } => WsFrameDispatch::EndpointClient {
-                    endpoint_id: endpoint_id.to_string(),
-                    client_id: client_id.to_string(),
-                    kind: kind.to_string(),
-                    payload,
-                },
-            };
-            match dispatcher.dispatch_ws_frame(plugin_id, &frame) {
-                Ok(true) => FrameDispatch::Delivered,
-                Ok(false) => FrameDispatch::NotExported,
-                Err(e) => FrameDispatch::Failed(e.to_string()),
-            }
-        }
-
-        fn block_on_any(&self, fut: WsBoxedBlocked) -> Box<dyn Any + Send> {
-            block_on_async(fut)
-        }
-    }
-
-    /// http 端口替身（与宿主 `src/plugin/http.rs` 的 `HostHttpPorts` 同语义，仅测试）
-    struct TestHttpPorts {
-        ctx: Arc<WasmHostContext>,
-    }
-
-    impl HttpPorts for TestHttpPorts {
-        fn check_permission(&self, plugin_id: &str, permission: &str, api: &str) -> bool {
-            check_permission(self.ctx.as_ref(), plugin_id, permission, api)
-        }
-
-        fn authorize_outbound(&self, plugin_id: &str, url: &str, may_prompt: bool) -> OutboundAuth {
-            // 与宿主 adapter 同一条授权链（本实例的 net_auth；may_prompt=false 池线程不弹窗）
-            let checker = self.ctx.net_auth();
-            let verdict = block_on_async(async {
-                if may_prompt {
-                    checker.authorize_outbound(plugin_id, url).await
-                } else {
-                    checker.authorize_outbound_quiet(plugin_id, url).await
-                }
-            });
-            match verdict {
-                // origin 是归一化后的 origin（不含 path / query，凭据红线）
-                Ok(verdict) if verdict.is_allowed() => OutboundAuth::Allowed {
-                    origin: verdict.origin().to_string(),
-                },
-                Ok(verdict) => OutboundAuth::Denied {
-                    reason: verdict.reason().to_string(),
-                    origin: verdict.origin().to_string(),
-                },
-                Err(e) => OutboundAuth::CheckFailed(e.to_string()),
-            }
-        }
-
-        fn event_sink(&self) -> Option<Arc<dyn HttpEventSink>> {
-            // 无头测试上下文没有 AppHandle ⇒ None（能力域对 None 显性报错，不静默丢 chunk）
-            debug_assert!(
-                self.ctx.app_handle().is_none(),
-                "内核测试上下文不应携带 AppHandle"
-            );
-            None
-        }
-
-        fn block_on_any(&self, fut: HttpBoxedBlocked) -> Box<dyn Any + Send> {
-            block_on_async(fut)
-        }
+        host_ctx.set_transport_endpoint_usage(Arc::new(NoEndpoints));
     }
 }

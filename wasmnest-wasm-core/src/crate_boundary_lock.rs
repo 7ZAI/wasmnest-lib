@@ -1,8 +1,8 @@
 //! crate 边界锁共享面（整 crate 拆分落点：登记表唯一化）
 //!
 //! 原 `SPLIT_CRATES` / `server_lib_src_roots()` 定义在 lib `server/crate_boundary_lock.rs`，
-//! 被 wasm_core 的两把退役面锁（`api_bridge.rs` / `wasm_flow_test.rs`）与 lib 侧的
-//! 全图断言共同消费。整核抽出后两个消费方随 `wasm_core/` 迁入本 crate，而 lib 的锁仍在
+//! 被 wasm_core 的退役面锁（`wasm_flow_test.rs`）与 lib 侧的全图断言共同消费。
+//! 整核抽出后该消费方随 `wasm_core/` 迁入本 crate，而 lib 的锁仍在
 //! lib——crate 不能反向依赖 lib（循环），故**登记表的单一事源上提本 crate**：lib 侧的
 //! `server/crate_boundary_lock.rs` 经 `wasmnest_wasm_core::crate_boundary_lock` 取本模块
 //! （lib → crate 方向合法，单向引用）。新增/改名拆分产物只需改本表一处。
@@ -26,8 +26,11 @@
 /// 白名单条目同落 `src-tauri/src/plugin/pty.rs`，本 crate 与它的依赖边已摘——
 /// lib 侧 ALLOWED_DOWNWARD_EDGES / REQUIRED_DOWNWARD_EDGES 同步摘除）。
 pub const SPLIT_CRATES: &[(&str, &str)] = &[
-    ("wasmnest-server-base", "wasmnest-server-base"),
-    ("wasmnest-server-core", "wasmnest-server-core"),
+    // 共享基底：错误 / 常量 / 端口 traits / 指标 + `transport` feature 的
+    // TransportFace 契约与单面服务端启动（原 server-core / transport-api 已并入）。
+    ("wasmnest-base", "wasmnest-base"),
+    // 链路加密宿主域：策略 / 身份 / 会话密码 / 过滤执行，http 与 websocket 共用。
+    ("wasmnest-server-link-crypto", "wasmnest-server-link-crypto"),
     ("wasmnest-server-http", "wasmnest-server-http"),
     ("wasmnest-server-websocket", "wasmnest-server-websocket"),
     ("wasmnest-server-peer-net", "wasmnest-server-peer-net"),

@@ -1,8 +1,12 @@
-//! Plugin Downloader / Installer（桌面端）
+//! Plugin Downloader / Installer
 //!
-//! 插件包（zip）本地安装：选择 zip → 解压（体积/条目上限）→ manifest/身份校验
-//! → 路径穿越防护 → wasm 存在性与内容摘要校验 → 写来源标记 → 移动到用户插件目录
+//! 插件包（zip）本地安装：选择安装包 → 经注入的归档读取端口读取 manifest 并
+//! 展开（体积/条目上限、路径穿越与符号链接拒绝由适配器负责）→ manifest/身份校验
+//! → wasm 存在性与内容摘要校验 → 写来源标记 → 移动到用户插件目录
 //! （app_data_dir/plugins）
+//!
+//! 核心只做安装语义裁决（manifest/身份/摘要/审批/生命周期/数据保留），不链接
+//! 压缩包驱动；具体归档实现由宿主装配时经 [`PluginArchiveReader`] 注入。
 //!
 //! 分发单元为单个 zip（内含 plugin.json、index.js 与可选的 .wasm），与
 //! scripts/package-plugins.mjs 产物（dist/plugin-packages/<target>/<id>.zip）一致。
@@ -24,32 +28,8 @@ use crate::system::constants::{
 };
 use crate::Result;
 use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::Path;
-
-/// zip 解压上限（宿主上下限；越界 fail-visible，绝不静默截断）
-///
-/// 取值面向「插件包」这一分发形态：产物是一个 index.js + 一个 wasm 模块，正常包
-/// 在数 MB 量级。上限既拒绝 zip 炸弹（高压缩比膨胀填满磁盘），也拒绝单文件异常膨胀。
-/// 「调用方声明」维度留给后续插件包元数据演进，本轮以宿主上下限为准。
-struct ZipLimits {
-    /// 条目总数上限
-    max_entries: usize,
-    /// 解压后总字节上限
-    max_total_bytes: u64,
-    /// 单文件解压后字节上限
-    max_single_file_bytes: u64,
-}
-
-impl Default for ZipLimits {
-    fn default() -> Self {
-        Self {
-            max_entries: 512,
-            max_total_bytes: 64 * 1024 * 1024,
-            max_single_file_bytes: 32 * 1024 * 1024,
-        }
-    }
-}
+use wasmnest_host_api_core::plugin_archive::{PluginArchiveError, PluginArchiveReader};
 
 /// 插件下载安装器
 pub struct PluginDownloader;
@@ -102,92 +82,86 @@ impl InstallMode {
 }
 
 impl PluginDownloader {
-    /// 从本地 zip 插件包安装
+    /// 从本地插件包安装（归档读取器显式注入）
     ///
-    /// 1. 打开 zip，校验 plugin.json 必填字段与 id 格式
-    /// 2. 解压到临时目录（路径穿越防护）
+    /// 1. 读取 `plugin.json` 并校验必填字段与 id 格式
+    /// 2. 经归档读取端口展开到临时目录（格式安全由适配器裁决）
     /// 3. wasm 文件存在性校验（manifest 声明 rust_library 时）
     /// 4. 写来源标记（file-install）
     /// 5. 移动到 user_plugins_dir/{plugin_id}/
     ///
     /// 拒绝覆盖已存在的同 id 插件（无签名链时无法区分「同作者更新」与
-    /// 「冒名顶替替换」，升级走 `upgrade_from_file`，与移动端一致）。
-    pub fn install_from_file(zip_path: &str, user_plugins_dir: &Path) -> Result<String> {
+    /// 「冒名顶替替换」，升级走 [`Self::upgrade_from_file_with_archive`]）。
+    pub fn install_from_file_with_archive(
+        archive: &dyn PluginArchiveReader,
+        zip_path: &str,
+        user_plugins_dir: &Path,
+    ) -> Result<String> {
         let zip_path = Path::new(zip_path);
-        if !zip_path.exists() {
-            return Err(crate::AppError::Plugin(format!(
-                "Plugin package not found: {}",
-                zip_path.display()
-            )));
-        }
-        Self::install_zip(zip_path, user_plugins_dir, InstallMode::RejectExisting)
+        Self::ensure_package_exists(zip_path)?;
+        Self::install_zip_with(
+            archive,
+            zip_path,
+            user_plugins_dir,
+            InstallMode::RejectExisting,
+        )
     }
 
-    /// 宿主已裁决「同 id 无运行时安装」后的 fresh install
+    /// 宿主已裁决「同 id 无运行时安装」后的 fresh install（归档读取器显式注入）
     ///
     /// 磁盘上的同 id 目录不可能是当前生效安装，只可能是：
     /// - `keep_data` 卸载留下的私有库目录（无 plugin.json）；
     /// - 装载期重复裁决被拒的休眠副本 / tombstone 后的内置重装残留（含 plugin.json）。
     ///
-    /// 这类目录不能交给 `install_from_file`（它按「有效安装」拒绝覆盖），否则
-    /// 重装被旧目录卡死。是否保留旧数据由 `data_policy` 决定——**默认丢弃**，
-    /// 只有用户显式选择恢复才保留 `plugin.db` 家族。manifest / 身份 / 路径 /
-    /// 摘要 / platform 门禁与普通安装完全一致。
-    pub fn install_from_file_replacing_residue(
+    /// 这类目录不能交给 [`Self::install_from_file_with_archive`]（它按「有效安装」
+    /// 拒绝覆盖），否则重装被旧目录卡死。是否保留旧数据由 `data_policy` 决定——
+    /// **默认丢弃**，只有用户显式选择恢复才保留 `plugin.db` 家族。manifest / 身份 /
+    /// 路径 / 摘要 / platform 门禁与普通安装完全一致。
+    pub fn install_from_file_replacing_residue_with_archive(
+        archive: &dyn PluginArchiveReader,
         zip_path: &str,
         user_plugins_dir: &Path,
         data_policy: InstallDataPolicy,
     ) -> Result<String> {
         let zip_path = Path::new(zip_path);
-        if !zip_path.exists() {
-            return Err(crate::AppError::Plugin(format!(
-                "Plugin package not found: {}",
-                zip_path.display()
-            )));
-        }
-        Self::install_zip(
+        Self::ensure_package_exists(zip_path)?;
+        Self::install_zip_with(
+            archive,
             zip_path,
             user_plugins_dir,
             InstallMode::ReplaceResidue(data_policy),
         )
     }
 
-    /// 升级安装（同 id 已装时替换目录内容；升级的应用版本更新链路专用）
+    /// 升级安装（归档读取器显式注入；同 id 已装时替换目录内容）
     ///
-    /// 与 `install_from_file` 的唯一差异：目标 id 已有有效安装时不再拒绝，而是
-    /// **只保留插件私有库（`plugin.db` 家族）**后整体替换目录内容。manifest 校验、
-    /// 身份校验、路径安全、wasm 摘要与 platform 门禁在升级路径一字不差——升级
-    /// 放宽的只有「同 id 覆盖」，绝不放宽任何安全裁决。目标 id 未安装时退化为
-    /// 普通安装（调用方不为「先查后装」多付一次竞态窗口）。
-    pub fn upgrade_from_file(zip_path: &str, user_plugins_dir: &Path) -> Result<String> {
+    /// 与 [`Self::install_from_file_with_archive`] 的唯一差异：目标 id 已有有效
+    /// 安装时不再拒绝，而是**只保留插件私有库（`plugin.db` 家族）**后整体替换
+    /// 目录内容。manifest 校验、身份校验、路径安全、wasm 摘要与 platform 门禁在
+    /// 升级路径一字不差——升级放宽的只有「同 id 覆盖」，绝不放宽任何安全裁决。
+    /// 目标 id 未安装时退化为普通安装（调用方不为「先查后装」多付一次竞态窗口）。
+    pub fn upgrade_from_file_with_archive(
+        archive: &dyn PluginArchiveReader,
+        zip_path: &str,
+        user_plugins_dir: &Path,
+    ) -> Result<String> {
         let zip_path = Path::new(zip_path);
-        if !zip_path.exists() {
-            return Err(crate::AppError::Plugin(format!(
-                "Plugin package not found: {}",
-                zip_path.display()
-            )));
-        }
-        Self::install_zip(zip_path, user_plugins_dir, InstallMode::Upgrade)
+        Self::ensure_package_exists(zip_path)?;
+        Self::install_zip_with(archive, zip_path, user_plugins_dir, InstallMode::Upgrade)
     }
 
-    /// 读取 zip 内 plugin.json 的插件 id（升级前置：宿主层先于任何落盘动作裁决运行态）
+    /// 读取安装包内 plugin.json 的插件 id（归档读取器显式注入）
     ///
-    /// 校验口径与 `install_zip` 一致（manifest 必填 + id 反向域名），保证「预读通过
-    /// 的 id」就是后续安装会落地的 id。
-    pub fn peek_plugin_id(zip_path: &Path) -> Result<String> {
-        let file = std::fs::File::open(zip_path).map_err(|e| {
-            crate::AppError::Plugin(format!("Failed to open plugin package: {}", e))
-        })?;
-        let mut archive = zip::ZipArchive::new(file)
-            .map_err(|e| crate::AppError::Plugin(format!("Invalid plugin package: {}", e)))?;
-        let mut manifest_str = String::new();
-        archive
-            .by_name(PLUGIN_MANIFEST_FILE)
-            .map_err(|e| {
-                crate::AppError::Plugin(format!("Plugin package missing plugin.json: {}", e))
-            })?
-            .read_to_string(&mut manifest_str)
-            .map_err(|e| crate::AppError::Plugin(format!("Failed to read plugin.json: {}", e)))?;
+    /// 升级前置：宿主层先于任何落盘动作裁决运行态。校验口径与
+    /// `install_zip_with` 一致（manifest 必填 + id 反向域名），保证「预读通过的
+    /// id」就是后续安装会落地的 id。
+    pub fn peek_plugin_id_with_archive(
+        archive: &dyn PluginArchiveReader,
+        zip_path: &Path,
+    ) -> Result<String> {
+        let manifest_str = archive
+            .read_manifest(zip_path)
+            .map_err(Self::archive_error)?;
         let manifest = crate::manager::validation::parse_manifest_json(&manifest_str)?;
         if !validate_plugin_id(&manifest.id) {
             return Err(crate::AppError::Plugin(format!(
@@ -198,24 +172,20 @@ impl PluginDownloader {
         Ok(manifest.id)
     }
 
-    /// zip 解压安装（本地文件；模式见 [`InstallMode`]）
-    fn install_zip(zip_path: &Path, user_plugins_dir: &Path, mode: InstallMode) -> Result<String> {
-        // 1. 打开 zip
-        let file = std::fs::File::open(zip_path).map_err(|e| {
-            crate::AppError::Plugin(format!("Failed to open plugin package: {}", e))
-        })?;
-        let mut archive = zip::ZipArchive::new(file)
-            .map_err(|e| crate::AppError::Plugin(format!("Invalid plugin package: {}", e)))?;
-
-        // 2. 读取并校验 manifest
-        let mut manifest_str = String::new();
-        archive
-            .by_name(PLUGIN_MANIFEST_FILE)
-            .map_err(|e| {
-                crate::AppError::Plugin(format!("Plugin package missing plugin.json: {}", e))
-            })?
-            .read_to_string(&mut manifest_str)
-            .map_err(|e| crate::AppError::Plugin(format!("Failed to read plugin.json: {}", e)))?;
+    /// 安装包读取 + 展开后的落盘编排（模式见 [`InstallMode`]）
+    ///
+    /// 归档读取端口只提供 manifest 文本与展开结果；manifest 解析、身份校验、
+    /// wasm 摘要、来源标记与目录替换都留在本函数。
+    fn install_zip_with(
+        archive: &dyn PluginArchiveReader,
+        zip_path: &Path,
+        user_plugins_dir: &Path,
+        mode: InstallMode,
+    ) -> Result<String> {
+        // 1. 读取并校验 manifest
+        let manifest_str = archive
+            .read_manifest(zip_path)
+            .map_err(Self::archive_error)?;
         // 解析与必填字段校验走唯一真源
         //
         // 注意：**域侧声明仲裁不在本入口**（批次 03 起，如 host-pty 的
@@ -245,9 +215,9 @@ impl PluginDownloader {
             .map_err(|e| crate::AppError::Plugin(format!("Failed to create temp dir: {}", e)))?;
 
         // 3. 解压到临时目录（含体积/条目上限裁决）；失败路径清理临时目录，不留半成品
-        if let Err(e) = Self::extract_entries(&mut archive, &temp_dir, &ZipLimits::default()) {
+        if let Err(e) = archive.extract_all(zip_path, &temp_dir) {
             Self::cleanup_temp_dir(&temp_dir);
-            return Err(e);
+            return Err(Self::archive_error(e));
         }
 
         // 4. WASM 文件校验：声明 rust_library 时必须存在；声明 wasm_hash 时必须摘要一致
@@ -450,87 +420,6 @@ impl PluginDownloader {
         Ok(())
     }
 
-    /// zip 条目路径安全校验：拒绝绝对路径、盘符、.. 路径穿越
-    fn is_safe_zip_name(name: &str) -> bool {
-        if name.starts_with('/') || name.starts_with('\\') {
-            return false;
-        }
-        if name.contains(':') {
-            return false;
-        }
-        // 规范化后检查是否有 .. 段
-        let normalized = name.replace('\\', "/");
-        if normalized.split('/').any(|seg| seg == ".." || seg == ".") {
-            return false;
-        }
-        true
-    }
-
-    /// 解压全部条目到 `temp_dir`，逐层裁决上限（条目数 / 单文件 / 总量）
-    ///
-    /// 上限按**实际写入字节数**裁决：zip 头部声明的 uncompressed size 可被伪造
-    /// （读取时被 `take` 截断即报错），因此不以声明值为准。
-    fn extract_entries(
-        archive: &mut zip::ZipArchive<std::fs::File>,
-        temp_dir: &Path,
-        limits: &ZipLimits,
-    ) -> Result<()> {
-        if archive.len() > limits.max_entries {
-            return Err(crate::AppError::Plugin(format!(
-                "Plugin package has too many entries: {} (limit {})",
-                archive.len(),
-                limits.max_entries
-            )));
-        }
-
-        let mut total_bytes: u64 = 0;
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| {
-                crate::AppError::Plugin(format!("Failed to read plugin package entry: {}", e))
-            })?;
-            let name = entry.name().to_string();
-            if entry.is_dir() {
-                continue;
-            }
-            if !Self::is_safe_zip_name(&name) {
-                return Err(crate::AppError::Plugin(format!(
-                    "Plugin package contains unsafe path: {}",
-                    name
-                )));
-            }
-            let dest = temp_dir.join(&name);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    crate::AppError::Plugin(format!("Failed to create '{}': {}", name, e))
-                })?;
-            }
-            let mut out = std::fs::File::create(&dest).map_err(|e| {
-                crate::AppError::Plugin(format!("Failed to create '{}': {}", name, e))
-            })?;
-            let written = {
-                // 多读 1 字节以识别「刚好越界」；上限取 u64::MAX 时饱和，避免探测值溢出
-                let mut limited = (&mut entry).take(limits.max_single_file_bytes.saturating_add(1));
-                std::io::copy(&mut limited, &mut out).map_err(|e| {
-                    crate::AppError::Plugin(format!("Failed to extract '{}': {}", name, e))
-                })?
-            };
-            if written > limits.max_single_file_bytes {
-                return Err(crate::AppError::Plugin(format!(
-                    "Plugin package entry '{}' exceeds size limit ({} bytes)",
-                    name, limits.max_single_file_bytes
-                )));
-            }
-            total_bytes = total_bytes.saturating_add(written);
-            if total_bytes > limits.max_total_bytes {
-                return Err(crate::AppError::Plugin(format!(
-                    "Plugin package exceeds total size limit ({} bytes)",
-                    limits.max_total_bytes
-                )));
-            }
-        }
-        Ok(())
-    }
-
     /// 失败路径清理临时目录（残留会在下次安装时被「先清后建」兜底，但白占磁盘）
     fn cleanup_temp_dir(dir: &Path) {
         if dir.exists() {
@@ -542,6 +431,23 @@ impl PluginDownloader {
                 );
             }
         }
+    }
+
+    /// 安装包路径存在性检查（安装入口共同的显性前置）
+    fn ensure_package_exists(zip_path: &Path) -> Result<()> {
+        if zip_path.exists() {
+            Ok(())
+        } else {
+            Err(crate::AppError::Plugin(format!(
+                "Plugin package not found: {}",
+                zip_path.display()
+            )))
+        }
+    }
+
+    /// 归档读取错误 → 既有插件错误信封（错误文本由适配器保持既有语义）
+    fn archive_error(error: PluginArchiveError) -> crate::AppError {
+        crate::AppError::Plugin(error.message().to_string())
     }
 
     /// 计算文件 SHA-256（小写十六进制）

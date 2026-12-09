@@ -64,7 +64,9 @@ pub(crate) mod component;
 
 // 夹具共享 target 目录（测试期编译产物落点，cfg(test) 门控：生产构建不编译本模块）
 // pub(crate)：runtime 的夹具构建器与 p3 探针共用同一落点
-#[cfg(test)]
+// 消费者全部在桌面装配面测试内（runtime / worker / host 测试）——纯 `test-support`
+// 形态用例不构建 wasm 夹具，故与 `desktop-assembly` 同门控，避免死代码告警。
+#[cfg(all(test, feature = "desktop-assembly"))]
 pub(crate) mod fixture_target;
 
 // 重导出（glob 过壳：component 分支的全部 pub 符号保持
@@ -114,7 +116,7 @@ use crate::storage::PluginStorage;
 // 本模块即其落点（`mod engine` 声明见文件头）；Engine 构建面（build_engine_config
 // 等纯函数）亦在其中——桌面为真源、移动侧消费同一份。`tests/engine_config.rs`
 // 的判据（配置→wasmtime 的逐项映射、逃生舱锁定项重申）按名消费同一批函数。
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop-assembly"))]
 use engine::{
     build_engine_config, wasmtime_backtrace_details, wasmtime_opt_level, wasmtime_profiling,
 };
@@ -125,15 +127,14 @@ use engine::{
 use crate::config::ResourceOverrides;
 use crate::manifest::WasiPreopenDir;
 use crate::monitor::{LifecycleEvent, MetricsRegistry};
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop-assembly"))]
 use crate::runtime_util::block_on_async;
 use crate::security::fs_auth::FsAuthChecker;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::Manager;
 use wasmtime::Engine;
 
-// 统一错误类型/结果（引擎级真源 wasmnest-server-base，lib 再导出）
+// 统一错误类型/结果（引擎级真源 wasmnest-base，lib 再导出）
 
 /// 宿主要求的组件**形态**规格（**端事实**，宿主装配时注入；wasm-core 零端知识）
 ///
@@ -179,7 +180,7 @@ impl Default for AbiPolicy {
 /// 加载路径回退。移动 WIT 无 `abi-form` 导出（`form = None` 不比较），本值对
 /// 移动装配无意义。
 ///
-/// 批 2 自桌面 SDK 收口上提（平台仓 issue #36）：宿主装配 [`FormPolicy::form`]
+/// 自桌面 SDK 收口上提：宿主装配 [`FormPolicy::form`]
 /// 与 SDK guest 宏各持同值拷贝，一致性由跨端 wire 漂移锁断言。
 pub const FORM_COMPONENT: u32 = 1;
 
@@ -194,12 +195,12 @@ pub fn panic_payload_to_string(panic: &Box<dyn std::any::Any + Send>) -> String 
 
 /// 桌面插件与测试 fixture 统一 wasm32-wasip3 构建参数
 ///
-/// 单一事实来源 = `scripts/wasip3-toolchain.sh`（WASIP3_NIGHTLY）；stable 1.99
-/// （预计 2026-10 中）发布后随工具链迁移移除 nightly pin，见
-/// `docs/knowledge/wasip3-toolchain.md`。所有宿主内联 fixture 构建（plas组件测试/
-/// SDK 测试/ws 测试/系统组件测试）与本常量保持同步。
-// non-test 构建（cargo check --lib）不编译测试使用方 → 允许 dead_code
-#[cfg_attr(not(test), allow(dead_code))]
+/// 版本真源就是本常量：`scripts/wasip3-toolchain.sh` 每次从本行解析取值
+/// （`install` / `health` 两个子命令），CI 与本地因此不会各自维护一份版本号。
+/// 所有宿主内联 fixture 构建（组件测试 / SDK 测试 / ws 测试 / 系统组件测试）
+/// 同样与本常量保持同步。stable 工具链支持 wasm32-wasip3 后即可移除 nightly pin。
+// 唯一消费方是桌面装配面测试（p3 探针）；非 test 构建不编译使用方 → 允许 dead_code
+#[cfg_attr(not(all(test, feature = "desktop-assembly")), allow(dead_code))]
 pub(crate) const WASIP3_NIGHTLY: &str = "nightly-2026-09-16";
 
 ///
@@ -268,7 +269,6 @@ pub type EngineCustomizer = Arc<dyn Fn(&mut wasmtime::Config) -> crate::Result<(
 /// 为什么成结构体而不是继续加位置参数：钩子 + 内核配置 + 免弹窗清单 + ABI 规格
 /// 同属「宿主装配期的引擎输入」，位置参数超过三个后调用点不可读
 /// （`with_config` 的位置参数已经足够难核对）。
-#[derive(Default)]
 pub struct EngineSetup {
     /// 内核配置（Engine 参数在构建期固化；`store` 部分仍可运行时覆盖）
     pub config: CoreConfig,
@@ -279,6 +279,16 @@ pub struct EngineSetup {
     /// ABI 规格（默认 [`AbiPolicy::UNCONSTRAINED`]——测试/无头装配用；
     /// **生产宿主必须经 [`Self::with_abi`] 显式注入真实规格**）
     pub abi: AbiPolicy,
+    /// 宿主路径口（配置 / AOT 缓存；默认未装配 = 沿用既有回退）
+    pub paths: std::sync::Arc<dyn crate::host_api::ports::HostPaths>,
+    /// 授权询问口（FS / 网络弹窗；`None` = 无头拒绝）
+    pub prompts: Option<std::sync::Arc<dyn crate::host_api::ports::PromptSink>>,
+}
+
+impl Default for EngineSetup {
+    fn default() -> Self {
+        Self::new(CoreConfig::default())
+    }
 }
 
 impl EngineSetup {
@@ -289,6 +299,8 @@ impl EngineSetup {
             first_party_dirs: Vec::new(),
             customizer: None,
             abi: AbiPolicy::default(),
+            paths: std::sync::Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+            prompts: None,
         }
     }
 
@@ -315,6 +327,24 @@ impl EngineSetup {
         self.abi = abi;
         self
     }
+
+    /// 注入宿主路径口（配置 / AOT 缓存）
+    pub fn with_paths(
+        mut self,
+        paths: std::sync::Arc<dyn crate::host_api::ports::HostPaths>,
+    ) -> Self {
+        self.paths = paths;
+        self
+    }
+
+    /// 注入授权询问口
+    pub fn with_prompts(
+        mut self,
+        prompts: Option<std::sync::Arc<dyn crate::host_api::ports::PromptSink>>,
+    ) -> Self {
+        self.prompts = prompts;
+        self
+    }
 }
 
 impl WasmRuntime {
@@ -332,37 +362,42 @@ impl WasmRuntime {
     /// 传 [`AbiPolicy::UNCONSTRAINED`]。
     pub fn new(
         storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
+        paths: Arc<dyn crate::host_api::ports::HostPaths>,
+        prompts: Option<Arc<dyn crate::host_api::ports::PromptSink>>,
         first_party_dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
         abi: AbiPolicy,
     ) -> crate::Result<Self> {
         // 内核配置：编译期默认 < 配置文件 < 运行时覆盖（set_config）。
         // 配置文件缺失/非法不阻断启动——`load_or_default` 记录 warn 并回落编译期默认
-        let core_config = app_handle
-            .as_ref()
-            .and_then(|h| h.path().app_config_dir().ok())
+        let core_config = paths
+            .config_dir()
+            .ok()
             .map(|d| CoreConfig::load_or_default(&d.join(CoreConfig::FILE_NAME)))
             .unwrap_or_default();
         Self::with_setup(
             storage,
-            app_handle,
             EngineSetup::new(core_config)
                 .with_first_party_dirs(first_party_dirs)
-                .with_abi(abi),
+                .with_abi(abi)
+                .with_paths(paths)
+                .with_prompts(prompts),
         )
     }
 
     /// 以指定内核配置构建（测试与运行时覆盖路径；配置须先通过 [`CoreConfig::validate`]）
     pub fn with_config(
         storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
+        paths: Arc<dyn crate::host_api::ports::HostPaths>,
+        prompts: Option<Arc<dyn crate::host_api::ports::PromptSink>>,
         core_config: CoreConfig,
         first_party_dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
     ) -> crate::Result<Self> {
         Self::with_setup(
             storage,
-            app_handle,
-            EngineSetup::new(core_config).with_first_party_dirs(first_party_dirs),
+            EngineSetup::new(core_config)
+                .with_first_party_dirs(first_party_dirs)
+                .with_paths(paths)
+                .with_prompts(prompts),
         )
     }
 
@@ -371,16 +406,14 @@ impl WasmRuntime {
     /// 引擎参数优先级链（高者胜，但锁定项除外）：
     /// `编译期默认 < wasm-core.json（Engine 参数构建期固化，重启生效） < 本次传入的
     /// CoreConfig < EngineCustomizer（仅构建期，最后一道）`
-    pub fn with_setup(
-        storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
-        setup: EngineSetup,
-    ) -> crate::Result<Self> {
+    pub fn with_setup(storage: Arc<PluginStorage>, setup: EngineSetup) -> crate::Result<Self> {
         let EngineSetup {
             config: core_config,
             first_party_dirs,
             customizer,
             abi: abi_policy,
+            paths,
+            prompts,
         } = setup;
         if let Err(reason) = core_config.validate() {
             return Err(crate::AppError::Config(format!("内核配置非法: {}", reason)));
@@ -410,18 +443,16 @@ impl WasmRuntime {
         // 运行期 `set_config` 改不动（见 set_config 的 warn）
         component::add_to_linker(&mut linker, &core_config.wasi)?;
 
-        // worker linker：只注册 WASI（p2/p3 面随同一份配置）。与主插件 linker 分开
+        // worker linker：只注册 WASI，且**只装 p3**（worker 契约目标 = WASI 0.3，
+        // 产物按 wasm32-wasip3 构建；p2 面不为 worker 装配，wasip2 产物在实例化期
+        // 即失败，见 `wasi::add_to_linker_for_worker`）。与主插件 linker 分开
         // 装配——worker 是零宿主 import 的纯计算组件，携带宿主 import 的产物在实例化
         // 期即失败，而不是从 job 线程调到只为插件调用线程写的宿主函数。
         let mut worker_linker = wasmtime::component::Linker::new(&engine);
-        wasi::add_to_linker(&mut worker_linker, &core_config.wasi)?;
+        wasi::add_to_linker_for_worker(&mut worker_linker, &core_config.wasi)?;
 
         // AOT 缓存目录：宿主 cache 目录（非插件目录，见结构体字段注释）。
-        // 须在 app_handle move 进 FsAuthChecker 之前取出
-        let aot_cache_dir = app_handle
-            .as_ref()
-            .and_then(|h| h.path().app_cache_dir().ok())
-            .map(|d| d.join("wasm-aot"));
+        let aot_cache_dir = paths.cache_dir().ok().map(|d| d.join("wasm-aot"));
         if let Some(dir) = &aot_cache_dir {
             if let Err(e) = std::fs::create_dir_all(dir) {
                 tracing::warn!(
@@ -434,7 +465,7 @@ impl WasmRuntime {
 
         let fs_auth = Arc::new(FsAuthChecker::new(
             storage.clone(),
-            app_handle,
+            prompts,
             first_party_dirs,
         ));
 
@@ -675,7 +706,11 @@ impl WasmRuntime {
 
 // ==================== Tests ====================
 
-#[cfg(test)]
+// 用例经 `crate::test_support::*`（`setup_wasm_runtime` 族、夹具构建器）取桌面级夹具——
+// 这些符号只在 `desktop-assembly` 面提供（`test_support::{common,bare}` 分侧），故本模块
+// 与 `component` / `worker` 测试同口径按 `desktop-assembly` 门控；零 feature 与纯
+// `test-support` 形态不编译它（各自保留形态无关的测试）。
+#[cfg(all(test, feature = "desktop-assembly"))]
 mod tests {
     use super::*;
     // 测试基建上提（wasm-core 纯净性收口后）：无头运行时装配 / 插件私有库根 /
@@ -805,40 +840,11 @@ mod tests {
         // `filesystem_method_descriptor_open_at`——p3 linker 虽接上，预打开目录
         // 的能力没建到 p3 filesystem 接口上。故本夹具固定 wasip2。
         // **preopen 仅 worker 类别可用**：本夹具是 worker 预留能力的
-        // 机制守门测试（在策略闸门之下，不走 manifest 校验路径）；worker 启用
-        // 专项需一并解决 wasip3 的 preopen 装配问题（见 worker 启用时的补充说明）。
+        // 机制守门测试（在策略闸门之下，不走 manifest 校验路径）。注意 worker
+        // 产物 2026-12-07 起已是 wasip3（`fixtures/{worker-main,worker-guest}`），
+        // 本夹具的 wasip2 形态与 worker 实际产物**不同源**：worker 启用 preopen
+        // 的专项必须先解决 p3 filesystem 的预打开装配，再谈把本夹具迁过去。
         std::fs::read(&module_path).expect("Failed to read WASI test component after build")
-    }
-
-    /// wasip3 工具链（pinned nightly + wasm32-wasip3 target）是否可用
-    ///
-    /// 工具链版本真源 = 本模块上方的 `WASIP3_NIGHTLY`（经 `use super::*` 可见）。
-    /// CI（dtolnay stable）无该 target → 返回 false，调用侧测试值跳过；
-    /// 本地经 scripts/wasip3-toolchain.sh install 后为 true。结果惰性缓存。
-    fn wasip3_toolchain_ready() -> bool {
-        use std::sync::OnceLock;
-        static READY: OnceLock<Option<bool>> = OnceLock::new();
-        match READY.get_or_init(|| {
-            let out = std::process::Command::new("rustup")
-                .args([
-                    "run",
-                    WASIP3_NIGHTLY,
-                    "rustup",
-                    "target",
-                    "list",
-                    "--installed",
-                ])
-                .output()
-                .ok()?;
-            Some(
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .any(|l| l == "wasm32-wasip3"),
-            )
-        }) {
-            Some(ready) => *ready,
-            None => false,
-        }
     }
 
     /// 构建 wasm32-wasip3 测试组件（async 闭环 / A0-3 探针用）
@@ -848,8 +854,11 @@ mod tests {
     /// componentize）；pinned nightly 经 RUSTUP_TOOLCHAIN 注入（与
     /// scripts/wasip3-toolchain.sh health 子命令同构）。产物缺失（本地未装工具链）
     /// 时返回 None，测试跳过。
+    ///
+    /// 工具链预检真源 = [`fixture_target::wasip3_toolchain_ready`]（worker 夹具构建
+    /// 消费同一份，探针结果进程内只探一次）。
     fn build_wasip3_test_component() -> Option<Vec<u8>> {
-        if !wasip3_toolchain_ready() {
+        if !fixture_target::wasip3_toolchain_ready() {
             return None;
         }
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

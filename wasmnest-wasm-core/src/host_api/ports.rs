@@ -146,8 +146,17 @@ pub trait HostFactsPort: Send + Sync {
     /// 宿主平台标识（契约取值：`"desktop"` / `"mobile"`；其余取值 guest 显性拒绝）
     fn platform_id(&self) -> String;
 
-    /// 入站服务器实际端口（十进制字符串）；无入站服务器的宿主返回 Err
+    /// 入站 HTTP 服务器实际端口（十进制字符串）；无入站服务器的宿主返回 Err
     fn inbound_server_port(&self) -> std::result::Result<String, String>;
+
+    /// 入站 WebSocket 面实际端口（十进制字符串）
+    ///
+    /// WS 面自己监听自己的端口，与 [`HostFactsPort::inbound_server_port`] 是两个
+    /// 独立事实。缺省实现返回 Err：没有入站 WS 面的宿主（移动端）如实失败，
+    /// 不静默复用 HTTP 端口——那正是拆分前的隐式耦合。
+    fn inbound_ws_port(&self) -> std::result::Result<String, String> {
+        Err("network.ws-port unavailable: this host has no inbound websocket face".to_string())
+    }
 }
 
 /// 未注入端事实的占位（无头 / 测试上下文缺省；fail-visible，不猜端值）
@@ -174,15 +183,7 @@ pub trait HostEnginePorts: Send + Sync {
 
     /// 外网出口三层判定 + 需授权时弹窗回执，一次完成（decide + consent 编排
     /// 是宿主安全闸门的内聚实现，crate 侧只见「放行 / 拒绝（含错误码文本）」）
-    async fn egress_check(
-        &self,
-        app: &tauri::AppHandle,
-        url: &str,
-        source: &str,
-    ) -> std::result::Result<(), String>;
-
-    /// 跳转重校验策略（302 → 内网 / 云元数据须过同源 / 桌面目标 / 私网链白名单）
-    fn egress_redirect_policy(&self) -> reqwest::redirect::Policy;
+    async fn egress_check(&self, url: &str, source: &str) -> std::result::Result<(), String>;
 
     // ==================== auth / token（C4） ====================
 
@@ -228,31 +229,30 @@ pub trait HostEnginePorts: Send + Sync {
     // ==================== mdns ====================
 
     /// 本机 peer 节点 ID（自播回显过滤；未启动 None）
-    fn current_node_id(&self, app: &tauri::AppHandle) -> Option<String>;
+    fn current_node_id(&self) -> Option<String>;
 
     // ==================== platform / fs / config / db ====================
 
     /// 系统多文件选择器（返回路径列表；用户取消为空）
-    async fn platform_pick_files(&self, app: &tauri::AppHandle) -> Result<Vec<String>>;
+    async fn platform_pick_files(&self) -> Result<Vec<String>>;
 
     /// SAF 共享目录树选择器（用户取消 None；`(uri, doc_id, display_name)`）
     async fn platform_pick_shared_directory(&self) -> Result<Option<(String, String, String)>>;
 
     /// 解析 app 下载目录（Kotlin 桥外部私有目录 → app_data 回退，惰性创建）
-    async fn resolve_downloads_dir(&self, app: &tauri::AppHandle) -> Result<String>;
+    async fn resolve_downloads_dir(&self) -> Result<String>;
 
     /// Android 经 Kotlin FileDeletePlugin 删文件（仅 Android 分支调用）
     async fn delete_file_android(&self, path: String) -> Result<()>;
 
     /// 写入落点越界校验（src 必须在宿主解析的 app 下载目录内）
-    async fn is_within_app_downloads_dir(&self, app: &tauri::AppHandle, path: &str)
-        -> Result<bool>;
+    async fn is_within_app_downloads_dir(&self, path: &str) -> Result<bool>;
 
     /// SAF 桥句柄（None = 未装配）
-    fn saf_io(&self, app: &tauri::AppHandle) -> Option<Arc<dyn SafIoPort>>;
+    fn saf_io(&self) -> Option<Arc<dyn SafIoPort>>;
 
     /// 应用数据目录（插件私有库落点解析）
-    async fn app_data_dir(&self, app: &tauri::AppHandle) -> Result<PathBuf>;
+    async fn app_data_dir(&self) -> Result<PathBuf>;
 
     // ==================== notify（系统通知与提醒反馈，ABI v18） ====================
     //
@@ -334,26 +334,19 @@ impl PlatformPickerPort for UnimplementedPlatformPicker {
 /// 为选择器再造一个实现，构造器也不必为此再加参数。
 pub struct EnginePortsPlatformPicker {
     ports: Arc<dyn HostEnginePorts>,
-    /// 装配期捕获的应用句柄（None = 无头）：SAF 端口调用需要它，缺句柄时显性
-    /// 报错（错误文案与旧 `platform.rs::require_app` 逐字一致，排障拼图不变）
-    app_handle: Option<Arc<tauri::AppHandle>>,
 }
 
 impl EnginePortsPlatformPicker {
-    /// 包装宿主引擎端口 + 应用句柄（构造器只做接线，不做能力判断）
-    pub fn new(ports: Arc<dyn HostEnginePorts>, app_handle: Option<Arc<tauri::AppHandle>>) -> Self {
-        Self { ports, app_handle }
+    /// 包装宿主引擎端口（构造器只做接线；句柄由宿主端口实现在装配期捕获）
+    pub fn new(ports: Arc<dyn HostEnginePorts>) -> Self {
+        Self { ports }
     }
 }
 
 #[async_trait]
 impl PlatformPickerPort for EnginePortsPlatformPicker {
     async fn pick_files(&self) -> Result<Vec<String>> {
-        let app = self
-            .app_handle
-            .as_ref()
-            .ok_or_else(|| crate::error::AppError::Internal(HEADLESS_PICKER_ERROR.to_string()))?;
-        self.ports.platform_pick_files(app).await
+        self.ports.platform_pick_files().await
     }
 
     /// SAF 目录树选择器为单选语义：`Some((uri, doc_id, display_name))` → 0/1 项
@@ -363,11 +356,6 @@ impl PlatformPickerPort for EnginePortsPlatformPicker {
     /// 自持句柄）——但仍先过同一句柄检查：无头上下文不许假成功（取消与未装配
     /// 必须可区分），口径与 `pick_files` 一致。
     async fn pick_folders(&self) -> Result<Vec<String>> {
-        if self.app_handle.is_none() {
-            return Err(crate::error::AppError::Internal(
-                HEADLESS_PICKER_ERROR.to_string(),
-            ));
-        }
         Ok(self
             .ports
             .platform_pick_shared_directory()
@@ -378,7 +366,28 @@ impl PlatformPickerPort for EnginePortsPlatformPicker {
 }
 
 /// 无头上下文取不到 `AppHandle` 的选择器错误文案（原 `platform.rs::require_app` 原文）
-const HEADLESS_PICKER_ERROR: &str = "platform unavailable in headless context (no app_handle)";
+// ==================== 传输端点使用面 ====================
+
+/// 传输端点使用事实（核心生命周期只问「有没有」，具体注册表留能力域 / 宿主）
+///
+/// `backgroundTransport` 的运行期租约需要确认插件在启动链路内确实注册了
+/// HTTP/WS 对外端点，避免「广播了却连不上」的空壳设备。HTTP/WS 的具体注册表
+/// 分别在 `wasmnest-server-http` / `wasmnest-server-websocket`，核心不应为了
+/// 这一条布尔事实继续依赖 HTTP 提供者；本 trait 由宿主装配（桌面用两个能力域
+/// 的 `count_by_owner`，移动无传输面时用默认 false）。
+pub trait TransportEndpointUsage: Send + Sync {
+    /// 该插件启动链路内是否已注册至少一个 HTTP/WS 对外端点
+    fn has_endpoints(&self, plugin_id: &str) -> bool;
+}
+
+/// 未装配占位：无传输面 / 无头上下文（false = 不建租，不制造空壳广播）
+pub struct UnimplementedTransportEndpointUsage;
+
+impl TransportEndpointUsage for UnimplementedTransportEndpointUsage {
+    fn has_endpoints(&self, _plugin_id: &str) -> bool {
+        false
+    }
+}
 
 // ==================== 无头默认实现 ====================
 
@@ -390,17 +399,8 @@ pub struct UnimplementedPorts;
 
 #[async_trait]
 impl HostEnginePorts for UnimplementedPorts {
-    async fn egress_check(
-        &self,
-        _app: &tauri::AppHandle,
-        _url: &str,
-        _source: &str,
-    ) -> std::result::Result<(), String> {
+    async fn egress_check(&self, _url: &str, _source: &str) -> std::result::Result<(), String> {
         Err(PORT_NOT_WIRED.to_string())
-    }
-
-    fn egress_redirect_policy(&self) -> reqwest::redirect::Policy {
-        reqwest::redirect::Policy::none()
     }
 
     fn auth_engine(&self) -> Option<Arc<dyn AuthEnginePort>> {
@@ -428,11 +428,11 @@ impl HostEnginePorts for UnimplementedPorts {
         (1000, 60_000)
     }
 
-    fn current_node_id(&self, _app: &tauri::AppHandle) -> Option<String> {
+    fn current_node_id(&self) -> Option<String> {
         None
     }
 
-    async fn platform_pick_files(&self, _app: &tauri::AppHandle) -> Result<Vec<String>> {
+    async fn platform_pick_files(&self) -> Result<Vec<String>> {
         Err(port_err("platform_pick_files"))
     }
 
@@ -440,7 +440,7 @@ impl HostEnginePorts for UnimplementedPorts {
         Err(port_err("platform_pick_shared_directory"))
     }
 
-    async fn resolve_downloads_dir(&self, _app: &tauri::AppHandle) -> Result<String> {
+    async fn resolve_downloads_dir(&self) -> Result<String> {
         Err(port_err("resolve_downloads_dir"))
     }
 
@@ -448,19 +448,15 @@ impl HostEnginePorts for UnimplementedPorts {
         Err(port_err("delete_file_android"))
     }
 
-    async fn is_within_app_downloads_dir(
-        &self,
-        _app: &tauri::AppHandle,
-        _path: &str,
-    ) -> Result<bool> {
+    async fn is_within_app_downloads_dir(&self, _path: &str) -> Result<bool> {
         Err(port_err("is_within_app_downloads_dir"))
     }
 
-    fn saf_io(&self, _app: &tauri::AppHandle) -> Option<Arc<dyn SafIoPort>> {
+    fn saf_io(&self) -> Option<Arc<dyn SafIoPort>> {
         None
     }
 
-    async fn app_data_dir(&self, _app: &tauri::AppHandle) -> Result<PathBuf> {
+    async fn app_data_dir(&self) -> Result<PathBuf> {
         Err(port_err("app_data_dir"))
     }
 
@@ -533,7 +529,7 @@ mod tests {
 
     /// 无头端口占位面 fail-visible：无 app 参数的方法逐一断言（显性错误 / 空值）。
     ///
-    /// 带 `&tauri::AppHandle` 参数的方法**不在本断言面**：无头上下文里域函数
+    /// 平台句柄参数已全部移除：宿主实现在装配期捕获本端句柄，
     /// 在进端口前已被 `require_app` 拦截（"headless context"），占位实现运行时
     /// 不可达；真 app 路径由宿主集成测试覆盖。新增「无 app 参数」端口方法必须
     /// 在此同步补断言（防「占位实现静默成功」漂移）。
@@ -552,4 +548,51 @@ mod tests {
         assert!(ports.notify_vibrate(100).await.is_err());
         assert!(ports.notify_play_sound().await.is_err());
     }
+}
+
+// ==================== 路径 / 事件 / 授权询问窄口 ====================
+
+/// 宿主路径窄口（配置目录 / AOT 缓存目录）
+///
+/// 核心按既有回退规则消费：配置目录取不到 → 编译期默认；缓存目录取不到 →
+/// AOT 缓存禁用。**数据目录**不进本口：插件安装目录与私有库根都是
+/// `PluginHost` 的显式装配输入。
+pub trait HostPaths: Send + Sync {
+    /// 应用配置目录（配置文件 `wasm-core.properties` 所在）
+    fn config_dir(&self) -> std::result::Result<std::path::PathBuf, String>;
+    /// 应用缓存目录（AOT 缓存落 `wasm-aot/`）
+    fn cache_dir(&self) -> std::result::Result<std::path::PathBuf, String>;
+}
+
+/// 未装配路径口：两个目录都不可用（无头/测试默认）
+pub struct UnimplementedHostPaths;
+
+impl HostPaths for UnimplementedHostPaths {
+    fn config_dir(&self) -> std::result::Result<std::path::PathBuf, String> {
+        Err("host config dir not wired".to_string())
+    }
+    fn cache_dir(&self) -> std::result::Result<std::path::PathBuf, String> {
+        Err("host cache dir not wired".to_string())
+    }
+}
+
+/// 前端事件投递口（`plugin:*` / 生命周期事件）
+///
+/// 无头上下文没有实现时按各调用点既有缺席语义处理（host-events 的合法载荷
+/// 幂等成功、生命周期通知静默跳过）——本 trait 不替调用方决定缺席策略。
+pub trait EventSink: Send + Sync {
+    /// 投递一次事件；错误串供调用方记 warn，不改变主流程
+    fn emit(&self, event: &str, payload: serde_json::Value) -> std::result::Result<(), String>;
+}
+
+/// 授权询问投递口（FS / 网络弹窗）
+///
+/// 缺席 = 询问层不可用：两条判定链按 fail-safe **拒绝**（不伪造放行）。
+pub trait PromptSink: Send + Sync {
+    /// 投递一次授权询问事件
+    fn emit_prompt(
+        &self,
+        event: &str,
+        payload: serde_json::Value,
+    ) -> std::result::Result<(), String>;
 }

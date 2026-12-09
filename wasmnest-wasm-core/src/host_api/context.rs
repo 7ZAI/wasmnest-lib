@@ -27,37 +27,30 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use std::sync::Mutex;
 use tokio::sync::RwLock;
 
 use wasmnest_host_kit::state::WasmPluginState;
 
-/// 对等网络上下文装配端口（整核抽出的唯一端口）：lib 实现 `peer_ctx(&AppHandle)`
-/// 构造 `Arc<PeerCtx>`（读 tauri managed state + server 端口装配）；无头/测试传 `None`
-/// → `HEADLESS_UNAVAILABLE` 语义不变。
-///
-/// **桌面装配面专属（issue #17）**：唯一的写入方是 `manager::host::PluginHost::new`
-/// （本就在 `desktop-assembly` 下），读取方是桌面宿主的 `plugin/{peer,mdns}.rs`；
-/// 移动宿主既不用 `HostBusPort` 也不注册对等上下文提供者（它自持 `peer/ports.rs`
-/// 的总线端口实现）。因此本类型随 `desktop-assembly` 一起门控——这样内核不再为
-/// 一个端专属类型无条件依赖 `wasmnest-server-peer-net`（移动解析图因此不再传递
-/// 拉入 actix / rusqlite）。
-#[cfg(feature = "desktop-assembly")]
-pub type PeerCtxProvider =
-    dyn Fn(&tauri::AppHandle) -> Arc<wasmnest_server_peer_net::PeerCtx> + Send + Sync;
+// 对等网络上下文装配端口已迁桌面宿主：provider 的类型别名与 `PeerCtx` 具体
+// 类型边不再住内核。桌面宿主在启动装配时登记 provider（本端句柄 + server 端口
+// 装配），宿主域 adapter 自行取用；无头 / 单测的「未装配」仍由能力域口径
+// （`HEADLESS_UNAVAILABLE`）显式报错。
 
-use crate::db::Database;
 use crate::host_api::ports::{
-    EnginePortsPlatformPicker, HostEnginePorts, HostFactsPort, PlatformPickerPort,
-    UnimplementedHostFacts, UnimplementedPlatformPicker, UnimplementedPorts,
+    EnginePortsPlatformPicker, EventSink, HostEnginePorts, HostFactsPort, HostPaths,
+    PlatformPickerPort, PromptSink, TransportEndpointUsage, UnimplementedHostFacts,
+    UnimplementedPlatformPicker, UnimplementedPorts, UnimplementedTransportEndpointUsage,
 };
 use crate::permission::PermissionManager;
 use crate::security::fs_auth::FsAuthChecker;
 use crate::security::network_auth::NetworkAuthChecker;
 use crate::storage::PluginStorage;
-
-// tauri::Manager：`AppHandle::path()` 扩展（get_or_create_plugin_db 数据目录派生）
-use tauri::Manager;
+use wasmnest_host_api_core::plugin_archive::{
+    PluginArchiveReader, UnimplementedPluginArchiveReader,
+};
+use wasmnest_host_api_core::plugin_db::{PluginDbFactory, PluginDbHandle};
+use wasmnest_host_api_core::secrets::SecretsStore;
+use wasmnest_host_api_core::settings::SettingsStore;
 
 /// 插件宿主服务抽象 — 解耦 WasmHostContext 与 PluginHost 的循环依赖
 ///
@@ -298,38 +291,59 @@ pub trait TaskEngine: Send + Sync + 'static {
     fn list_jobs(&self, owner: &str) -> Result<String, String>;
 }
 
+/// 宿主持久化装配面
+///
+/// 核心不再持主库连接：KV / 授权账本 / 设置项 / 插件私有库都由宿主装配后传入。
+/// 四个字段**必须绑定同一份主库**（同一把锁）——KV 与授权记录的跨面原子性依赖
+/// 这一点；私有库工厂独立于主库，但根目录随本端数据目录。
+pub struct HostStorageParts {
+    /// 插件 KV + 授权账本（同一份主库）
+    pub storage: Arc<PluginStorage>,
+    /// 设置项读写口（`host-config` 只读；`host-auth` 的 TTL 写侧）
+    pub settings: Arc<dyn SettingsStore>,
+    /// 属主密钥存储（`host-auth-center` 的 `plugin_secrets`）
+    pub secrets: Arc<dyn SecretsStore>,
+    /// 插件私有库工厂（布局 / 打开 / 加固 / 缓存）
+    pub plugin_db_factory: Arc<dyn PluginDbFactory>,
+    /// 插件私有库根目录（`root/<owner>/plugin.db`）；`None` = 未装配，取句柄即报错
+    pub plugin_db_root: Option<PathBuf>,
+    /// 前端事件投递口；`None` = 无头（按各调用点既有缺席语义处理）
+    pub events: Option<Arc<dyn EventSink>>,
+    /// 授权询问投递口；`None` = 询问层不可用（判定链拒绝）
+    pub prompts: Option<Arc<dyn PromptSink>>,
+    /// 宿主路径口（配置 / AOT 缓存）
+    pub paths: Arc<dyn HostPaths>,
+}
+
 /// 宿主上下文（注入到 WasmPluginState）
 ///
 /// 持有宿主子系统引用，Host Functions 通过此上下文访问宿主能力
 /// plugin_services 使用两阶段初始化：new() 时为 None，PluginHost 构造完成后通过 set_services() 注入
 pub struct WasmHostContext {
-    /// 主库连接（宿主侧域函数访问，host_api 迁移后 pub(crate)）
-    pub(crate) db: Arc<Mutex<Database>>,
-    /// 插件独立数据库池 — 每插件一个独立 .db 文件和连接
-    ///
-    /// `pub`：移动宿主 adapter（`plugin/host_domains/db.rs`，插件私有库按移动布局
-    /// `plugins/<id 去点划>.db` 懒开 + 缓存）直读字段——绑定归位后域 adapter
-    /// 住宿主，内核侧无第二读者（内核自己的 `get_or_create_plugin_db` 走另一布局）。
-    pub plugin_dbs: Arc<Mutex<HashMap<String, Arc<Mutex<Database>>>>>,
+    /// 插件私有库窄工厂（起五原语只经它取句柄：布局 / 打开 / 加固 / 缓存）
+    plugin_db_factory_slot: Arc<std::sync::RwLock<Arc<dyn PluginDbFactory>>>,
+    /// 设置项读写口（起核心不持主库连接）
+    settings: Arc<dyn SettingsStore>,
+    /// 属主密钥存储（`host-auth-center` 域函数经它读写，不摸连接）
+    secrets: Arc<dyn SecretsStore>,
     /// `pub`：移动宿主 adapter（`plugin/host_domains/storage.rs`）直读字段
-    /// （绑定归位后域逻辑住宿主，与 `ports` / `plugin_dbs` 同侧先例）。
+    /// （绑定归位后域逻辑住宿主，与 `ports` 同侧先例）。
     pub storage: Arc<PluginStorage>,
     /// 密钥托管读缓存（v15 host-auth）：read-through（get 命中直接返回，
     /// set/delete 失效对应键）；真源为主库 plugin_secrets 表（重启后一致）
     pub(crate) secrets_cache:
         Arc<std::sync::RwLock<std::collections::HashMap<(String, String), String>>>,
-    /// Tauri AppHandle（无头/测试上下文为 None，emit/路径类宿主能力降级）
-    ///
-    /// `pub`：移动宿主 adapter（`plugin/host_domains/{http,mdns,db,event,platform}.rs`）
-    /// 直接克隆 `Option<Arc<AppHandle>>` 交给端口/任务持有（绑定归位后域逻辑
-    /// 住宿主）；`app_handle()` 访问器只借出 `&AppHandle`，不满足「持有」场景。
-    pub app_handle: Option<Arc<tauri::AppHandle>>,
+    /// 前端事件投递口（`None` = 无头）
+    events: Option<Arc<dyn EventSink>>,
+    /// 授权询问投递口（`None` = 询问层不可用）
+    prompts: Option<Arc<dyn PromptSink>>,
+    /// 宿主路径口（配置 / AOT 缓存）
+    paths: Arc<dyn HostPaths>,
     /// 插件私有库根目录覆盖（布局 `<root>/<plugin_id>/plugin.db`）
     ///
-    /// 生产为 `None`：走 `app_handle` 的 `app_data_dir()/plugins/<plugin_id>`；
-    /// 无头测试经 [`Self::set_plugin_db_root`] 注入（tao 事件循环不允许在测试
-    /// 线程建 AppHandle，故测试只能经注入点拿到真实私有库——闭环测试
-    /// 需要它）。
+    /// 生产由宿主装配时注入（本端 `app_data_dir/plugins`）；无头测试经
+    /// [`Self::set_plugin_db_root`] 覆盖。核心不猜测目录（的 `HostPaths`
+    /// 同一方向：路径事实归宿主）。
     plugin_db_root: Arc<std::sync::RwLock<Option<PathBuf>>>,
     pub(crate) permission: Arc<PermissionManager>,
     /// 文件系统访问校验器（**桌面原样 `Arc<FsAuthChecker>`**，用户新裁决
@@ -370,7 +384,7 @@ pub struct WasmHostContext {
     /// 能力注册表（core-plugin-manager）：能力名 → 宿主原语/系统组件
     /// 实例（二选一装配）；宿主侧域函数内经此路由
     capabilities: Arc<dyn CapabilityProvider>,
-    /// 实例级能力域端口表（强类型槽，issue #19）
+    /// 实例级能力域端口表（强类型槽）
     ///
     /// 迁出 `wasm_core` 的能力域（ws 等）在自己的 crate 里
     /// 实现 `impl … Host for WasmPluginState`，拿不到本上下文，于是经
@@ -385,18 +399,17 @@ pub struct WasmHostContext {
     /// 表本体是 `DomainPortSlots`：装配 / 取用两侧由 `PortKey<T>` 在编译期对齐类型，
     /// 重复装配显性 panic（不再是「后写覆盖 + 注释约定」）。
     domain_ports: Arc<wasmnest_host_kit::ports::DomainPortSlots>,
-    /// 对等网络上下文装配端口（整核抽出的唯一端口）：lib 注入 `peer_net_cmds::peer_ctx`，
-    /// 无头/测试为 `None` → `HEADLESS_UNAVAILABLE` 语义不变。两阶段注入（同
-    /// [`Self::set_task_engine`]），`PluginHost::new` 构造后写入。
+    /// 传输端点使用事实（`backgroundTransport` 租约的唯一判据）
     ///
-    /// **桌面装配面专属**（issue #17，与 [`PeerCtxProvider`] 同门控）。
-    #[cfg(feature = "desktop-assembly")]
-    peer_ctx_provider: Arc<std::sync::RwLock<Option<Arc<PeerCtxProvider>>>>,
+    /// 核心只问「该插件启动链路内是否已注册 HTTP/WS 对外端点」；具体注册表
+    /// （`wasmnest-server-http` / `wasmnest-server-websocket`）留能力域 / 宿主，
+    /// 由宿主装配本端口。缺省 false（无头 / 无传输面宿主），不制造空壳广播。
+    transport_endpoint_usage: Arc<std::sync::RwLock<Arc<dyn TransportEndpointUsage>>>,
+
     /// 应用作用域共享服务注册表（宿主机制）：由宿主在
     /// [`crate::manager::host::PluginHost::new`] 构造参数注入（在任何激活之前写入）；
     /// 无头 / 测试不注入 → 内核的生命周期释放为 no-op（不造假账）。
-    service_registry:
-        Arc<std::sync::RwLock<Option<Arc<wasmnest_server_base::service::ServiceRegistry>>>>,
+    service_registry: Arc<std::sync::RwLock<Option<Arc<wasmnest_base::service::ServiceRegistry>>>>,
     /// 宿主引擎端口（移动装配面并入超集）：auth / egress / peer /
     /// mdns / 平台桥等「离宿主无法实现」的引擎调用唯一入口。桌面构造给
     /// [`UnimplementedPorts`] 占位（桌面引擎调用不经过端口，命中即 fail-visible）。
@@ -419,6 +432,13 @@ pub struct WasmHostContext {
     /// 槽位形态与 `host_facts` 同款（构造后才注入，读时 clone 一个 Arc）：桌面
     /// 注入发生在 `PluginHost::new` 内部、实例化之前。
     platform_picker: Arc<std::sync::RwLock<Arc<dyn PlatformPickerPort>>>,
+    /// 插件安装包读取/展开端口（两阶段注入）
+    ///
+    /// 核心安装入口只消费 manifest 文本、展开结果与显性错误；zip 格式驱动由
+    /// 双端宿主共享的具体适配 crate 实现，装配期经 [`Self::set_archive_reader`]
+    /// 注入。缺省 [`UnimplementedPluginArchiveReader`] fail-visible——漏装配时
+    /// 安装 / 预读入口直接报错，绝不静默当作空包。
+    archive_reader: Arc<std::sync::RwLock<Arc<dyn PluginArchiveReader>>>,
     /// 宿主端事实（平台标识 / 入站服务器端口；见 [`HostFactsPort`]）
     ///
     /// 单形态收口（2026-10-13）后内核不再按 `desktop-assembly` 编译期二选一端值；
@@ -586,24 +606,23 @@ pub async fn kill_process_group(pid: u32) -> bool {
 impl WasmHostContext {
     /// 创建宿主上下文
     ///
-    /// `app_handle` 为 None 时（无头/测试上下文）emit、数据目录等能力不可用。
-    /// 第 8 参 `capabilities`（DIP 注入）：宿主上下文持 trait 对象，不依赖
+    /// 事件 / 询问 / 路径能力由 `parts` 注入；缺席语义按各调用点既有规则。
+    /// `capabilities`（DIP 注入）：宿主上下文持 trait 对象，不依赖
     /// manager 具体注册表；重构为 Builder 留后续。
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        db: Arc<Mutex<Database>>,
-        plugin_dbs: Arc<Mutex<HashMap<String, Arc<Mutex<Database>>>>>,
-        storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
+        parts: HostStorageParts,
         permission: Arc<PermissionManager>,
         fs_auth: Arc<FsAuthChecker>,
         message_bus: Arc<crate::bus::MessageBus>,
         capabilities: Arc<dyn CapabilityProvider>,
     ) -> Self {
         let api_registry = Arc::new(crate::security::api_registry::ApiRegistry::new());
-        // 网络出站授权：与 fs_auth 同形态——主库句柄 + AppHandle，
-        // app_handle 需先 clone 再 move 进本结构
-        let net_auth = Arc::new(NetworkAuthChecker::new(db.clone(), app_handle.clone()));
+        // 网络出站授权：与 fs_auth 共用同一份授权账本 + 同一份询问口
+        let net_auth = Arc::new(NetworkAuthChecker::with_ledger(
+            parts.storage.auth_ledger(),
+            parts.prompts.clone(),
+        ));
         // 统一授权框架：注册既有资源的仲裁器（fs 三层校验 / api-call 互调门）
         let security = Arc::new(crate::security::SecurityFramework::new());
         security.register(Arc::new(crate::security::framework::FsAuthorizer::new(
@@ -613,12 +632,17 @@ impl WasmHostContext {
         security.register(Arc::new(
             crate::security::framework::ApiCallAuthorizer::new(api_registry.clone()),
         ));
+        let events = parts.events.clone();
+        let prompts = parts.prompts.clone();
+        let paths = parts.paths.clone();
         Self {
-            db,
-            plugin_dbs,
-            storage,
+            storage: parts.storage,
+            settings: parts.settings,
+            secrets: parts.secrets,
+            events,
+            prompts,
+            paths,
             secrets_cache: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-            app_handle,
             permission,
             fs_auth,
             net_auth,
@@ -630,14 +654,17 @@ impl WasmHostContext {
             api_registry,
             security,
             capabilities,
-            // 私有库根目录覆盖：生产 None（走 app_handle 的 app_data_dir），
-            // 无头测试在构造后经 `set_plugin_db_root` 注入（见 setup_wasm_runtime）
-            plugin_db_root: Arc::new(std::sync::RwLock::new(None)),
+            // 私有库根目录：宿主装配时给本端数据目录；无头测试可构造后覆盖
+            plugin_db_root: Arc::new(std::sync::RwLock::new(parts.plugin_db_root)),
+            // 插件私有库工厂：宿主显式装配（无头默认 fail-visible）
+            plugin_db_factory_slot: Arc::new(std::sync::RwLock::new(parts.plugin_db_factory)),
             // 能力域端口表：构造时为空，由持有 `Arc<WasmHostContext>` 的装配点注入
             domain_ports: Arc::new(wasmnest_host_kit::ports::DomainPortSlots::new()),
-            // 对等网络上下文装配端口：两阶段注入（PluginHost::new 写入），构造时 None
-            #[cfg(feature = "desktop-assembly")]
-            peer_ctx_provider: Arc::new(std::sync::RwLock::new(None)),
+            // 传输端点使用面：宿主装配（桌面 HTTP installer）写入；缺省 false
+            transport_endpoint_usage: Arc::new(std::sync::RwLock::new(Arc::new(
+                UnimplementedTransportEndpointUsage,
+            ))),
+
             // 应用作用域服务注册表：两阶段注入（宿主装配写入），无头不注入
             service_registry: Arc::new(std::sync::RwLock::new(None)),
             // 移动装配面三字段缺省（ports 命中即 fail-visible / granted 恒空 /
@@ -646,6 +673,10 @@ impl WasmHostContext {
             // 选择器缺省 fail-visible（桌面在 `PluginHost::new` 注入宿主实现）
             platform_picker: Arc::new(std::sync::RwLock::new(Arc::new(
                 UnimplementedPlatformPicker,
+            ))),
+            // 安装包读取缺省 fail-visible（宿主装配期经 `set_archive_reader` 覆盖）
+            archive_reader: Arc::new(std::sync::RwLock::new(Arc::new(
+                UnimplementedPluginArchiveReader,
             ))),
             // 端事实缺省：未注入即 fail-visible（`set_host_facts` 装配期覆盖）
             host_facts: Arc::new(std::sync::RwLock::new(Arc::new(UnimplementedHostFacts))),
@@ -670,21 +701,22 @@ impl WasmHostContext {
     /// 端口未装配时推选即 `port_err` fail-visible（与 `new_headless` 同口径）。
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_ports(
-        db: Arc<Mutex<Database>>,
-        storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
+        parts: HostStorageParts,
         fs_auth: Arc<FsAuthChecker>,
         message_bus: Arc<crate::bus::MessageBus>,
         status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync>,
         ports: Arc<dyn HostEnginePorts>,
     ) -> Self {
-        let net_auth = Arc::new(NetworkAuthChecker::new(db.clone(), app_handle.clone()));
-        // 选择器从引擎端口派生（SAF 端口是选择器的移动实现）——适配器只接线，
-        // 能力判断仍在端口方法内（未装配的端口推选即 fail-visible）。
-        // AppHandle 在此一并捕获：`pick_files` 需要它，字段随后被移进上下文。
-        let platform_picker: Arc<dyn PlatformPickerPort> = Arc::new(
-            EnginePortsPlatformPicker::new(ports.clone(), app_handle.clone()),
-        );
+        let net_auth = Arc::new(NetworkAuthChecker::with_ledger(
+            parts.storage.auth_ledger(),
+            parts.prompts.clone(),
+        ));
+        // 选择器从引擎端口派生（移动 HostPorts 在装配期捕获本端句柄；适配器只接线）
+        let platform_picker: Arc<dyn PlatformPickerPort> =
+            Arc::new(EnginePortsPlatformPicker::new(ports.clone()));
+        let events = parts.events.clone();
+        let prompts = parts.prompts.clone();
+        let paths = parts.paths.clone();
         // 统一授权框架：**必须注册仲裁器**——`Framework::authorize` 对未注册资源
         // 直接 `Deny`（fail-closed），未注册即有 fs 原语全被拒的静默断链（
         // `host_api::fs` 的每条原语都经 `authorize_fs` 走本框架）。本构造器是
@@ -702,12 +734,15 @@ impl WasmHostContext {
             crate::security::framework::ApiCallAuthorizer::new(api_registry.clone()),
         ));
         Self {
-            db,
-            plugin_dbs: Arc::new(Mutex::new(HashMap::new())),
-            storage,
+            storage: parts.storage,
+            settings: parts.settings,
+            secrets: parts.secrets,
+            events: events.clone(),
+            prompts: prompts.clone(),
+            paths: paths.clone(),
+            plugin_db_factory_slot: Arc::new(std::sync::RwLock::new(parts.plugin_db_factory)),
             secrets_cache: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-            app_handle,
-            plugin_db_root: Arc::new(std::sync::RwLock::new(None)),
+            plugin_db_root: Arc::new(std::sync::RwLock::new(parts.plugin_db_root)),
             permission,
             fs_auth,
             net_auth,
@@ -720,11 +755,18 @@ impl WasmHostContext {
             security,
             capabilities: Arc::new(NoopCapabilityProvider),
             domain_ports: Arc::new(wasmnest_host_kit::ports::DomainPortSlots::new()),
-            #[cfg(feature = "desktop-assembly")]
-            peer_ctx_provider: Arc::new(std::sync::RwLock::new(None)),
+            // 传输端点使用面：宿主装配（移动无传输面时保持缺省 false）
+            transport_endpoint_usage: Arc::new(std::sync::RwLock::new(Arc::new(
+                UnimplementedTransportEndpointUsage,
+            ))),
+
             service_registry: Arc::new(std::sync::RwLock::new(None)),
             ports,
             platform_picker: Arc::new(std::sync::RwLock::new(platform_picker)),
+            // 安装包读取缺省 fail-visible（宿主装配期经 `set_archive_reader` 覆盖）
+            archive_reader: Arc::new(std::sync::RwLock::new(Arc::new(
+                UnimplementedPluginArchiveReader,
+            ))),
             // 端事实缺省：移动/桌面宿主装配后经 `set_host_facts` 注入本端实现
             host_facts: Arc::new(std::sync::RwLock::new(Arc::new(UnimplementedHostFacts))),
             // 指标快照缺省：移动装配点随后写 `runtime.monitor()`（同 `host_facts` 两阶段）
@@ -738,17 +780,13 @@ impl WasmHostContext {
     /// 无头构造（移动测试夹具）：端口取 [`UnimplementedPorts`] 占位——
     /// 无头上下文命中引擎调用一律 fail-visible 拒绝
     pub fn new_headless(
-        db: Arc<Mutex<Database>>,
-        storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
+        parts: HostStorageParts,
         fs_auth: Arc<FsAuthChecker>,
         message_bus: Arc<crate::bus::MessageBus>,
         status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync>,
     ) -> Self {
         Self::new_with_ports(
-            db,
-            storage,
-            app_handle,
+            parts,
             fs_auth,
             message_bus,
             status_reporter,
@@ -773,6 +811,25 @@ impl WasmHostContext {
         T: ?Sized + Send + Sync + 'static,
     {
         self.domain_ports.install(key, ports);
+    }
+
+    /// 装配传输端点使用面（宿主在启动链路装配期写入；重复写入覆盖）
+    ///
+    /// 桌面宿主由 HTTP 域 installer 在 [`crate::host_api::install_capability_domain_ports`]
+    /// 遍历时写入（早于任何插件激活）；移动无传输面时保持缺省 false。
+    pub fn set_transport_endpoint_usage(&self, usage: Arc<dyn TransportEndpointUsage>) {
+        *self
+            .transport_endpoint_usage
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = usage;
+    }
+
+    /// 读取传输端点使用面（核心生命周期唯一取用点）
+    pub fn transport_endpoint_usage(&self) -> Arc<dyn TransportEndpointUsage> {
+        self.transport_endpoint_usage
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// 插件私有库根目录覆盖：生产为 `None`（走 `app_handle` 的
@@ -823,8 +880,8 @@ impl WasmHostContext {
         self.permission.revoke_all(plugin_id)
     }
 
-    /// 读取插件私有库根目录覆盖（None = 走 app_handle 派生）
-    fn plugin_db_root_opt(&self) -> Option<PathBuf> {
+    /// 读取插件私有库根目录（装配输入；None = 宿主未给）
+    pub(crate) fn plugin_db_root_opt(&self) -> Option<PathBuf> {
         self.plugin_db_root
             .read()
             .map(|g| g.clone())
@@ -889,9 +946,31 @@ impl WasmHostContext {
             .unwrap_or_else(|e| e.into_inner()) = picker;
     }
 
+    /// 取插件安装包读取/展开端口（安装入口唯一取用点）
+    ///
+    /// 缺省 [`UnimplementedPluginArchiveReader`]：未装配时安装 / 预读入口显性
+    /// 失败，不静默当作空包。返回 clone 的 `Arc`（槽位见字段注释）。
+    pub fn archive_reader(&self) -> Arc<dyn PluginArchiveReader> {
+        self.archive_reader
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 装配插件安装包读取/展开端口（宿主启动期注入）
+    ///
+    /// 与 [`Self::set_platform_picker`] 同款两阶段注入：宿主在创建 `PluginHost`
+    /// 后、处理任何安装命令前写入。重复写入覆盖（测试上下文可换实现）。
+    pub fn set_archive_reader(&self, reader: Arc<dyn PluginArchiveReader>) {
+        *self
+            .archive_reader
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = reader;
+    }
+
     /// 装配期注入宿主端事实（平台标识 / 入站服务器端口）
     ///
-    /// **必须在任何插件 `activate()` 之前调用**（与 [`Self::set_peer_ctx_provider`]
+    /// **必须在任何插件 `activate()` 之前调用**（与 [`Self::set_metrics_snapshot_source`]
     /// 同款两阶段注入）：共享产物（file-transfer 单产物）在激活期经
     /// `host-platform.platform()` 探测端值，漏注入 = 激活失败（fail-visible，
     /// 不静默降级成某一端）。端实现住各端宿主（桌面
@@ -932,15 +1011,6 @@ impl WasmHostContext {
 
     pub fn process_registry(&self) -> &Arc<ProcessRegistry> {
         &self.process_registry
-    }
-
-    /// 获取主库句柄（宿主侧读写内核表的入口）
-    ///
-    /// 生产路径经宿主侧各域函数访问（权限门 + 属主校验在域函数内）；
-    /// 本访问器供宿主装配/测试直接读写内核真源（如 `pairings` 表播种与断言，
-    /// 见 `host::tests::test_server_auth_policy_closed_loop`）。
-    pub(crate) fn database(&self) -> &Arc<Mutex<Database>> {
-        &self.db
     }
 
     /// 两阶段初始化：PluginHost 构造完成后注入宿主服务
@@ -994,26 +1064,6 @@ impl WasmHostContext {
         &self.message_bus
     }
 
-    /// 两阶段注入：`PluginHost::new` 构造后写入对等网络上下文装配端口
-    /// （整核抽出的唯一端口）。无头/测试传 `None` → `HEADLESS_UNAVAILABLE`
-    /// 语义不变；重复写入覆盖（无头测试可在用例内替换提供者）。
-    #[cfg(feature = "desktop-assembly")]
-    pub fn set_peer_ctx_provider(&self, provider: Option<Arc<PeerCtxProvider>>) {
-        *self
-            .peer_ctx_provider
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = provider;
-    }
-
-    /// 取对等网络上下文装配端口（注入完成前返回 None）
-    #[cfg(feature = "desktop-assembly")]
-    pub fn peer_ctx_provider(&self) -> Option<Arc<PeerCtxProvider>> {
-        self.peer_ctx_provider
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
     /// 注入应用作用域共享服务注册表
     ///
     /// 生产路径经 `PluginHost::new` 构造参数在**任何激活之前**写入（L1/L2 角色组件
@@ -1021,7 +1071,7 @@ impl WasmHostContext {
     /// Error 三条路径上的释放为 no-op。也可在宿主装配后覆盖（幂等）。
     pub fn set_service_registry(
         &self,
-        registry: Option<Arc<wasmnest_server_base::service::ServiceRegistry>>,
+        registry: Option<Arc<wasmnest_base::service::ServiceRegistry>>,
     ) {
         *self
             .service_registry
@@ -1030,7 +1080,7 @@ impl WasmHostContext {
     }
 
     /// 取应用作用域共享服务注册表（注入完成前返回 None）
-    pub fn service_registry(&self) -> Option<Arc<wasmnest_server_base::service::ServiceRegistry>> {
+    pub fn service_registry(&self) -> Option<Arc<wasmnest_base::service::ServiceRegistry>> {
         self.service_registry
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -1089,105 +1139,77 @@ impl WasmHostContext {
         &self.capabilities
     }
 
+    /// 设置项读写口（`host-config` 的认证域 TTL 读；`host-auth` 的 TTL 写）
+    pub fn settings(&self) -> &Arc<dyn SettingsStore> {
+        &self.settings
+    }
+
+    /// 属主密钥存储（`host-auth-center` 域函数）
+    pub fn secrets_store(&self) -> &Arc<dyn SecretsStore> {
+        &self.secrets
+    }
+
+    /// 前端事件投递口（`None` = 无头；调用点按既有缺席语义处理）
+    pub fn events(&self) -> Option<&Arc<dyn EventSink>> {
+        self.events.as_ref()
+    }
+
+    /// 授权询问投递口（`None` = 询问层不可用）
+    pub fn prompts(&self) -> Option<&Arc<dyn PromptSink>> {
+        self.prompts.as_ref()
+    }
+
+    /// 宿主路径口（配置 / AOT 缓存）
+    pub fn paths(&self) -> &Arc<dyn HostPaths> {
+        &self.paths
+    }
+
     /// 丢弃插件独立数据库连接（卸载时调用，dev 合入的卸载完整性）
     ///
     /// 仅从连接池移除（不删库文件）：删除插件目录前须先释放文件句柄，
     /// 否则在部分平台（Windows）会因文件仍被占用而删不掉
     pub async fn drop_plugin_db(&self, plugin_id: &str) {
-        let dropped = self
-            .plugin_dbs
-            .lock()
-            .expect("plugin dbs lock poisoned")
-            .remove(plugin_id)
-            .is_some();
-        if dropped {
-            tracing::debug!(plugin_id = %plugin_id, "Plugin database connection dropped");
-        }
+        self.plugin_db_factory_slot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .drop_handle(plugin_id);
+        tracing::debug!(plugin_id = %plugin_id, "Plugin database connection dropped");
     }
 
-    /// 应用句柄引用；无头 / 测试上下文为 None
+    /// 注入插件私有库工厂（宿主装配期；`None` 保留默认 SQLite 实现）
     ///
-    /// 存在的理由（审计结论）：`app_handle` 字段是模块私有的，而 peer-net 节点的
-    /// **属主清理钩子**在 `manager/host/activation.rs`——那里不是本模块的后代，读不到
-    /// 字段。此前那条路走 `AppContext::try_global()`，但 boot 装配期全局尚未注册，
-    /// 「插件在 activate 里起了节点、随后激活失败」这个窗口就拿不到句柄去收，
-    /// 所以直接从上下文字段取（它在 `PluginHost::new` 之前就已就位）
-    ///
-    /// **常编译 pub**：宿主侧 adapter（`src/plugin/mdns.rs`
-    /// 的 `local_node_id`——取对等网络上下文比对自播）经本访问器读句柄；同批次
-    /// adapter 侧唯一的上下文句柄来源（旧 `host_context_registry` 已删除，见 `lib.rs`）。
-    pub fn app_handle(&self) -> Option<&tauri::AppHandle> {
-        self.app_handle.as_deref()
+    /// 用于宿主自带布局 / 内存替身：五原语只认端口，不认具体SQLite。
+    pub fn set_plugin_db_factory(&self, factory: Arc<dyn PluginDbFactory>) {
+        // 字段是不可变 `Arc`：替换需内部可变，见 `plugin_db_factory_slot`
+        *self
+            .plugin_db_factory_slot
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = factory;
     }
 
-    /// 获取或懒加载插件独立数据库
+    /// 解析私有库根目录（宿主装配时注入；无头上下文同样须显式给）
     ///
-    /// 首次调用时创建目录 + 打开/创建 plugin.db + 缓存连接
-    /// 后续调用直接返回缓存的连接
-    pub async fn get_or_create_plugin_db(
+    /// 根目录是**装配输入**，不再从 `app_handle` 派生——路径事实归宿主
+    /// （的 `HostPaths` 同一方向）。缺席即 fail-visible，不猜临时目录。
+    fn plugin_db_root_dir(&self) -> crate::Result<PathBuf> {
+        self.plugin_db_root_opt().ok_or_else(|| {
+            crate::AppError::Plugin(
+                "plugin database unavailable: plugin_db_root was not wired by the host".to_string(),
+            )
+        })
+    }
+
+    /// 取插件私有库窄句柄（五原语唯一入口）：布局 / 打开 / 加固 / 缓存在工厂内
+    pub async fn get_or_create_plugin_db_handle(
         &self,
         plugin_id: &str,
-    ) -> crate::Result<Arc<Mutex<Database>>> {
-        // 快速路径：已缓存
-        {
-            let dbs = self
-                .plugin_dbs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(db) = dbs.get(plugin_id) {
-                return Ok(db.clone());
-            }
-        }
-
-        // 慢路径：创建数据库。数据目录来源二选一（`aot_cache_dir` 同模式）：
-        // - 生产：`app_handle` 派生 `app_data_dir()/plugins/<plugin_id>`
-        // - 无头测试：`plugin_db_root` 注入（tao 事件循环不允许在测试线程建
-        //   AppHandle，故无头上下文必须显式给根目录才能测插件私有库）
-        let plugin_dir = match (&self.app_handle, self.plugin_db_root_opt()) {
-            (Some(app_handle), _) => {
-                let app_data_dir = app_handle.path().app_data_dir().map_err(|e| {
-                    crate::AppError::Plugin(format!("Failed to get app data dir: {}", e))
-                })?;
-                app_data_dir.join("plugins").join(plugin_id)
-            }
-            (None, Some(root)) => root.join(plugin_id),
-            (None, None) => {
-                return Err(crate::AppError::Plugin(
-                    "plugin database unavailable in headless context (no app_handle)".to_string(),
-                ))
-            }
-        };
-
-        // 创建插件数据目录
-        if !plugin_dir.exists() {
-            std::fs::create_dir_all(&plugin_dir).map_err(|e| {
-                crate::AppError::Plugin(format!(
-                    "Failed to create plugin data dir '{}': {}",
-                    plugin_dir.display(),
-                    e
-                ))
-            })?;
-        }
-
-        let db_path = plugin_dir.join("plugin.db");
-        let db = Database::new(&db_path)?;
-
-        // 缓存连接
-        let db_arc = Arc::new(Mutex::new(db));
-        {
-            let mut dbs = self
-                .plugin_dbs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // 双重检查：另一个线程可能已插入
-            if let Some(existing) = dbs.get(plugin_id) {
-                return Ok(existing.clone());
-            }
-            dbs.insert(plugin_id.to_string(), db_arc.clone());
-        }
-
-        tracing::info!(plugin_id = %plugin_id, path = %db_path.display(), "Plugin database created/opened");
-        Ok(db_arc)
+    ) -> crate::Result<Arc<dyn PluginDbHandle>> {
+        let root = self.plugin_db_root_dir()?;
+        self.plugin_db_factory_slot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .open(plugin_id, &root)
+            .map_err(crate::AppError::Plugin)
     }
 }
 
@@ -1196,21 +1218,6 @@ impl WasmHostContext {
 // `&WasmHostContext` 上帝对象；`WasmHostContext` 实现全部角色接口，调用点
 // `ctx.as_ref()`（&WasmHostContext）自动 unsize coerce 到任一 `&dyn` 角色。
 // trait upcasting（1.86+）下域内互调满足被调者 scope 需求即可。
-
-/// 主库 / 插件独立库访问视图
-pub trait DbScope: Send + Sync {
-    /// 主库句柄（宿主侧读写内核真源；域函数内访问经权限门 + 属主校验）
-    fn database(&self) -> &Arc<Mutex<Database>>;
-    /// 插件独立库连接池
-    fn plugin_dbs(&self) -> &Arc<Mutex<HashMap<String, Arc<Mutex<Database>>>>>;
-    /// 获取或懒加载插件独立数据库（无头上下文须先注入 plugin_db_root，否则报错）。
-    /// async 方法经 Pin<Box<dyn Future>> 返回（async-fn-in-trait 在 1.98 仍非 dyn
-    /// 兼容，返回 boxed future 保持 trait object 化）
-    fn get_or_create_plugin_db<'a>(
-        &'a self,
-        plugin_id: &'a str,
-    ) -> Pin<Box<dyn std::future::Future<Output = crate::Result<Arc<Mutex<Database>>>> + Send + 'a>>;
-}
 
 /// 权限仲裁视图（`check_permission` 经此取 PermissionManager）
 pub trait PermissionScope: Send + Sync {
@@ -1222,6 +1229,12 @@ pub trait PermissionScope: Send + Sync {
 pub trait StorageScope: Send + Sync {
     /// 插件持久化存储（SQLite plugin_storage 表）
     fn storage(&self) -> &Arc<crate::storage::PluginStorage>;
+}
+
+/// 设置项视图（核心只读设置项，不持主库）
+pub trait SettingsScope: Send + Sync {
+    /// 设置项只读口（`settings` 表）
+    fn settings(&self) -> &Arc<dyn wasmnest_host_api_core::settings::SettingsStore>;
 }
 
 /// 文件系统访问校验视图
@@ -1251,12 +1264,6 @@ pub trait BusScope: Send + Sync {
     fn message_bus(&self) -> &Arc<crate::bus::MessageBus>;
 }
 
-/// Tauri AppHandle 视图（无头 / 测试上下文为 None，emit/路径类能力降级）
-pub trait AppHandleScope: Send + Sync {
-    /// 应用句柄；无头上下文 None
-    fn app_handle(&self) -> Option<&tauri::AppHandle>;
-}
-
 /// 本上下文是机制内核的宿主能力端口实现（wasm-core 拆 lib 时）
 ///
 /// `WasmPluginState` 住在 `wasmnest-host-kit`，它的 `host` 字段是
@@ -1266,7 +1273,7 @@ pub trait AppHandleScope: Send + Sync {
 /// - **kit → 宿主**：下面这个 impl（能力 crate 经 `Arc<dyn HostPorts>` 拿到的就是本类型）
 /// - **宿主 → 具体类型**：[`HostCtxOf`] 扩展 trait 的向下转型
 ///
-/// 新增能力域时**不要**在这里堆方法——迁出的能力域按 `wasmnest-server-base::ports`
+/// 新增能力域时**不要**在这里堆方法——迁出的能力域按 `wasmnest-base::ports`
 /// 先例自声明窄端口 trait，宿主在 adapter 层实现它们。
 impl wasmnest_host_kit::ports::HostPorts for WasmHostContext {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1279,7 +1286,7 @@ impl wasmnest_host_kit::ports::HostPorts for WasmHostContext {
     /// 实例级能力域端口下发（擦除视图；未装配该域 ⇒ `None`，由能力域按自己的兜底口径处理）
     ///
     /// 能力域**不直接**用它：一律走 [`wasmnest_host_kit::ports::domain_ports`] +
-    /// 本域的 `PortKey`（强类型，issue #19）。本方法只做擦除视图，供 kit 的
+    /// 本域的 `PortKey`（强类型）。本方法只做擦除视图，供 kit 的
     /// 类型化还原与诊断使用。
     fn domain_ports(&self, domain: &str) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.domain_ports.raw(domain)
@@ -1349,25 +1356,12 @@ pub trait SecretsScope: Send + Sync {
     fn secrets_cache(
         &self,
     ) -> &Arc<std::sync::RwLock<std::collections::HashMap<(String, String), String>>>;
+
+    /// 属主密钥存储（窄端口；宿主域函数不摸主库连接）
+    fn secrets_store(&self) -> &Arc<dyn SecretsStore>;
 }
 
 // ==================== WasmHostContext 角色接口实现 ====================
-
-impl DbScope for WasmHostContext {
-    fn database(&self) -> &Arc<Mutex<Database>> {
-        self.database()
-    }
-    fn plugin_dbs(&self) -> &Arc<Mutex<HashMap<String, Arc<Mutex<Database>>>>> {
-        &self.plugin_dbs
-    }
-    fn get_or_create_plugin_db<'a>(
-        &'a self,
-        plugin_id: &'a str,
-    ) -> Pin<Box<dyn std::future::Future<Output = crate::Result<Arc<Mutex<Database>>>> + Send + 'a>>
-    {
-        Box::pin(self.get_or_create_plugin_db(plugin_id))
-    }
-}
 
 impl PermissionScope for WasmHostContext {
     fn permission(&self) -> &Arc<crate::permission::PermissionManager> {
@@ -1378,6 +1372,12 @@ impl PermissionScope for WasmHostContext {
 impl StorageScope for WasmHostContext {
     fn storage(&self) -> &Arc<crate::storage::PluginStorage> {
         &self.storage
+    }
+}
+
+impl SettingsScope for WasmHostContext {
+    fn settings(&self) -> &Arc<dyn wasmnest_host_api_core::settings::SettingsStore> {
+        &self.settings
     }
 }
 
@@ -1396,12 +1396,6 @@ impl NetworkAuthScope for WasmHostContext {
 impl BusScope for WasmHostContext {
     fn message_bus(&self) -> &Arc<crate::bus::MessageBus> {
         self.message_bus()
-    }
-}
-
-impl AppHandleScope for WasmHostContext {
-    fn app_handle(&self) -> Option<&tauri::AppHandle> {
-        self.app_handle()
     }
 }
 
@@ -1450,6 +1444,10 @@ impl SecretsScope for WasmHostContext {
     ) -> &Arc<std::sync::RwLock<std::collections::HashMap<(String, String), String>>> {
         &self.secrets_cache
     }
+
+    fn secrets_store(&self) -> &Arc<dyn SecretsStore> {
+        &self.secrets
+    }
 }
 
 /// 指标快照源缺失占位（无头 / 测试 / 装配漏接）
@@ -1466,7 +1464,10 @@ impl crate::monitor::MetricsSnapshotSource for UnimplementedMetricsSnapshot {
 
 /// 能力注册表缺失占位（移动 `new_with_ports` 缺省注入）——所有路由方法
 /// fail-visible 拒绝（移动形态无能力路由消费方；若新增消费点须停下评估归属）。
-pub(crate) struct NoopCapabilityProvider;
+/// 空能力提供者（无头装配 / 测试：任何能力查询都视为「无提供者」）
+///
+/// 与 `UnimplementedPorts` 同向：缺席不 panic，由调用点按 fail-visible 处理。
+pub struct NoopCapabilityProvider;
 
 impl CapabilityProvider for NoopCapabilityProvider {
     fn is_available(&self, _name: &str) -> bool {

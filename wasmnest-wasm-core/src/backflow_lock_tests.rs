@@ -1,6 +1,6 @@
 //! 内核防回接锁测试面（9 把反向锁 + 迁移史说明）
 //!
-//! 从 `lib.rs` 内联 `mod tests` 抽出（issue #18）：`lib.rs` 生产面只留模块声明与
+//! 从 `lib.rs` 内联 `mod tests` 抽出：`lib.rs` 生产面只留模块声明与
 //! facade，治理面（锁与迁移史注释）留在本测试子模块；模块路径与内联形态等价，
 //! `include_str!` / 文件扫描类判据的相对路径基准（`CARGO_MANIFEST_DIR`）不变。
 
@@ -67,7 +67,7 @@ fn normalized_module_line(line: &str) -> String {
 /// 整核抽出后的模块可见性锁：核心机制模块全部公开（lib 与集成测试经垫片消费）
 #[test]
 fn core_modules_are_public() {
-    let _: fn() -> crate::db::Database;
+    // 核心不再有 `db` 模块/主库类型；存储只经注入的窄仓储（见 storage.rs）
     // 桌面装配面（PluginHost / WasmHostContext）为 desktop-assembly 专属——
     // 单形态后交集核心仍不含这两个装配类型（语义边界）
     #[cfg(feature = "desktop-assembly")]
@@ -148,38 +148,63 @@ fn pty_module_must_not_return_to_wasm_core() {
     );
 }
 
-/// `src/host_api/http.rs` 的**反向**防回接锁
+/// `http.fetch` 执行器**反向**防回接锁
 ///
-/// 与其他四域（pty / mdns / peer / ws）不同，本文件**不是整文件迁走**：内核仍留
-/// `HttpUnitExecutor`（host-task 面执行器，注册点必须与留 core 的任务引擎同侧）。
-/// 回接形态因此不是「文件回来」，而是「端口 adapter 偷偷长回同一个文件」——
-/// `HostHttpPorts` 与 `set_domain_ports`（域端口装配）一旦在本文件复活，就会有
-/// 第二份 adapter 实现 / 二次装配（`OnceLock` 首个装配者胜出 ⇒ 静默投错上下文）。
+/// HTTP 任务执行器已迁桌面宿主（宿主的 `plugin/http.rs`）；内核只保留
+/// `UnitExecutor` 接口、自报收集与重复名校验。回接形态 = `host_api.rs` 重新声明
+/// `mod http;`，或 `host_api/http.rs` 的生产代码行重新出现执行器 / 端口 adapter
+/// 词汇（`HttpUnitExecutor` / `HostHttpPorts` / `set_domain_ports` /
+/// `wasmnest_server_http`）。
 ///
-/// 判据按**代码行**比对（跳注释行）：本文件的模块文档正当地提到被迁走的东西，
-/// 注释不该被判红（锁自己判红 = 锁空转）。
+/// 判据按**代码行**比对（跳注释行）：迁移指针文件正当地在注释里提到旧位置，
+/// 注释不该被判红（锁自己判红 = 锁空转）。宿主侧正向锚点（执行器确实自报
+/// `http.fetch`）在桌面 `plugin/http.rs` 的单元测试；本仓锁只防回流。
 #[test]
-fn http_adapter_must_not_return_to_wasm_core() {
+fn http_executor_must_not_return_to_wasm_core() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let module_path = manifest_dir.join("src/host_api.rs");
+    let module_source =
+        std::fs::read_to_string(&module_path).expect("src/host_api.rs 必须在场（域模块声明真源）");
+    let http_mod = module_source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .find(|line| line.contains("mod http;"));
+    assert!(
+        http_mod.is_none(),
+        "src/host_api.rs 的代码行重新声明了 `mod http;`（行：{http_mod:?}）：\
+         http.fetch 执行器已迁桌面宿主 `src-tauri/src/plugin/http.rs`，内核不得回接"
+    );
+
+    // 迁移指针文件仍在场（防止「删文件即放行」式失守）；其生产代码行不得重新
+    // 出现执行器 / 端口 adapter 词汇。
     let path = manifest_dir.join("src/host_api/http.rs");
     let source = std::fs::read_to_string(&path)
-        .expect("src/host_api/http.rs 必须在场（HttpUnitExecutor 的住所）");
-    // 正面锚点（防空转）：执行器本尊必须在，否则本锁可能对着一个空文件恒绿
-    assert!(
-        source.contains("HttpUnitExecutor"),
-        "src/host_api/http.rs 必须仍含 HttpUnitExecutor（本锁的正面锚点）"
-    );
-    for needle in ["HostHttpPorts", "set_domain_ports"] {
+        .expect("src/host_api/http.rs 必须保留为迁移指针（不得静默删除后另起模块）");
+    for needle in [
+        "HttpUnitExecutor",
+        "HostHttpPorts",
+        "set_domain_ports",
+        "wasmnest_server_http",
+    ] {
         let hit = source
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
             .find(|line| line.contains(needle));
         assert!(
             hit.is_none(),
-            "src/host_api/http.rs 的代码行出现 `{needle}`（行：{hit:?}）：http 端口 adapter \
-             与装配自报同住宿主 `src-tauri/src/plugin/http.rs`，不得回流内核"
+            "src/host_api/http.rs 的代码行出现 `{needle}`（行：{hit:?}）：执行器与端口 \
+             adapter 同住宿主 `src-tauri/src/plugin/http.rs`，不得回流内核"
         );
     }
+
+    // 正面锚点（防空转）：内核收集/校验机制必须仍在，否则本锁可能对着空文件恒绿。
+    let executor_source =
+        std::fs::read_to_string(manifest_dir.join("src/host_api/unit_executor.rs"))
+            .expect("src/host_api/unit_executor.rs 必须在场（执行器接口 + 自报收集面）");
+    assert!(
+        executor_source.contains("register_collected_unit_executors_with"),
+        "src/host_api/unit_executor.rs 必须保留统一收集/校验入口（本锁的正面锚点）"
+    );
 }
 
 /// `src/host_api/crypto.rs` **反向**防回接锁
@@ -221,7 +246,7 @@ fn crypto_domain_must_not_return_to_wasm_core() {
 ///   文档）；
 /// - `permission.rs` 的 `PERMISSION_AUTH` 词汇再导出。
 ///   （`src/utils/auth/identity.rs` 连接身份垫片已随无消费者整体退役，2026-10-10：
-///   宿主裁决面 `auth_center.rs` 改直连 `wasmnest-server-base::identity`。）
+///   宿主裁决面 `auth_center.rs` 改直连 `wasmnest-base::identity`。）
 #[test]
 fn auth_domain_must_not_return_to_wasm_core() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -329,7 +354,7 @@ fn api_call_wit_impl_must_not_return_to_wasm_core() {
 /// 功能级统一迁 core `host-platform`）的 **WIT impl 落宿主**
 /// `src-tauri/src/plugin/{fs,platform}.rs`（路径 B，自带 bindgen 装配）；
 /// 原 `host-events-desktop`（notify）整 interface 已随通知统一**退役**
-/// （本体进共享域契约 `wasmnest-os-contract/wit/notify.wit`，实现按端住宿主
+/// （本体进共享域契约 `wasmnest-contract/wit/notify.wit`，实现按端住宿主
 /// `plugin/notify.rs`）；`abi-form` 是 guest **导出**（SDK `wasm_entry!`
 /// 宏 + 宿主 verify_abi 消费），源在 SDK，内核无对应实现。内核只留交集子集的
 /// 域实现：`fs.rs` 的 `fs_read_dir` / `fs_canonicalize` / `fs_stat` **实现本体
@@ -484,7 +509,7 @@ fn binding_surface_must_not_return_to_wasm_core() {
                 continue;
             }
             // 自排除：本锁所在文件（禁用名单本身就是带这些词汇的字面量行）。
-            // 锁从 `src/lib.rs` 抽到本文件后（issue #18），自排除目标随之改为本文件；
+            // 锁从 `src/lib.rs` 抽到本文件后，自排除目标随之改为本文件；
             // `src/lib.rs` 已不再持有这些字面量，无需排除。
             if path == manifest_dir.join("src/backflow_lock_tests.rs") {
                 continue;

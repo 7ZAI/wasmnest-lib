@@ -21,8 +21,9 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use crate::db::Database;
 use crate::host_api::sqlite_ports::{BoxedBlocked, PluginDbFuture, SqlitePorts};
+use wasmnest_host_sqlite::Database;
+use wasmnest_host_sqlite::SqlitePluginDbHandle;
 
 /// 私有库缺席时的错误文案（与宿主 `WasmHostContext::get_or_create_plugin_db` 无头分支
 /// 的 `AppError::Plugin(..).to_string()` 逐字一致——端口返回的就是那串文本）
@@ -156,7 +157,12 @@ impl SqlitePorts for FakePorts {
             .get(&plugin_id)
             .cloned();
         match hit {
-            Some(arc) => Box::pin(async move { Ok(arc) }),
+            Some(arc) => {
+                // 替身与生产同样只交出窄句柄（数据库实例本身仍供 setup 断言直接用）
+                let handle: Arc<dyn wasmnest_host_api_core::plugin_db::PluginDbHandle> =
+                    Arc::new(SqlitePluginDbHandle::new(plugin_id.clone(), arc));
+                Box::pin(async move { Ok(handle) })
+            }
             None => Box::pin(async { Err(HEADLESS_NO_PLUGIN_DB.to_string()) }),
         }
     }

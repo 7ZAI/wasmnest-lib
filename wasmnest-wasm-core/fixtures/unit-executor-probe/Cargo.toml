@@ -1,0 +1,19 @@
+[package]
+name = "wasmnest-fixture-unit-executor-probe"
+version = "0.0.1"
+license = "MIT"
+description = "T02 执行器自报链接期夹具：linked / unlinked / duplicate 三个二进制分别证明收集、漏链接与重复自报"
+authors = ["binblink"]
+edition = "2021"
+publish = false
+
+[dependencies]
+# 被测机制本体（收集入口 / 校验 / 注册）
+wasmnest-wasm-core = { path = "../..", default-features = false }
+
+# 自报夹具库：linked 强制引用、unlinked 不提及
+wasmnest-fixture-unit-executor-probe-lib = { path = "../unit-executor-probe-lib" }
+
+# duplicate 二进制自己的两份自报
+inventory = "0.3"
+serde_json = "1"

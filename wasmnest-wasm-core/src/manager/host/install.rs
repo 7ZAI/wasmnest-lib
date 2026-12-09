@@ -4,7 +4,6 @@
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
 
 use super::*;
-use tauri::Manager;
 impl PluginHost {
     /// 从 zip 分发包安装插件（dev 合入；fresh install 默认不恢复旧数据）
     ///
@@ -37,9 +36,15 @@ impl PluginHost {
         options: InstallOptions,
     ) -> crate::Result<String> {
         let zip_path = std::path::Path::new(zip_path);
+        // 安装包读取/展开端口：装配期由宿主注入（缺省 fail-visible，不静默当空包）
+        let archive_reader = self.wasm_host_ctx.archive_reader();
         if upgrade {
             // 升级前置：先解出目标 id（任何落盘动作之前），注册表里裁决运行态与来源。
-            let plugin_id = crate::manager::downloader::PluginDownloader::peek_plugin_id(zip_path)?;
+            let plugin_id =
+                crate::manager::downloader::PluginDownloader::peek_plugin_id_with_archive(
+                    archive_reader.as_ref(),
+                    zip_path,
+                )?;
             {
                 let plugins = self.plugins.read().await;
                 let loaded = plugins.get(&plugin_id).ok_or_else(|| {
@@ -95,7 +100,8 @@ impl PluginHost {
             self.plugins.write().await.remove(&plugin_id);
         }
         let plugin_id = if upgrade {
-            crate::manager::downloader::PluginDownloader::upgrade_from_file(
+            crate::manager::downloader::PluginDownloader::upgrade_from_file_with_archive(
+                archive_reader.as_ref(),
                 zip_path.to_str().ok_or_else(|| {
                     crate::AppError::Plugin("Plugin package path is not valid UTF-8".to_string())
                 })?,
@@ -109,7 +115,11 @@ impl PluginHost {
             // 不可能是当前生效安装（keep-data 残留 / 被装载期重复裁决拒绝的休眠
             // 副本 / tombstone 后重装）。宿主在这里裁决后交给替换入口，避免旧目录
             // 把重装卡成 "already installed"；是否保留旧数据由 options 决定。
-            let target_id = crate::manager::downloader::PluginDownloader::peek_plugin_id(zip_path)?;
+            let target_id =
+                crate::manager::downloader::PluginDownloader::peek_plugin_id_with_archive(
+                    archive_reader.as_ref(),
+                    zip_path,
+                )?;
             if self.plugins.read().await.contains_key(&target_id) {
                 return Err(crate::AppError::Plugin(format!(
                     "Plugin '{}' is already installed. Uninstall it first to install a new version.",
@@ -121,7 +131,8 @@ impl PluginHost {
             } else {
                 crate::manager::downloader::InstallDataPolicy::Discard
             };
-            crate::manager::downloader::PluginDownloader::install_from_file_replacing_residue(
+            crate::manager::downloader::PluginDownloader::install_from_file_replacing_residue_with_archive(
+                archive_reader.as_ref(),
                 path_str,
                 &self.user_plugins_dir,
                 data_policy,
@@ -501,7 +512,8 @@ impl PluginHost {
         // 授权策略与授权记录：**卸载清空 / 重装即全新授权**。
         // 不跟着 `clear_all` 走 —— 那是插件私有存储，这两张表在主库。停用不清空，
         // 那是另一条语义（见 auth_policy::purge_plugin 的文档与 lifecycle 用例）
-        let auth_store = crate::security::auth_policy::AuthPolicyStore::new(self.storage.db());
+        let auth_store =
+            crate::security::auth_policy::AuthPolicyStore::with_ledger(self.storage.auth_ledger());
         if let Err(e) = auth_store.purge_plugin(plugin_id).await {
             tracing::warn!(
                 plugin_id = %plugin_id,
@@ -530,14 +542,13 @@ impl PluginHost {
         Ok(())
     }
 
-    /// 插件私有数据库目录（与 `WasmHostContext::get_or_create_plugin_db` 同一布局）
+    /// 插件私有数据库目录（与私有库工厂同一布局：`root/<plugin_id>`）
     ///
-    /// 无头上下文没有 AppHandle 时返回 None；此时调用方以安装目录作为数据目录。
+    /// 根目录是装配输入；未装配时返回 None，调用方以安装目录作为数据目录。
     fn plugin_data_dir(&self, plugin_id: &str) -> Option<PathBuf> {
         self.wasm_host_ctx
-            .app_handle()
-            .and_then(|handle| handle.path().app_data_dir().ok())
-            .map(|dir| dir.join("plugins").join(plugin_id))
+            .plugin_db_root_opt()
+            .map(|root| root.join(plugin_id))
     }
 
     /// 删除安装目录中的代码文件，只保留插件私有库（`plugin.db` 家族）

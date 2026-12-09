@@ -49,37 +49,25 @@ publish = false
 default = ["desktop-assembly"]
 desktop-assembly = [
 
-    # 桌面专属装配面。**不再包含任何端 SDK**：静态 Rust 插件面已于 2026-12-04
-    # 整面退役（issue #16）——`WasmNestPluginEntry` / `PluginCommand` /
-    # `TerminalHandler` 的消费点全部删除，`wasmnest-plugin-api` 依赖随之摘除。
-    # 将来的 Rust 扩展插件是**独立机制**（不与 WASM 插件同表、不同插件模型），
-    # 重建时另立模块，勿把 SDK 词汇塞回内核。
-    # 三个能力域 crate（issue #17）：桌面装配面消费其引擎面 ——
-    # `manager/host/register.rs` 的 WS 端点登记、`activation.rs` 的传输计数、
-    # `host_api/http.rs` 的 `HttpUnitExecutor`（该模块本就 desktop-assembly 门控）、
-    # 统一壳的强制引用行（DomainHooks 停用回收）。移动形态不开本 feature ⇒
-    # 三条依赖边不入图。
-    "dep:wasmnest-server-websocket",
-    "dep:wasmnest-server-http",
-    "dep:wasmnest-server-peer-net",
+    # 桌面专属装配面（`PluginHost` / 宿主装配链 / 基础服务）。**不再包含任何端
+    # SDK**：静态 Rust 插件面已于 2026-12-04 整面退役——
+    # `WasmNestPluginEntry` / `PluginCommand` / `TerminalHandler` 的消费点全部
+    # 删除，`wasmnest-plugin-api` 依赖随之摘除。将来的 Rust 扩展插件是**独立
+    # 机制**（不与 WASM 插件同表、不同插件模型），重建时另立模块，勿把 SDK
+    # 词汇塞回内核。**也不携带任何能力域 crate 边**：WS 端点登记 / HTTP 执行器 /
+    # peer 上下文与强制链接行均已迁各端宿主。
 ]
 # 测试支持面（test_support：无头装配 / 转发面 / 移动宿主消费的 mock 面；wasm-core
 # 测试与两端宿主集成测试消费）
 # 夹具组件构建器（原 `wit-component` 消费方）已随夹具 crate 迁平台仓，
-# 本 feature 不再关联任何构建器依赖。
-# 三个能力域 crate 随本 feature 一并开启：测试面的域端口替身
-# （`test_support/common.rs::kernel_test_domain_ports`）要装 ws / http 端口。
-test-support = [
-    "dep:wasmnest-server-websocket",
-    "dep:wasmnest-server-http",
-    "dep:wasmnest-server-peer-net",
-]
+# 本 feature 不再关联任何构建器依赖；peer 上下文同样已迁宿主，测试面不再开启
+# 任何能力域 crate。
+test-support = []
 
 [dependencies]
-# ==================== 宿主平台（D2：保留 tauri 依赖，不做零-tauri 反转） ====================
-# tauri 内部对各 target 的 webview 后端 cfg 正确（Linux 桌面 = webkit2gtk /
-# Android = 系统 WebView），不构成 Android 撞车点。
-tauri = { version = "2", features = ["protocol-asset", "tray-icon", "test"] }
+# ==================== 宿主平台（零 Tauri 依赖） ====================
+# 路径 / 事件 / 授权询问全部经窄口注入（`HostPaths` / `EventSink` / `PromptSink`），
+# 平台适配器住宿主；本 crate 生产形态不再链接 tauri（及其 webkit2gtk / dbus 传递面）。
 
 # 文件选择对话框已端口化（`PlatformPickerPort`）：内核不再直接调用
 # `tauri-plugin-dialog`，对话框本体由两端宿主各自实现并装配。
@@ -110,38 +98,24 @@ wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.0.1"
 # 桌面基础层（错误/常量/错误边界/系统信息/网络配置/连接身份/端口 traits）。
 # **双端共享基础层，无条件保留**——移动 fork 自持的 error.rs 是
 # fork 漂移，机制面合一正向对齐本 crate 真源
-wasmnest-server-base = { path = "../wasmnest-server-base", version = "0.0.1" }
+wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
 
-# 三个能力域 crate（实现 + 插件绑定层 + 自动注册）——**桌面装配面 / 测试面可选**
-# （issue #17：移动形态 `default-features = false` 不应传递拉入 server-core 的
-# actix / rusqlite）。三条曾把依赖拽成无条件的消费边，已逐条中立化：
-# - ws 帧投递：内核只认 `wasmnest_server_base::ports::EndpointFrameSink`（中立窄出口），
-#   能力域适配器 `plugin_binding::endpoint_frame_sink` 由端宿主装配时注入；
-#   降级语义 / 丢弃计数落 `wasmnest_server_base::ws_frame`（两处共用一份）；
-# - `PeerCtxProvider`（引 `serde_peer_net::PeerCtx`）：只有桌面装配面写入/读取，随
-#   `desktop-assembly` 门控（移动宿主自持 `peer/ports.rs` 的总线端口实现）；
-# - `HttpUnitExecutor`：本就在 `desktop-assembly` 下（`host_api/http.rs` 模块门控）。
-# 剩下的是**桌面专属消费**（`manager/host/register.rs` 的 WS 端点登记、
-# `activation.rs` 的传输计数），以及测试面的端口替身（`test_support/common.rs`）。
-# - **server crate 的 `common-host`（绑定层/自报）由桌面宿主开启**（桌面
-#   `src-tauri/Cargo.toml` 依赖时带 feature；桌面宿主 `plugin/{http,ws,peer}.rs`
-#   有 `use <crate> as _;` 强制引用 + `expect_host_module!`）——移动宿主不开（用
-#   自有 `host_domains/{http,ws,peer,mdns}` 实现，能力域 crate 仅引擎面）。
-# - 第四域 discovery 由宿主直接依赖（adapter 在 src/plugin/mdns.rs）；
-#   ws-client-engine（移动 host-websocket 客户端域引擎）由移动宿主直接
-#   依赖——本 crate 对两者零引用。
-wasmnest-server-websocket = { path = "../wasmnest-server-websocket", version = "0.0.1", optional = true }
-wasmnest-server-http = { path = "../wasmnest-server-http", version = "0.0.1", optional = true }
-wasmnest-server-peer-net = { path = "../wasmnest-server-peer-net", version = "0.0.1", optional = true }
+# 能力域 crate 依赖边已全部摘除（ws / http / peer）：端点登记、HTTP 任务执行器
+# 与 peer 上下文（`PeerCtx` 类型）均随各自 adapter 迁各端宿主，内核只消费中立
+# 端口（如 `wasmnest_base::ports::EndpointFrameSink`）与宿主自报结果。
+# server crate 的 `common-host`（绑定层/自报）与 `use <crate> as _;` 强制引用
+# 一律由各端宿主声明（桌面 `plugin/{http,ws,peer,mdns}.rs`、移动自有
+# `host_domains/*`）；discovery / ws-client-engine 同样只由宿主直接依赖——
+# 本 crate 对全部能力域零引用、零声明。
 
-# 桌面端 SDK（`wasmnest-plugin-api`）依赖已于 2026-12-04 摘除（issue #16）：
+# 桌面端 SDK（`wasmnest-plugin-api`）依赖已于 2026-12-04 摘除：
 # 它只为「静态 Rust 插件面」（inventory 静态注册 + PluginCommand / TerminalHandler
 # 分派）而存在，而该面在桌面二进制里既无生产者（`wasmnest-apps` 全仓零
 # `submit_plugin!`）也无加载路径（宿主不链接、不 dlopen；生产者本身是 cdylib）。
 # 内核因此回到「零端 SDK」：机制面只依赖共享地基与契约仓。
 
 # 测试组件编码（core module → 组件）依赖随夹具构建器迁平台仓；
-# 能力仓自持夹具均直出组件（wasip2 直出 / wit-bindgen 直出），不再需要本依赖。
+# 能力仓自持夹具均直出组件（wasip2/wasip3 直出 / wit-bindgen 直出），不再需要本依赖。
 # 对等网络共享基础设施（节点身份 + 自签证书）——双端共享（移动 fork 同依赖）
 # 2026-10-22 peer-net-dissolve：`wasmnest-peer-net` 已拆分并入
 # `wasmnest-server-peer-net`（本 crate 的 PeerCtx 消费链本就指向后者），此死依赖删除
@@ -168,10 +142,7 @@ tracing = { version = "0.1", features = ["attributes"] }
 
 # 错误处理
 anyhow = "1"
-thiserror = "1"
 
-# 文件监听（dev watcher）
-notify = "6"
 
 # 正则
 regex = "1"
@@ -186,32 +157,18 @@ futures-util = "0.3"
 # 目录定位
 dirs = "6.0.0"
 
-# HTTP 客户端（host-http 出站代理）——双端共有（移动 http_engine 同用）
-# **必须 `default-features = false`**：reqwest 默认集含 `default-tls`（= native-tls
-# → openssl-sys），而交叉编译到 Android（aarch64-linux-android）时 openssl-sys 找不到
-# 目标侧 OpenSSL，构建脚本直接失败（2026-10-13 移动 dev 实测；本 crate 是共享 crate，
-# 它开的 feature 会经 feature 合并钉死两端）。
-# TLS 后端**由各端宿主声明**（合并后生效）：桌面 `src-tauri/Cargo.toml` 的 reqwest
-# 用默认集 = native-tls（Linux 有系统 OpenSSL）；移动宿主显式开 `rustls-tls`（可交叉
-# 编译，与退役 fork crate `移动 fork packages/wasmnest-wasm-core` 的原声明同形）。
-# 本 crate 只保留与后端无关的 `stream`（body 流类型），不锁任何 TLS 后端。
-reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+# URL 解析（网络授权归一化）——`url::Url` 是 `reqwest::Url` 的同源类型，
+# 核心只需要解析/归一化，不再拖入 HTTP 客户端及其 TLS / actix 依赖。
+url = "2"
 
-# 数据库
-# `limits`：插件私有库连接把 `SQLITE_LIMIT_ATTACHED` 钉成 0（2026-11-09 审核 2.1：
-# guest SQL 不得用 ATTACH 把任意文件挂到本连接上——绕过 fs_auth 的文件授权模型）
-rusqlite = { version = "0.32", features = ["bundled", "hooks", "limits"] }
-
-# 用户插件 zip 解压安装
-zip = "4.6"
+# 用户插件 zip 解压安装已迁共享适配 crate（wasmnest-plugin-archive）：
+# 核心只消费 `wasmnest-host-api-core::plugin_archive` 窄端口，不链接压缩包驱动。
 
 # 随机数 / 编码（通用原语，随整核保留）
 rand = "0.8"
 
 # 编码
-base64 = "0.22"
 hex = "0.4"
-encoding_rs = "0.8"
 
 # 进程组信号（Android 同有 libc，无条件保留无害）
 libc = "0.2"
@@ -222,38 +179,24 @@ sha2 = "0.10"
 # `crate::app_update` 的纯逻辑，不在各端各写一套）
 semver = "1"
 
-# Windows：文件定位 COM API（opener）+ 电源唤醒监听
+# Windows：应用 CLI PATH 变更后的 WM_SETTINGCHANGE 广播（仅 desktop-assembly 的
+# 宿主服务面使用；平台定位/COM 已随 opener 迁桌面宿主）
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Registry", "Win32_System_LibraryLoader"] }
-
-# Linux 桌面：systemd-logind 休眠抑制 + webkit 类型引用。
-# Android 与桌面同 `target_os = "linux"`——不加
-# `not(target_os = "android")` 会在 Android 编译时拉入桌面库（唯一撞车点；
-# tauri 自身的 webview target cfg 正确，见上）
-[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dependencies]
-dbus = "0.9"
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3"
 
-# 测试 harness 宿主已随模块删除（host_harness.rs 真死）——
-# 原 harness 起 HTTP+WS 服务器消费 wasmnest-server-core；无消费方后该 dev-dep
-# 边摘除（依赖图门禁 `--edges no-dev` 口径不受影响）
-actix-web = "4"
+# 核心生产形态零 SQLite；真实 SQL 语义用例（schema / 迁移 / 批次回滚 /
+# 授权账本一致性）随实现住 `wasmnest-host-sqlite`，本 crate 的测试需要真实库时
+# 只在 dev 构建链接它（`cargo tree -e normal` 不含 dev-dependencies）。
+wasmnest-host-sqlite = { path = "../wasmnest-host-sqlite", version = "0.0.1" }
+rusqlite = { version = "0.32", features = ["bundled", "hooks", "limits", "extra_check"] }
 
-# 原 `flume` 夹具构建 deb-dep（manager/runtime/fixture_build.rs）
+# 原 `flume` 夹具构建 dev-dep（manager/runtime/fixture_build.rs）
 # 随构建器迁平台仓一并摘除。
-# 三个能力域 crate 的 `common-host`（WIT 绑定层 + HostModule 自报 + **DomainHooks
-# 停用回收钩子**）**仅测试编译开启**（dev-deps feature 并集）：wasm-core lib test
-# 需要 server-websocket 的 HOOKS（`deactivate` 的 ws 端点清理经
-# `DomainHooksRegistry::collected().on_plugin_purge`），而生产移动形态不能有
-# server 自报（与移动 host_domains 实现 defined-twice 冲突，见
-# 形态 feature 退役）。生产特征由两端宿主各自
-# 开启（桌面 src-tauri Cargo 带 common-host；移动不开）。
-wasmnest-server-websocket = { path = "../wasmnest-server-websocket", features = ["common-host"] }
-wasmnest-server-http = { path = "../wasmnest-server-http", features = ["common-host"] }
-wasmnest-server-peer-net = { path = "../wasmnest-server-peer-net", features = ["common-host"] }
+# 能力域 crate 的 `common-host` dev-dep（peer-net）已摘除：内核测试二进制不再
+# 链接任何能力域自报模块，白名单双向比对只由宿主组合根承担。
 
 [profile.release]
 # 与 src-tauri 同口径：panic 可被 catch_unwind 捕获（错误边界）

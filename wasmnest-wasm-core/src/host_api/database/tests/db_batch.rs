@@ -5,11 +5,11 @@
 
 use crate::host_api::database::{
     plugin_db_execute, plugin_db_execute_batch, plugin_db_query, plugin_db_query_params,
-    reject_bare_transaction_control,
 };
 use crate::host_api::sqlite_scaffold::*;
 use crate::permission::PERMISSION_STORAGE;
 use crate::system::constants::PLUGIN_DB_EXECUTE_BATCH_MAX_STATEMENTS;
+use wasmnest_host_api_core::database::reject_bare_transaction_control;
 
 // ==================== 事务批次：execute-batch ====================
 

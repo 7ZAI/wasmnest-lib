@@ -22,7 +22,8 @@ use wasmnest_host_api_core::storage::{PermissionGate, StoragePorts};
 ///
 /// 本再导出仅供 `tests/kv.rs` 既有路径消费（lib 代码不再直接引用——守卫已随
 /// 实现层上移共享核），故 cfg(test) 门控。
-#[cfg(test)]
+// 消费方：桌面装配面 `tests/kv.rs` 与 `test-support` 面用例（两者都在 test 构建）。
+#[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
 pub(crate) use crate::storage::SYSTEM_PLUGIN_ID;
 
 /// [`SqlitePorts`] → 共享核 [`StoragePorts`] 的桌面 adapter
@@ -117,5 +118,5 @@ pub fn storage_delete(ports: &dyn SqlitePorts, plugin_id: &str, key: &str) -> Re
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
 mod tests;

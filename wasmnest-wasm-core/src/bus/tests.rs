@@ -10,11 +10,9 @@ use std::sync::mpsc::{Receiver, Sender};
 /// 生产路径这份由宿主 adapter 喂入（批次 03，能力域 `endpoint_frame_sink` 包装）；
 /// 内核测试二进制里直接以 [`BusBoundWsPorts::new`] 构造。出口类型是**地基层中立
 /// trait**（issue #17），内核不认识能力域端口类型。
-fn test_ws_ports_factory() -> Arc<
-    dyn Fn(&Arc<MessageBus>) -> Arc<dyn wasmnest_server_base::ports::EndpointFrameSink>
-        + Send
-        + Sync,
-> {
+fn test_ws_ports_factory(
+) -> Arc<dyn Fn(&Arc<MessageBus>) -> Arc<dyn wasmnest_base::ports::EndpointFrameSink> + Send + Sync>
+{
     Arc::new(|bus: &Arc<MessageBus>| Arc::new(crate::bus::BusBoundWsPorts::new(Arc::clone(bus))))
 }
 use std::time::Duration;
@@ -72,8 +70,8 @@ impl BusMessageHandler for TestHandler {
 // 自整核抽出后未跑，修复仅为解除全量测试的编译阻塞）
 // P5 常量下沉：base trait 载荷形状收 base 自持副本（`wire::BusMessage`），
 // 转发进 SDK 形状的通道前做值转换（形状一致由 base 侧漂移锁钉死）。
-impl wasmnest_server_base::ports::BusMessageHandler for TestHandler {
-    fn on_message(&self, msg: &wasmnest_server_base::wire::BusMessage) -> anyhow::Result<()> {
+impl wasmnest_base::ports::BusMessageHandler for TestHandler {
+    fn on_message(&self, msg: &wasmnest_base::wire::BusMessage) -> anyhow::Result<()> {
         self.tx.send(BusMessage {
             topic: msg.topic.clone(),
             sender: msg.sender.clone(),
@@ -109,7 +107,7 @@ fn test_handler() -> (Box<dyn BusMessageHandler>, Receiver<BusMessage>) {
 
 /// 构造测试静态订阅者（base 形状，HostBusPort 端口路径；2026-10-08 补）
 fn test_base_handler() -> (
-    Box<dyn wasmnest_server_base::ports::BusMessageHandler>,
+    Box<dyn wasmnest_base::ports::BusMessageHandler>,
     Receiver<BusMessage>,
 ) {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -487,7 +485,7 @@ fn switchable_bus(initial: Arc<MessageBus>) -> Arc<std::sync::Mutex<Arc<MessageB
 #[tokio::test(flavor = "multi_thread")]
 // 统一总线插座词汇（单形态，双端编译）：HostBusPort（随宿主迁移）
 async fn late_bound_bus_port_publishes_to_current_bus_each_call() {
-    use wasmnest_server_base::ports::BusPort as _;
+    use wasmnest_base::ports::BusPort as _;
 
     let bus_a = Arc::new(MessageBus::new());
     let bus_b = Arc::new(MessageBus::new());
@@ -524,7 +522,7 @@ async fn late_bound_bus_port_publishes_to_current_bus_each_call() {
 #[tokio::test(flavor = "multi_thread")]
 // 统一总线插座词汇（单形态，双端编译）：HostBusPort（随宿主迁移）
 async fn late_bound_bus_port_registers_static_subscriber_on_current_bus() {
-    use wasmnest_server_base::ports::BusPort as _;
+    use wasmnest_base::ports::BusPort as _;
 
     let bus_a = Arc::new(MessageBus::new());
     let bus_b = Arc::new(MessageBus::new());
@@ -572,7 +570,7 @@ async fn late_bound_bus_port_registers_static_subscriber_on_current_bus() {
 #[tokio::test(flavor = "multi_thread")]
 // 统一总线插座词汇（单形态，双端编译）：HostBusPort（随宿主迁移）
 async fn late_bound_bus_port_publish_binary_to_current_bus() {
-    use wasmnest_server_base::ports::BusPort as _;
+    use wasmnest_base::ports::BusPort as _;
 
     let bus_a = Arc::new(MessageBus::new());
     let bus_b = Arc::new(MessageBus::new());
@@ -611,7 +609,7 @@ async fn late_bound_bus_port_publish_binary_to_current_bus() {
 #[tokio::test(flavor = "multi_thread")]
 // 统一总线插座词汇（单形态，双端编译）：HostBusPort（随宿主迁移）
 async fn fixed_bus_port_publishes_only_to_its_own_bus() {
-    use wasmnest_server_base::ports::BusPort as _;
+    use wasmnest_base::ports::BusPort as _;
 
     let bus_a = Arc::new(MessageBus::new());
     let bus_b = Arc::new(MessageBus::new());

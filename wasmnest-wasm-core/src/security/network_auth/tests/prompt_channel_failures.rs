@@ -2,6 +2,7 @@
 
 use super::scaffold::*;
 use super::*;
+use wasmnest_host_sqlite::Database;
 
 use std::path::Path;
 
@@ -24,8 +25,8 @@ async fn headless_context_denies_unrecorded_origin() {
 async fn emit_failure_denies_and_cleans_the_prompt() {
     let db = Database::new(Path::new(":memory:")).expect("open in-memory db");
     db.init_schema().expect("init schema");
-    let checker = NetworkAuthChecker::with_emitter(
-        Arc::new(std::sync::Mutex::new(db)),
+    let checker = NetworkAuthChecker::with_ledger_emitter(
+        sqlite_ledger(&Arc::new(std::sync::Mutex::new(db))),
         Some(Arc::new(|_event: &str, _payload: serde_json::Value| {
             Err("event channel closed".to_string())
         })),

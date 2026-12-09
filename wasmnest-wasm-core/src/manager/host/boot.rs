@@ -29,9 +29,9 @@ impl PluginHost {
     /// 无头/测试上下文无 AppHandle（`self.wasm_host_ctx().app_handle()` 为
     /// `None`）：降级为纯日志跳过（与统一异常通道同策略）。
     pub async fn notify_startup(&self) {
-        // TS-only 插件：通过 Tauri 事件通知
-        if let Some(handle) = self.wasm_host_ctx().app_handle() {
-            let _ = handle.emit(LIFECYCLE_STARTUP, serde_json::json!({}));
+        // TS-only 插件：经宿主事件口通知（无头 / 未装配 = 静默跳过）
+        if let Some(sink) = self.wasm_host_ctx().events() {
+            let _ = sink.emit(LIFECYCLE_STARTUP, serde_json::json!({}));
         }
 
         tracing::info!("PluginHost notify_startup completed");
@@ -45,9 +45,9 @@ impl PluginHost {
     /// shutdown 链）仍保持 `notify_shutdown`（优先级 15）先于 `deactivate_all`
     /// （优先级 20）的顺序，语义不变（前者只发前端事件）。
     pub async fn notify_shutdown(&self) {
-        // TS-only 插件：通过 Tauri 事件通知（无头/测试上下文降级跳过，同 notify_startup）
-        if let Some(handle) = self.wasm_host_ctx().app_handle() {
-            let _ = handle.emit(LIFECYCLE_SHUTDOWN, serde_json::json!({}));
+        // TS-only 插件：经宿主事件口通知（无头/测试上下文降级跳过，同 notify_startup）
+        if let Some(sink) = self.wasm_host_ctx().events() {
+            let _ = sink.emit(LIFECYCLE_SHUTDOWN, serde_json::json!({}));
         }
 
         tracing::info!("PluginHost notify_shutdown completed");

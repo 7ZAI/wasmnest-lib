@@ -65,7 +65,7 @@ use wasmtime::Store;
 // `src-tauri/src/plugin/api_call.rs` 路径 B 薄转发：无权限门，互调门禁在注册表）。
 // 回复道编排（`api_call` + `ReplyHandler` + 属主校验）**留内核** `host_api/api.rs`
 // ——内核 `intercall`（通用互调客户端）与 `auth_center` 桥接（注册表留内核裁决）
-// 经 `call_plugin_api_host` 消费同一条编排，与 peer/ws/http「内核仍消费引擎面」同判据。
+// 经 `call_plugin_api_host` 消费同一条编排，与 peer「内核仍消费引擎面」同判据。
 
 // ==================== host-platform ====================
 //
@@ -84,8 +84,8 @@ use wasmtime::Store;
 /// 生效白名单 = **纯宿主自报期望**（单形态 2026-10-13 收口）
 ///
 /// 原「内建在册 ∪ 宿主自报」（`IN_CRATE_HOST_MODULES` 含 ws/peer/http 三条目）随
-/// 单形态删除：三个能力域 crate 的绑定层/自报由**各端宿主**开启（桌面
-/// `src-tauri/Cargo.toml` 依赖时带 `common-host` + `plugin/{http,ws,peer}.rs` 的
+/// 单形态删除：能力域 crate 的绑定层/自报由**各端宿主**开启（桌面
+/// `src-tauri/Cargo.toml` 依赖时带 `common-host` + `plugin/{ws,peer}.rs` 的
 /// `expect_host_module!`；移动用自有 `host_domains/{http,ws,peer,mdns}` 实现）——
 /// 端差异（用能力域 crate 还是自持实现）是宿主组装事实，不进内核。
 ///
@@ -97,30 +97,12 @@ pub fn host_module_whitelist() -> Vec<&'static str> {
     wasmnest_host_kit::expected_host_modules()
 }
 
-// 强制引用行（**桌面装配面**）：三个能力域 crate 的 **rlib 静态必须进最终二进制**
-// ——不只 HostModule 自报（那是 `common-host` feature 门控、由宿主决定开不开），
-// 还有 **DomainHooks 停用回收钩子**（server-websocket 的 HOOKS，host 的
-// deactivate 经 `DomainHooksRegistry::collected().on_plugin_purge` 遍历——漏了
-// 这行，ws 出站连接/服务端端点停用不清理）。引擎面消费经普通 `use` 已链接
-// rlib，但 inventory/linkme 静态的 linker-section 需要 rlib 被**显式引用**才进
-// 二进制（`use <crate> as _;`）。白名单本身已是纯宿主自报（`expected_host_modules`，
-// 见 [`host_module_whitelist`]）；桌面宿主另在 `plugin/{http,ws,peer}.rs` 声明
-// 这三个模块的期望（其 `common-host` feature 在 src-tauri Cargo 开启），移动
-// 不自报（用自有 `host_domains/{http,ws,peer,mdns}` 实现）。
-// （`wasmnest-discovery-engine` 的强制引用行随端口 adapter 迁宿主
-//  `src-tauri/src/plugin/mdns.rs`；本 crate 不依赖该 crate。）
-//
-// **随 `desktop-assembly` 门控（issue #17）**：三个 crate 现在是内核的**可选**
-// 依赖，只由 Desktop 装配面 / 测试面开启。移动形态（`default-features = false`）
-// 既不链接它们的引擎面、也不需要它们的 DomainHooks（移动的域实现住自有
-// `host_domains/*`），故这里不能无条件引用——否则依赖边又被拽回来，第三条判据
-// （移动解析图零 actix）恒红。
-#[cfg(feature = "desktop-assembly")]
-use wasmnest_server_http as _;
-#[cfg(feature = "desktop-assembly")]
-use wasmnest_server_peer_net as _;
-#[cfg(feature = "desktop-assembly")]
-use wasmnest_server_websocket as _;
+// 强制引用行（能力域 rlib 静态必须进最终二进制）随域 adapter **全部住各端宿主**：
+// 桌面在 `plugin/{http,ws,peer,mdns}.rs` 与 `common-host` feature 同处声明
+// （`expect_host_module!` + `use <crate> as _;`），移动用自有
+// `host_domains/{http,ws,peer,mdns}` 实现、不自报。内核不链接任何能力域 crate，
+// 白名单只消费宿主自报结果（`expected_host_modules`，见 [`host_module_whitelist`]）。
+// 漏链接 / 漏白名单的方向性错误由宿主组合根的双向比对在装载期点名。
 
 /// 收集已自报的能力模块并与白名单双向比对
 fn host_module_registry() -> crate::Result<wasmnest_host_kit::ModuleRegistry> {
@@ -1008,6 +990,8 @@ impl LoadedWasmPlugin {
 
 // ==================== 测试 ====================
 
+// 复用 `crate::host_api::tests` 夹具与 `grant_permissions`（均为 test 构建面，
+// 两个构造器在零 feature 形态也都可用）。
 #[cfg(test)]
 mod tests {
 

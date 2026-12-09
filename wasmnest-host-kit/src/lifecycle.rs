@@ -67,6 +67,16 @@ pub struct DomainHooks {
     /// 静默降级：降级后插件会按自己声明的并发数规划业务、实际却少得多，属 fail-visible
     /// 反例（与 `PLUGIN_PTY_SESSIONS_CEILING_PER_PLUGIN` 的「不夹取」同口径）。
     pub on_manifest_load: Option<fn(&str, &str) -> Result<(), ManifestLoadFailure>>,
+    /// 激活成功期回调：`(host, plugin_id, declarations_json)`——能力域在宿主组合根
+    /// 完成「随激活生效」的登记（如 manifest 声明的 WS 端点）
+    ///
+    /// 与 [`Self::on_manifest_load`] 的分界：装载期只做「读声明 / 可否装载」，**不得**
+    /// 开放对外端点；需要随激活生命周期建立/回收的资源走本回调。`host` 是本次
+    /// 激活的宿主端口（能力域可向下转型取上下文，但只应做本域所需的窄接线）。
+    ///
+    /// 无返回值：非法声明 / 登记失败由能力域自行 `warn!` + 跳过，不阻断激活
+    /// （与既有 manifest WS 端点登记语义一致）。
+    pub on_plugin_activate: Option<fn(&dyn crate::ports::HostPorts, &str, &str)>,
     /// 停用期回调：`(plugin_id)`——回收该插件在能力域内的全部资源
     ///
     /// 无返回值：回收是尽力而为的清理（句柄已失效时重复回收必须幂等），失败一律
@@ -220,6 +230,28 @@ impl DomainHooksRegistry {
             }
         }
     }
+
+    /// 激活成功期：遍历全部钩子下发声明端点 JSON（跳过未实现的时点）
+    ///
+    /// 返回实际被调用的钩子数：`0` = 宿主没有接任何激活钩子，调用方据此
+    /// fail-visible（声明端点不会被登记，插件仍可激活但端点不可达）。
+    ///
+    /// 回调无返回值：非法声明 / 登记失败由能力域自行 `warn!` + 跳过。
+    pub fn on_plugin_activate(
+        &self,
+        host: &dyn crate::ports::HostPorts,
+        plugin_id: &str,
+        declarations_json: &str,
+    ) -> usize {
+        let mut called = 0;
+        for hooks in &self.hooks {
+            if let Some(callback) = hooks.on_plugin_activate {
+                callback(host, plugin_id, declarations_json);
+                called += 1;
+            }
+        }
+        called
+    }
 }
 
 #[cfg(test)]
@@ -232,8 +264,28 @@ mod tests {
     static PROBE: DomainHooks = DomainHooks {
         name: "kit-lifecycle-probe",
         on_manifest_load: None,
+        on_plugin_activate: Some(observe_activate),
         on_plugin_purge: None,
     };
+
+    static ACTIVATED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn observe_activate(_host: &dyn crate::ports::HostPorts, plugin_id: &str, _json: &str) {
+        assert!(!plugin_id.is_empty());
+        ACTIVATED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// `HostPorts` 的测试占位：激活钩子只校验遍历，不消费宿主能力
+    struct DummyHost;
+
+    impl crate::ports::HostPorts for DummyHost {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
 
     crate::submit_hooks!(PROBE);
 
@@ -241,6 +293,7 @@ mod tests {
     static REJECT_PROBE: DomainHooks = DomainHooks {
         name: "kit-lifecycle-reject-probe",
         on_manifest_load: Some(reject_manifest),
+        on_plugin_activate: None,
         on_plugin_purge: None,
     };
 
@@ -259,6 +312,7 @@ mod tests {
     static UNAVAILABLE_PROBE: DomainHooks = DomainHooks {
         name: "kit-lifecycle-a-unavailable-probe",
         on_manifest_load: Some(unavailable_manifest),
+        on_plugin_activate: None,
         on_plugin_purge: None,
     };
 
@@ -277,6 +331,7 @@ mod tests {
     static OBSERVER_PROBE: DomainHooks = DomainHooks {
         name: "kit-lifecycle-z-observer-probe",
         on_manifest_load: Some(observe_manifest),
+        on_plugin_activate: None,
         on_plugin_purge: None,
     };
 
@@ -340,6 +395,19 @@ mod tests {
         let registry = DomainHooksRegistry::collected();
         // 两个探针的 purge 钩子都是 None ⇒ 遍历应静默跳过
         registry.on_plugin_purge("plugin-a");
+    }
+
+    /// 激活成功期：实现 `on_plugin_activate` 的钩子被遍历，计数可用于缺失诊断
+    #[test]
+    fn activation_hook_is_traversed() {
+        let before = ACTIVATED.load(std::sync::atomic::Ordering::SeqCst);
+        let registry = DomainHooksRegistry::collected();
+        let called = registry.on_plugin_activate(&DummyHost, "plugin-a", "[]");
+        assert!(called >= 1, "至少一个激活钩子应被遍历");
+        assert!(
+            ACTIVATED.load(std::sync::atomic::Ordering::SeqCst) > before,
+            "激活探针必须被调用"
+        );
     }
 
     /// 拒绝语义：任一钩子返回 `Err` ⇒ 短路并把该域的原因原样上抛

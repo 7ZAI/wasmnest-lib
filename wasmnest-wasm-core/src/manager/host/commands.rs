@@ -262,11 +262,11 @@ impl PluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Database;
     use crate::system::error::AppError;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::Mutex;
+    use wasmnest_host_sqlite::Database;
     /// 构造最小 PluginHost（路由错误分支测试）
     ///
     /// 空插件目录 + 内存 DB；wasmtime 初始化一次。auth_service 测试同模式。
@@ -281,11 +281,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wasmnest-cmd-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let host = PluginHost::new(
-            db,
+            crate::manager::host::sqlite_test_parts(db, dir.clone()),
             &dir,
             &dir,
-            None,
-            None,
             Vec::new(),
             crate::manager::runtime::AbiPolicy::UNCONSTRAINED,
             std::sync::Arc::new(crate::host_api::ports::UnimplementedHostFacts),

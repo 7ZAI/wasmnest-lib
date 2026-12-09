@@ -82,12 +82,9 @@ fn customizer_cannot_override_locked_knobs() {
 /// 定制失败必须显性报错，不静默降级为一个「看起来能用但参数不对」的 Engine
 #[test]
 fn customizer_error_is_reported_with_context() {
-    let storage = Arc::new(PluginStorage::new(Arc::new(std::sync::Mutex::new(
-        crate::db::Database::new(&PathBuf::from(":memory:")).expect("内存库应可建"),
-    ))));
+    let storage = PluginStorage::test_storage();
     let result = WasmRuntime::with_setup(
         storage,
-        None,
         EngineSetup::new(CoreConfig::default())
             .with_customizer(|_| Err(crate::AppError::Config("宿主要求的 target 不支持".into()))),
     );

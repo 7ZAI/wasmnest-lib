@@ -49,7 +49,7 @@
 //! 安全闸门：只回答「这个出站地址要不要问用户 / 有没有问过」，不含任何业务语义
 //! （不判断地址属于哪个服务、不解释重定向链上的业务含义）。
 
-use crate::db::Database;
+use crate::host_api::ports::PromptSink;
 use crate::security::auth_policy::{
     AuthPolicyStore, AuthRecordMatch, AuthRecordSource, AuthResource, GrantOutcome,
     AUTH_EFFECT_ALLOW, AUTH_EFFECT_DENY,
@@ -58,13 +58,8 @@ use crate::security::strategy::{self, StrategyStep, Tier};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::Emitter;
 use tokio::sync::{oneshot, Mutex};
-// db 锁统一为 std Mutex（单形态收口，与 storage.rs / auth_policy.rs 同款裁决：
-// 同步锁 + 短临界区，guard 非 Send 编译器强制无跨 await 持锁）；
-// prompts 锁恒 tokio（本模块内部请求队列状态，双端一致，不在 db 锁收敛范围）
-use std::sync::Mutex as DbMutex;
-
+use wasmnest_host_api_core::auth::AuthLedger;
 /// 出站询问的等待上限（与 fs 侧一致）
 ///
 /// **超时按拒绝**（fail-safe 默认「无应答即拒」）：不落任何记录。
@@ -116,7 +111,7 @@ pub struct NormalizedTarget {
 /// 无法解析（无 scheme / 无 host / 无端口可定）返回 `None`，由调用方 fail-visible
 /// 报错——不猜、不降级放行。
 pub fn normalize_target(url: &str) -> Option<NormalizedTarget> {
-    let parsed = reqwest::Url::parse(url).ok()?;
+    let parsed = url::Url::parse(url).ok()?;
     let origin = origin_of(&parsed)?;
     Some(NormalizedTarget {
         origin,
@@ -135,7 +130,7 @@ fn normalize_path(path: &str) -> String {
 }
 
 /// 从已解析 URL 取归一化 origin（`scheme://host:port`）
-fn origin_of(url: &reqwest::Url) -> Option<String> {
+fn origin_of(url: &url::Url) -> Option<String> {
     let scheme = url.scheme().to_ascii_lowercase();
     // host_str 不含 userinfo；IPv6 字面量自带方括号（`[::1]`），拼接即合法 origin
     let host = url.host_str()?.to_ascii_lowercase();
@@ -151,7 +146,7 @@ fn origin_of(url: &reqwest::Url) -> Option<String> {
 /// 宁可少放行一次让用户重新点头，也不把一条说不清的记录当整站授权。
 /// origin 比较忽略大小写（手改过的 `HTTPS://…` 行不得因大小写逃过 deny 记录）。
 pub fn record_covers(record: &AuthRecordMatch, target: &NormalizedTarget) -> bool {
-    let Ok(stored) = reqwest::Url::parse(&record.target) else {
+    let Ok(stored) = url::Url::parse(&record.target) else {
         return false;
     };
     let Some(stored_origin) = origin_of(&stored) else {
@@ -363,27 +358,40 @@ pub struct NetworkAuthChecker {
 }
 
 impl NetworkAuthChecker {
-    /// 创建校验器（与 [`super::fs_auth::FsAuthChecker::new`] 同一形态）
+    /// 以已验证的授权账本装配（生产路径：与 fs 判定链共用同一份账本实例）
     ///
-    /// `app_handle` 为 `None`（无头 / 测试上下文）时询问层不可用，直接拒绝。
-    pub fn new(db: Arc<DbMutex<Database>>, app_handle: Option<Arc<tauri::AppHandle>>) -> Self {
-        let emit = app_handle.map(|handle| {
-            let handle = handle.clone();
+    /// 记录读取 / 落账全部经 [`AuthLedger`]；本类型不持主库句柄——
+    /// 库故障以 `LedgerError::Database` 回到判定链（fail-safe 退化路径不变）。
+    pub fn with_ledger(ledger: Arc<dyn AuthLedger>, prompts: Option<Arc<dyn PromptSink>>) -> Self {
+        let emit = prompts.map(|sink| {
             Arc::new(move |event: &str, payload: serde_json::Value| {
-                handle.emit(event, payload).map_err(|e| e.to_string())
+                sink.emit_prompt(event, payload)
             }) as PromptEmitter
         });
-        Self::assemble(db, emit)
+        Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
     }
 
-    /// 以显式事件投递口装配（测试注入点；`None` 语义同「无头上下文」）
-    pub fn with_emitter(db: Arc<DbMutex<Database>>, emit: Option<PromptEmitter>) -> Self {
-        Self::assemble(db, emit)
+    /// 以授权账本 + Tauri 句柄装配（宿主装配面；`None` = 无头/测试上下文）
+    pub fn with_ledger_and_prompts(
+        ledger: Arc<dyn AuthLedger>,
+        prompts: Option<Arc<dyn PromptSink>>,
+    ) -> Self {
+        let emit = prompts.map(|sink| {
+            Arc::new(move |event: &str, payload: serde_json::Value| {
+                sink.emit_prompt(event, payload)
+            }) as PromptEmitter
+        });
+        Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
     }
 
-    fn assemble(db: Arc<DbMutex<Database>>, emit: Option<PromptEmitter>) -> Self {
+    /// 以账本 + 显式事件投递口装配（测试注入点；不持主库句柄）
+    pub fn with_ledger_emitter(ledger: Arc<dyn AuthLedger>, emit: Option<PromptEmitter>) -> Self {
+        Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
+    }
+
+    fn assemble(store: AuthPolicyStore, emit: Option<PromptEmitter>) -> Self {
         Self {
-            store: AuthPolicyStore::new(db),
+            store,
             emit,
             prompts: Arc::new(Mutex::new(HashMap::new())),
             batch_prompts: Arc::new(Mutex::new(HashMap::new())),

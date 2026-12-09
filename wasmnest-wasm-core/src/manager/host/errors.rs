@@ -122,12 +122,11 @@ impl PluginHost {
             throttle.insert(plugin_id.to_string(), std::time::Instant::now());
         }
 
-        // 无头/测试上下文无 AppHandle：降级为纯日志（整核抽出：直接取
-        // `self.wasm_host_ctx().app_handle()`，不再经 lib `AppContext::try_global()`）
-        let Some(handle) = self.wasm_host_ctx().app_handle() else {
+        // 无头/测试上下文无事件口：降级为纯日志
+        let Some(sink) = self.wasm_host_ctx().events() else {
             return;
         };
-        if let Err(e) = handle.emit(
+        if let Err(e) = sink.emit(
             crate::system::constants::PLUGIN_RUNTIME_ERROR,
             envelope.payload(),
         ) {
@@ -154,11 +153,11 @@ impl PluginHost {
             "[PluginHost] Plugin self-check failed"
         );
 
-        // 无头/测试上下文无 AppHandle：跳过前端提示（纯日志）
-        let Some(handle) = self.wasm_host_ctx().app_handle() else {
+        // 无头/测试上下文无事件口：跳过前端提示（纯日志）
+        let Some(sink) = self.wasm_host_ctx().events() else {
             return;
         };
-        if let Err(e) = handle.emit(crate::system::constants::PLUGIN_ERROR, envelope.payload()) {
+        if let Err(e) = sink.emit(crate::system::constants::PLUGIN_ERROR, envelope.payload()) {
             tracing::warn!(
                 plugin_id = %plugin_id,
                 "Failed to emit PLUGIN_ERROR to frontend: {}",

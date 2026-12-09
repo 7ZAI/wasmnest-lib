@@ -3,7 +3,7 @@
 //!
 //! 归属纪律：引擎级配置（`AppConfig`）、文件定位
 //! （`opener`）都是**应用无关引擎**，随机制整核迁入本 crate（进程创建垫片
-//! `process` 已随无消费者退役，2026-10-10：真源 `wasmnest-server-base::process`
+//! `process` 已随无消费者退役，2026-10-10：真源 `wasmnest-base::process`
 //! 由宿主 `system/wsl.rs` 与 `wasmnest-pty-engine` 直连）；
 //! lib 的 `system.rs` 保留组合根与业务无关宿主胶水（`app_context` / `info` /
 //! `lifecycle` / `logging` / `power` 等），经 `pub use` 垫片零改动消费本 crate。
@@ -17,8 +17,8 @@ pub mod opener;
 pub use config::AppConfig;
 
 // 与 lib 侧 `system/{constants,error,error_boundary}.rs` 同源：真源在
-// wasmnest-server-base，本 crate 内部经 `crate::system::*` 引用（wasm_core 整核
+// wasmnest-base，本 crate 内部经 `crate::system::*` 引用（wasm_core 整核
 // 内大量 `crate::system::error::…` / `crate::system::constants::…`），故在此
 // 复导出**整个模块**保持路径逐字一致（`crate::system::error::X` 形态）。lib 侧
 // 同名模块是纯 `pub use` 垫片。
-pub use wasmnest_server_base::{constants, error, error_boundary};
+pub use wasmnest_base::{constants, error, error_boundary};

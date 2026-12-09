@@ -8,7 +8,7 @@
 
 use super::scaffold::*;
 use super::*;
-use crate::manager::runtime::fixture_target::build_fixture;
+use crate::manager::runtime::fixture_target::build_wasip3_fixture;
 use crate::manager::worker::WorkerSet;
 use crate::manifest::WorkerDecl;
 use crate::permission::PERMISSION_WORKER_RUN;
@@ -34,7 +34,7 @@ async fn install_worker_fixture(host: &PluginHost, model: CallModel) -> tempfile
     std::fs::create_dir_all(dir.path().join("worker")).expect("create worker dir");
     std::fs::write(
         dir.path().join("worker").join(WORKER_FILE),
-        build_fixture("worker-guest", "wasmnest_fixture_worker_guest"),
+        build_wasip3_fixture("worker-guest", "wasmnest_fixture_worker_guest"),
     )
     .expect("write worker wasm");
     host.wasm_runtime.workers().declare(
@@ -58,7 +58,7 @@ async fn install_worker_fixture(host: &PluginHost, model: CallModel) -> tempfile
         ),
     );
 
-    let main = build_fixture("worker-main", "wasmnest_fixture_worker_main");
+    let main = build_wasip3_fixture("worker-main", "wasmnest_fixture_worker_main");
     let component = host
         .wasm_runtime
         .compile_component(&main)

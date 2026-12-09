@@ -7,29 +7,29 @@
 //!
 //! 各功能域与 SDK `host/*` trait 一一对应（仍在内核者）：
 //! api / auth_center / bus / config / database / events（交集 emit）/ fs（交集 6 +
-//! 桌面扩展三函数实现本体）/ http（执行器）/ log / platform（交集 pick-*）/
+//! 桌面扩展三函数实现本体）/ log / platform（交集 pick-*）/
 //! sqlite* / status / storage / unit_executor / wsl_fs
 //! （`wsl_fs`：WSL UNC 路径桥接，被交集 fs 函数的底层 helper 消费的**机制**，
 //! 桌面独有但随核心子集留守；`system::wsl`——WSL 发行版列举——已随桌面扩展迁宿主）
 //!
 //! **已迁宿主侧的能力域 adapter 不再在本目录**（wasm-core 纯净性收口时）：
-//! 批次 02 迁 pty、批次 03 迁 mdns / peer / ws / http（端口 adapter 落
-//! `桌面宿主 src-tauri/src/plugin/<domain>.rs`），批次 04 路径 B 迁 auth /
-//! crypto，批次 05 路径 B 迁 task / process / app / timer / connection（整域：
+//! pty / mdns / peer / ws / http 的端口 adapter 落各端宿主的 `plugin/<domain>.rs`
+//! （HTTP 任务执行器同样在宿主），auth / crypto / task / process / app / timer /
+//! connection 亦已整体迁出（整域：
 //! WIT impl + 域函数 + 单测随域走宿主）与 host-api-call 的 **WIT impl**（薄转发；
 //! 回复道编排是内核互调机制——`intercall` / `auth_center` / `call_plugin_api_host`
-//! 消费，与 peer/ws/http「内核仍消费引擎面」同判据留内核）。经 host-kit 的装配自报面
+//! 消费，与互调回复道同判据留内核）。经 host-kit 的装配自报面
 //! （`expect_host_module!`；执行器另有 `submit_unit_executor!` 自报）接入本文的装配链；
 //! 内核不点名任何具体能力域。mdns 五条原语的**能力路由**判据仍只有内核一份
-//! （见本文 [`forward_mdns_browse`] 一族的再导出）。本目录 `http.rs` 只剩
-//! `HttpUnitExecutor`（host-task 面执行器，注册点与留 core 的任务引擎同侧）。
+//! （见本文 [`forward_mdns_browse`] 一族的再导出）。HTTP 任务执行器已迁宿主
+//! （`src-tauri/src/plugin/http.rs`），本目录不再有 `http.rs` 模块。
 //!
 //! **v36 交集接口切片（批次 06）+ 2026-10-13 通知功能统一**：host-fs /
 //! host-platform / host-events 各拆出桌面独有函数为新 interface（host-fs-desktop /
 //! host-platform-desktop / abi-form），其 **WIT impl 落宿主**
 //! `src-tauri/src/plugin/{fs,platform}.rs`（路径 B；abi-form 是 guest 导出，
 //! SDK 宏与宿主 verify_abi 消费）。`notify` 本体已按功能级交集统一进共享域契约
-//! `wasmnest-os-contract/wit/notify.wit`（实现按端住宿主 `plugin/notify.rs`）；
+//! `wasmnest-contract/wit/notify.wit`（实现按端住宿主 `plugin/notify.rs`）；
 //! 桌面 `host-platform-desktop.pick-folders` 并入 core `host-platform.pick-folders`。
 //! 本目录只留交集子集的域实现：`events` 只剩 `emit_event`；`platform` 只剩
 //! `pick-files` / `pick-folders`（含 `authorize_picked` 授权链）；`fs` 的交集 6
@@ -74,8 +74,6 @@ pub mod context;
 pub(super) mod database;
 pub(super) mod events;
 pub(crate) mod fs;
-#[cfg(feature = "desktop-assembly")]
-pub(crate) mod http;
 pub(super) mod log;
 
 pub(super) mod platform;
@@ -108,7 +106,7 @@ mod wsl_fs;
 
 pub mod ports;
 /// 宿主事件 topic 词汇（pty / ws 域事件常量与订阅 topic 构建器；双端常编译——
-/// 纯数据 + 纯函数，批 2 自桌面 SDK 收口上提，平台仓 issue #36）
+/// 纯数据 + 纯函数，自桌面 SDK 收口上提）
 pub mod topics;
 // `sql_guard` 垫片（原 `validate_sql_table_prefix` / `extract_table_names` 的落点）
 // 已随迁移（单形态收口，M6）删除：主库收归（2026-10-09）后它只剩
@@ -132,7 +130,9 @@ pub use ports::{
 /// `pub(in wasm_core::host_api)`，故 `database::tests` / `storage::tests` 都够得着）
 /// 桌面装配面专属（`desktop-assembly`）：假端口实现 SqlitePorts（sqlite_ports 是
 /// 桌面装配面模块，既定语义边界——移动侧 db 域走内核 `core_binding` 单份实现）。
-#[cfg(all(test, feature = "desktop-assembly"))]
+// 门控放宽到「test 构建 + 任一装配 feature」：`test-support` 单开时该模块同样参与
+// 编译（`storage::tests` 是能力域路由用例，不依赖桌面装配），零 feature 形态则不编译。
+#[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
 pub(crate) mod sqlite_scaffold;
 
 // `test_seed_plugin_secret` 再导出已随 host-auth 域迁宿主退役：
@@ -218,15 +218,16 @@ pub(crate) fn install_capability_domain_ports(
     // 本 crate 的测试二进制不链宿主 lib ⇒ 自报为空表——此时由下面的 cfg(test) 替身补位
     // （见 `test_support::kernel_test_domain_ports` 模块文档）；宿主集成测试链的是不带
     // cfg(test) 的本 crate ⇒ 该分支不存在，不会盖掉宿主装配的真端口。
-    // 三条 Cargo 边保留（ws / peer / http）：内核仍消费它们的**引擎面**（ws 帧投递窄端口与
-    // 端点登记、peer 的 `PeerCtx` 类型（服务租约后内核不再调 peer 生命周期）、http 的
-    // `HttpUnitExecutor`），那不是能力域端口 adapter 的范畴。
+    // 能力域 crate 依赖边已全部摘除（ws / http / peer）：端点登记、HTTP 任务执行器
+    // 与 peer 上下文（`PeerCtx` 类型）均随各自 adapter 迁各端宿主；内核只消费
+    // 中立端口（如 `wasmnest_base::ports::EndpointFrameSink`）与宿主自报结果。
     let host_ports: std::sync::Arc<dyn wasmnest_host_kit::ports::HostPorts> = host_ctx.clone();
     let installed = wasmnest_host_kit::install_domain_ports(host_ports);
     if !installed.is_empty() {
         tracing::debug!(domains = ?installed, "host-declared capability domain ports installed");
     }
-    // **仅本 crate 的 lib 测试二进制**：迁出域（ws / http）的端口替身（宿主自报不在场）
+    // **仅本 crate 的 lib 测试二进制**：传输端点使用面占位（WS/HTTP 已迁宿主，
+    // 内核测试不再装配域端口；生命周期用例可覆盖本槽）
     #[cfg(test)]
     crate::test_support::kernel_test_domain_ports::install(host_ctx);
 }
@@ -239,42 +240,52 @@ pub(crate) fn install_capability_domain_ports(
 /// （wasm-core 内部测试可见）；lib 集成测试（task_e2e 等，独立测试二进制）
 /// 看不到 cfg(test) 项，提为常编译 pub 供 `wasmnest_desktop_lib::wasm_core::
 /// host_api::grant_permissions` 消费（调用点形态与原名一致，零逻辑改动）。
-#[cfg(feature = "desktop-assembly")]
+// 常编译（与消费它的测试代码一致）：本函数是 manifest 授权路径的测试等价物，
+// 桌面宿主测试（独立 crate 的测试二进制，不参与本 crate 的 cfg(test)）经
+// `wasmnest_wasm_core::host_api::grant_permissions` 消费。
 pub fn grant_permissions(ctx: &WasmHostContext, plugin_id: &str, perms: &[&str]) {
     let requested: Vec<String> = perms.iter().map(|s| s.to_string()).collect();
     ctx.permission.grant_permissions(plugin_id, &requested);
 }
 
-#[cfg(all(test, feature = "desktop-assembly"))]
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::bus::MessageBus;
-    use crate::db::Database;
+    use crate::host_api::context::HostStorageParts;
     use crate::permission::PermissionManager;
     use crate::security::fs_auth::FsAuthChecker;
     use crate::storage::PluginStorage;
-    use std::collections::HashMap;
-    use std::path::Path;
     use std::sync::Arc;
-    use std::sync::Mutex;
+    use wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory;
+    use wasmnest_host_api_core::settings::MemorySettingsStore;
+
+    /// 无头持久化装配面：内存 KV / 账本 / 设置项 + fail-visible 私有库工厂
+    pub(crate) fn memory_parts() -> HostStorageParts {
+        HostStorageParts {
+            storage: PluginStorage::test_storage(),
+            settings: Arc::new(MemorySettingsStore::default()),
+            secrets: Arc::new(wasmnest_host_api_core::secrets::MemorySecretsStore::default()),
+            plugin_db_factory: Arc::new(UnavailablePluginDbFactory),
+            plugin_db_root: Some(std::env::temp_dir()),
+            events: None,
+            prompts: None,
+            paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+        }
+    }
 
     /// 构造全内存、无头（AppHandle=None）的宿主上下文
     ///
     /// 与 `test_support::setup_wasm_runtime` 等价，但不创建 WasmRuntime：
     /// 测试只验证宿主能力实现本身，不加载 wasm 组件（免 wasmtime 依赖）
     pub(crate) fn build_host_ctx() -> Arc<WasmHostContext> {
-        let db = Database::new(&Path::new(":memory:")).expect("in-memory db");
-        db.init_schema().expect("init schema");
-        let db = Arc::new(Mutex::new(db));
-        let storage = Arc::new(PluginStorage::new(db.clone()));
+        let parts = memory_parts();
+        let storage = parts.storage.clone();
         let permission = Arc::new(PermissionManager::new());
-        let fs_auth = Arc::new(FsAuthChecker::new(storage.clone(), None, Vec::new()));
+        let fs_auth = Arc::new(FsAuthChecker::new(storage, None, Vec::new()));
         let message_bus = Arc::new(MessageBus::new());
         Arc::new(WasmHostContext::new(
-            db,
-            Arc::new(Mutex::new(HashMap::new())),
-            storage,
-            None,
+            parts,
             permission,
             fs_auth,
             message_bus,
@@ -290,17 +301,13 @@ pub(crate) mod tests {
     /// fs 恒拒、2026-10-15 ai-chatbox SIGILL 崩溃链）就是漏了 `new_with_ports`
     /// 一侧的注册；缺本夹具时那条路径在 wasm-core 自身测试里无人看守。
     pub(crate) fn build_ports_host_ctx() -> Arc<WasmHostContext> {
-        let db = Database::new(&Path::new(":memory:")).expect("in-memory db");
-        db.init_schema().expect("init schema");
-        let db = Arc::new(Mutex::new(db));
-        let storage = Arc::new(PluginStorage::new(db.clone()));
-        let fs_auth = Arc::new(FsAuthChecker::new(storage.clone(), None, Vec::new()));
+        let parts = memory_parts();
+        let storage = parts.storage.clone();
+        let fs_auth = Arc::new(FsAuthChecker::new(storage, None, Vec::new()));
         let message_bus = Arc::new(MessageBus::new());
         let status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(|_, _| {});
         Arc::new(WasmHostContext::new_headless(
-            db,
-            storage,
-            None,
+            parts,
             fs_auth,
             message_bus,
             status_reporter,

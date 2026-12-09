@@ -7,6 +7,7 @@
 //! `seen_ids`，跨扫描去重缺失；本用例从宿主入口（`PluginHost::new`）锁住修复。
 
 use super::*;
+use wasmnest_host_sqlite::Database;
 
 /// 同 id 同时存在于内置与用户目录：内置条目必须胜出，且激活不得被审批门禁拒绝
 #[tokio::test]
@@ -44,11 +45,9 @@ async fn user_copy_must_not_shadow_builtin_scan_plugin() {
     ));
     db.lock().expect("db lock").init_schema().unwrap();
     let host = PluginHost::new(
-        db,
+        crate::manager::host::sqlite_test_parts(db, builtin_dir.clone()),
         &builtin_dir,
         &user_dir,
-        None,
-        None,
         Vec::new(),
         crate::manager::runtime::AbiPolicy::UNCONSTRAINED,
         std::sync::Arc::new(crate::host_api::ports::UnimplementedHostFacts),

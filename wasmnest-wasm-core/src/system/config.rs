@@ -13,18 +13,22 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-pub use wasmnest_server_base::config::{
+pub use wasmnest_base::config::{
     default_backlog, default_client_disconnect_timeout_secs, default_client_request_timeout_secs,
     default_keep_alive_secs, default_max_connections, default_metrics_enabled,
     default_prevent_sleep, default_shutdown_timeout_secs, default_tcp_nodelay,
-    default_ws_max_frame_size_kb, default_ws_max_message_size_mb, NetworkConfig,
+    default_ws_max_frame_size_kb, default_ws_max_message_size_mb, default_ws_port, NetworkConfig,
 };
 /// 全局配置单例
 static CONFIG_INSTANCE: std::sync::OnceLock<AppConfig> = std::sync::OnceLock::new();
 
 /// 配置文件中每个 key 对应的注释说明
 static PROPERTY_COMMENTS: &[(&str, &str)] = &[
-    ("network.port", "WebSocket 服务器端口"),
+    ("network.port", "HTTP 服务器端口"),
+    (
+        "network.ws_port",
+        "WebSocket 服务器端口（独立监听，不挂在 HTTP 端口上）",
+    ),
     ("network.auto_start", "应用启动时是否自动开启服务器"),
     (
         "network.prevent_sleep",
@@ -134,6 +138,7 @@ static PROPERTY_GROUPS: &[(&str, &[&str])] = &[
         "网络配置",
         &[
             "network.port",
+            "network.ws_port",
             "network.auto_start",
             "network.prevent_sleep",
             "network.workers",
@@ -461,6 +466,7 @@ impl AppConfig {
         Self {
             network: NetworkConfig {
                 port: parse_value(props, "network.port", 8765),
+                ws_port: parse_value(props, "network.ws_port", default_ws_port()),
                 auto_start: parse_value(props, "network.auto_start", true),
                 prevent_sleep: parse_value(props, "network.prevent_sleep", true),
                 workers: parse_value(props, "network.workers", 0),
@@ -593,6 +599,10 @@ impl AppConfig {
     fn to_property_values(&self) -> HashMap<String, String> {
         let mut map = HashMap::new();
         map.insert("network.port".to_string(), self.network.port.to_string());
+        map.insert(
+            "network.ws_port".to_string(),
+            self.network.ws_port.to_string(),
+        );
         map.insert(
             "network.auto_start".to_string(),
             self.network.auto_start.to_string(),

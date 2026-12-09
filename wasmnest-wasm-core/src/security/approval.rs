@@ -331,14 +331,10 @@ pub fn verify_approval(
 #[cfg(all(test, feature = "desktop-assembly"))]
 mod tests {
     use super::*;
-    use crate::db::Database;
     use std::sync::Arc;
-    use std::sync::Mutex;
 
     async fn test_store() -> PluginApprovalStore {
-        let db = Database::new(&std::path::Path::new(":memory:")).unwrap();
-        db.init_schema().unwrap();
-        PluginApprovalStore::new(Arc::new(PluginStorage::new(Arc::new(Mutex::new(db)))))
+        PluginApprovalStore::new(PluginStorage::test_storage())
     }
 
     fn write_plugin_dir(dir: &Path, files: &[(&str, &str)]) {
@@ -635,10 +631,7 @@ mod tests {
     /// 不丢任何一方的写入（旧形态 load→save 两次独立操作在并发交错下互相覆盖）
     #[tokio::test]
     async fn concurrent_approve_revoke_do_not_lose_updates() {
-        let db = Database::new(&std::path::Path::new(":memory:")).unwrap();
-        db.init_schema().unwrap();
-        let store =
-            PluginApprovalStore::new(Arc::new(PluginStorage::new(Arc::new(Mutex::new(db)))));
+        let store = PluginApprovalStore::new(PluginStorage::test_storage());
         // 两个实例共享同一 storage（生产形态：boot / install / activation 各处
         // 各自 new PluginApprovalStore，共享同一 Arc<PluginStorage>）
         let s1 = PluginApprovalStore::new(store.storage.clone());
@@ -673,5 +666,180 @@ mod tests {
             "approve 结果不得被并发 revoke 覆盖"
         );
         assert!(!map.contains_key("com.a"), "revoke 结果必须生效");
+    }
+
+    // ==================== 真并发 + 一次性 + 失败分类 ====================
+    //
+    // 上面那条用例用 `tokio::join!` 驱动两个 `update`：两个 future 内部都没有
+    // `.await` 让出点，同一任务上实际是**串行**执行——它能证明语义正确，但压不到
+    // 「两个线程同时抢同一把库锁」这条真并发路径。下面用独立线程 + 独立 runtime
+    // 构造真实竞争。
+
+    /// 共享一份 `PluginStorage`（两个 store 实例必须盯同一个句柄才谈得上并发）
+    fn shared_storage() -> Arc<PluginStorage> {
+        PluginStorage::test_storage()
+    }
+
+    /// 真线程并发 approve：两方各自写入的条目一条都不能丢
+    #[test]
+    fn concurrent_approve_from_two_threads_keeps_every_entry() {
+        const PER_THREAD: usize = 20;
+        let storage = shared_storage();
+
+        let handles: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|prefix| {
+                let storage = storage.clone();
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .unwrap();
+                    let store = PluginApprovalStore::new(storage);
+                    rt.block_on(async {
+                        for i in 0..PER_THREAD {
+                            store
+                                .approve(
+                                    &format!("com.test.{prefix}{i}"),
+                                    &["fs:read".to_string()],
+                                    "h",
+                                    "1.0.0",
+                                )
+                                .await
+                                .unwrap();
+                        }
+                    });
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("approve thread panicked");
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let map = rt
+            .block_on(PluginApprovalStore::new(storage).load_all())
+            .unwrap();
+        assert_eq!(
+            map.len(),
+            PER_THREAD * 2,
+            "并发 approve 丢更新（期望 {} 条，实际 {}）",
+            PER_THREAD * 2,
+            map.len()
+        );
+    }
+
+    /// 真线程并发「revoke 扫荡」+「反复 approve」：撤销不得吞掉并发批准，
+    /// 批准也不得复活已撤销的旧条目
+    #[test]
+    fn concurrent_revoke_sweep_and_approve_do_not_drop_each_other() {
+        const OLD: usize = 20;
+        let storage = shared_storage();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let seed = PluginApprovalStore::new(storage.clone());
+        rt.block_on(async {
+            for i in 0..OLD {
+                seed.approve(
+                    &format!("com.test.old{i}"),
+                    &["fs:read".to_string()],
+                    "h",
+                    "1.0.0",
+                )
+                .await
+                .unwrap();
+            }
+        });
+
+        let revoker = {
+            let storage = storage.clone();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                let store = PluginApprovalStore::new(storage);
+                rt.block_on(async {
+                    for i in 0..OLD {
+                        store.revoke(&format!("com.test.old{i}")).await.unwrap();
+                    }
+                });
+            })
+        };
+        let approver = {
+            let storage = storage.clone();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                let store = PluginApprovalStore::new(storage);
+                rt.block_on(async {
+                    for _ in 0..OLD {
+                        store
+                            .approve("com.test.new", &["fs:read".to_string()], "h", "1.0.0")
+                            .await
+                            .unwrap();
+                    }
+                });
+            })
+        };
+        revoker.join().expect("revoke thread panicked");
+        approver.join().expect("approve thread panicked");
+
+        let map = rt
+            .block_on(PluginApprovalStore::new(storage).load_all())
+            .unwrap();
+        assert_eq!(
+            map.keys().cloned().collect::<Vec<_>>(),
+            vec!["com.test.new".to_string()],
+            "撤销扫荡与并发批准互相覆盖（revoke 丢失 = 过期授予存活；approve 丢失 = 批准消失）：{map:?}"
+        );
+    }
+
+    /// 回调失败：状态原样不动，错误分类仍是调用方给的 `Plugin`（不被压成 `Database`）
+    #[tokio::test]
+    async fn approve_callback_failure_skips_write_and_keeps_error_class() {
+        let storage = shared_storage();
+        // 写入一个「不是审批 map」的坏值：`parse_approvals` 反序列化即失败
+        let corrupted = serde_json::json!({ "com.test.p": "not-an-approval" });
+        storage
+            .set(SYSTEM_PLUGIN_ID, APPROVAL_STORAGE_KEY, corrupted.clone())
+            .await
+            .unwrap();
+
+        let err = PluginApprovalStore::new(storage.clone())
+            .approve("com.test.p", &["fs:read".to_string()], "h", "1.0.0")
+            .await
+            .expect_err("损坏 map 必须失败");
+        assert!(
+            matches!(err, AppError::Plugin(_)),
+            "错误分类必须保持调用方的 Plugin（压成 Database 会改信封语义）：{err:?}"
+        );
+
+        let after = storage
+            .get(SYSTEM_PLUGIN_ID, APPROVAL_STORAGE_KEY)
+            .await
+            .unwrap();
+        assert_eq!(after, Some(corrupted), "回调失败不得落半状态");
+    }
+
+    /// 公开 `FnOnce` 经 `dyn` 仓储只调用一次（重试会重复副作用）
+    #[tokio::test]
+    async fn update_callback_runs_exactly_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let storage = shared_storage();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        storage
+            .update(SYSTEM_PLUGIN_ID, "counter", move |previous| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                assert!(previous.is_none(), "首次更新应读到 None");
+                Ok(serde_json::json!(1))
+            })
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "更新回调必须恰好执行一次");
     }
 }

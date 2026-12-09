@@ -1,15 +1,40 @@
-//! 单元测试面（从 `auth_policy.rs` 内联 `mod tests` 抽出，issue #18）
+//! 单元测试面（从 `auth_policy.rs` 内联 `mod tests` 抽出）
 //!
 //! 模块路径与内联形态等价（`security::auth_policy::tests`），私有项可见性不变。
 
 use super::*;
+use std::ops::Deref;
 use std::path::Path;
+use std::sync::Mutex;
+
+use wasmnest_host_sqlite::{Database, SqliteAuthLedger};
+
+/// 测试夹具：真实 SQLite 账本 + 供 seed 直接落行的库句柄
+///
+/// 生产代码不再暴露 `AuthPolicyStore.db`；本包装只在测试侧保留句柄，
+/// `Deref` 让用例继续像原先一样调用 store 方法。
+struct TestStore {
+    store: AuthPolicyStore,
+    db: Arc<std::sync::Mutex<Database>>,
+}
+
+impl Deref for TestStore {
+    type Target = AuthPolicyStore;
+
+    fn deref(&self) -> &Self::Target {
+        &self.store
+    }
+}
 
 /// 建库并跑生产初始化（迁移被破坏时本模块用例随之变红）
-async fn store() -> AuthPolicyStore {
+async fn store() -> TestStore {
     let db = Database::new(Path::new(":memory:")).expect("open in-memory db");
     db.init_schema().expect("init schema");
-    AuthPolicyStore::new(Arc::new(Mutex::new(db)))
+    let db = Arc::new(std::sync::Mutex::new(db));
+    TestStore {
+        store: AuthPolicyStore::with_ledger(Arc::new(SqliteAuthLedger::new(db.clone()))),
+        db,
+    }
 }
 
 /// 直接插记录（写入面是 02–06 票的方法，读模型用例只消费已落库的事实）
@@ -18,7 +43,7 @@ async fn store() -> AuthPolicyStore {
 /// 这类只在特定路径上出现的列），打包成结构体反而会多出一套「默认值由谁定」的判断。
 #[allow(clippy::too_many_arguments)]
 async fn seed_record(
-    store: &AuthPolicyStore,
+    store: &TestStore,
     plugin_id: &str,
     resource: &str,
     target: &str,
@@ -51,7 +76,7 @@ async fn seed_record(
         .expect("seed auth record");
 }
 
-async fn seed_strategy(store: &AuthPolicyStore, plugin_id: &str, resource: &str, strategy: &str) {
+async fn seed_strategy(store: &TestStore, plugin_id: &str, resource: &str, strategy: &str) {
     let db = store
         .db
         .lock()
@@ -878,5 +903,315 @@ async fn first_party_dirs_are_exported_per_owner() {
     assert!(
         third_party.first_party_dirs.is_empty(),
         "不在第一方清单里的应用不得凭空获得免询问项"
+    );
+}
+
+// ==================== 内存账本与真实 SQLite 同一行为契约 ====================
+
+use wasmnest_host_api_core::auth::{
+    AuthLedger, AuthRecordEdit, EditOutcome, LedgerError, LedgerRow,
+};
+
+#[derive(Default)]
+struct MemState {
+    strategies: std::collections::HashMap<(String, String), String>,
+    rows: Vec<MemRow>,
+    next_id: i64,
+}
+
+struct MemRow {
+    id: i64,
+    owner: String,
+    resource: String,
+    target: String,
+    effect: String,
+    ops: Vec<String>,
+    prefix_match: bool,
+    source: String,
+    created_at: i64,
+}
+
+impl MemRow {
+    fn to_ledger(&self) -> LedgerRow {
+        LedgerRow {
+            id: self.id,
+            target: self.target.clone(),
+            effect: self.effect.clone(),
+            ops: self.ops.clone(),
+            prefix_match: self.prefix_match,
+            source: self.source.clone(),
+            created_at: self.created_at,
+        }
+    }
+}
+
+/// 内存账本（同契约替身；只实现端口，不复刻任何策略）
+#[derive(Default)]
+struct MemoryLedger {
+    state: Mutex<MemState>,
+}
+
+impl AuthLedger for MemoryLedger {
+    fn read_strategy(&self, owner: &str, resource: &str) -> Result<Option<String>, LedgerError> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .strategies
+            .get(&(owner.to_string(), resource.to_string()))
+            .cloned())
+    }
+
+    fn write_strategy(&self, owner: &str, resource: &str, value: &str) -> Result<(), LedgerError> {
+        self.state
+            .lock()
+            .unwrap()
+            .strategies
+            .insert((owner.to_string(), resource.to_string()), value.to_string());
+        Ok(())
+    }
+
+    fn records_for_match(
+        &self,
+        owner: &str,
+        resource: &str,
+    ) -> Result<Vec<LedgerRow>, LedgerError> {
+        let state = self.state.lock().unwrap();
+        let mut rows: Vec<&MemRow> = state
+            .rows
+            .iter()
+            .filter(|r| r.owner == owner && r.resource == resource)
+            .collect();
+        rows.sort_by(|a, b| (&a.effect, &a.target).cmp(&(&b.effect, &b.target)));
+        Ok(rows.into_iter().map(MemRow::to_ledger).collect())
+    }
+
+    fn overview_records(&self, owner: &str) -> Result<Vec<(String, LedgerRow)>, LedgerError> {
+        let state = self.state.lock().unwrap();
+        let mut rows: Vec<&MemRow> = state.rows.iter().filter(|r| r.owner == owner).collect();
+        rows.sort_by(|a, b| {
+            (&a.resource, a.created_at, a.id).cmp(&(&b.resource, b.created_at, b.id))
+        });
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.resource.clone(), r.to_ledger()))
+            .collect())
+    }
+
+    fn edit_records(
+        &self,
+        owner: &str,
+        resource: &str,
+        target: &str,
+        edit: &mut dyn FnMut(&mut dyn AuthRecordEdit) -> Result<EditOutcome, LedgerError>,
+    ) -> Result<EditOutcome, LedgerError> {
+        let mut state = self.state.lock().unwrap();
+        let mut session = MemSession {
+            state: &mut state,
+            owner,
+            resource,
+            target,
+        };
+        edit(&mut session)
+    }
+
+    fn purge(&self, owner: &str) -> Result<(usize, usize), LedgerError> {
+        let mut state = self.state.lock().unwrap();
+        let before = state.rows.len();
+        state.rows.retain(|r| r.owner != owner);
+        let records = before - state.rows.len();
+        let before_policies = state.strategies.len();
+        state.strategies.retain(|(o, _), _| o.as_str() != owner);
+        Ok((records, before_policies - state.strategies.len()))
+    }
+}
+
+struct MemSession<'a> {
+    state: &'a mut MemState,
+    owner: &'a str,
+    resource: &'a str,
+    target: &'a str,
+}
+
+impl AuthRecordEdit for MemSession<'_> {
+    fn read(&mut self, effect: &str) -> Result<Option<LedgerRow>, LedgerError> {
+        Ok(self
+            .state
+            .rows
+            .iter()
+            .find(|r| {
+                r.owner == self.owner
+                    && r.resource == self.resource
+                    && r.target == self.target
+                    && r.effect == effect
+            })
+            .map(MemRow::to_ledger))
+    }
+
+    fn count_all(&mut self) -> Result<usize, LedgerError> {
+        Ok(self
+            .state
+            .rows
+            .iter()
+            .filter(|r| r.owner == self.owner && r.resource == self.resource)
+            .count())
+    }
+
+    fn insert(
+        &mut self,
+        effect: &str,
+        ops: &[String],
+        prefix_match: bool,
+        source: &str,
+        created_at: i64,
+    ) -> Result<i64, LedgerError> {
+        self.state.next_id += 1;
+        let id = self.state.next_id;
+        self.state.rows.push(MemRow {
+            id,
+            owner: self.owner.to_string(),
+            resource: self.resource.to_string(),
+            target: self.target.to_string(),
+            effect: effect.to_string(),
+            ops: ops.to_vec(),
+            prefix_match,
+            source: source.to_string(),
+            created_at,
+        });
+        Ok(id)
+    }
+
+    fn update(&mut self, row: &LedgerRow) -> Result<(), LedgerError> {
+        let target = self
+            .state
+            .rows
+            .iter_mut()
+            .find(|r| r.id == row.id)
+            .ok_or_else(|| LedgerError::Internal(format!("内存账本缺行 id={}", row.id)))?;
+        target.ops = row.ops.clone();
+        target.source = row.source.clone();
+        target.created_at = row.created_at;
+        Ok(())
+    }
+
+    fn delete(&mut self, effect: &str) -> Result<usize, LedgerError> {
+        let before = self.state.rows.len();
+        let owner = self.owner.to_string();
+        let resource = self.resource.to_string();
+        let target = self.target.to_string();
+        self.state.rows.retain(|r| {
+            !(r.owner == owner
+                && r.resource == resource
+                && r.target == target
+                && r.effect == effect)
+        });
+        Ok(before - self.state.rows.len())
+    }
+}
+
+/// 同一策略序列在真实 SQLite 与内存账本上产出相同可观察结果
+#[tokio::test]
+async fn memory_ledger_matches_sqlite_on_same_policy_sequence() {
+    let sqlite = store().await;
+    let memory = AuthPolicyStore::with_ledger(Arc::new(MemoryLedger::default()));
+
+    let mut traces = Vec::new();
+    for store in [&sqlite.store, &memory] {
+        let mut trace = Vec::new();
+        trace.push(format!(
+            "{:?}",
+            store
+                .grant(
+                    "com.test.p",
+                    AuthResource::Fs,
+                    "/data/a",
+                    &["read".to_string()],
+                    AuthRecordSource::User
+                )
+                .await
+                .unwrap()
+        ));
+        // 同目标二次授权：ops 取并集、仍是一条记录
+        trace.push(format!(
+            "{:?}",
+            store
+                .grant(
+                    "com.test.p",
+                    AuthResource::Fs,
+                    "/data/a",
+                    &["read".to_string(), "write".to_string()],
+                    AuthRecordSource::Legacy
+                )
+                .await
+                .unwrap()
+        ));
+        let records = store
+            .records_for_match("com.test.p", AuthResource::Fs)
+            .await
+            .unwrap();
+        trace.push(format!(
+            "{:?}",
+            records
+                .iter()
+                .map(|r| (r.target.clone(), r.effect.clone(), r.ops.clone()))
+                .collect::<Vec<_>>()
+        ));
+        // revoke：删 allow + 落 deny（两步）
+        trace.push(format!(
+            "{:?}",
+            store
+                .revoke("com.test.p", AuthResource::Fs, "/data/a")
+                .await
+                .unwrap()
+        ));
+        let records = store
+            .records_for_match("com.test.p", AuthResource::Fs)
+            .await
+            .unwrap();
+        trace.push(format!(
+            "{:?}",
+            records
+                .iter()
+                .map(|r| (r.effect.clone(), r.ops.clone()))
+                .collect::<Vec<_>>()
+        ));
+        // 策略缺行回落 default + 写后读
+        trace.push(format!(
+            "{:?}",
+            store
+                .strategy("com.test.p", AuthResource::Fs)
+                .await
+                .unwrap()
+        ));
+        store
+            .set_strategy("com.test.p", AuthResource::Fs, AuthStrategy::AlwaysAllow)
+            .await
+            .unwrap();
+        trace.push(format!(
+            "{:?}",
+            store
+                .strategy("com.test.p", AuthResource::Fs)
+                .await
+                .unwrap()
+        ));
+        trace.push(format!(
+            "{:?}",
+            store.purge_plugin("com.test.p").await.unwrap()
+        ));
+        trace.push(format!(
+            "{:?}",
+            store
+                .overview("com.test.p", "P", Vec::new())
+                .await
+                .map(|o| (o.strategies.len(), o.records.len()))
+                .unwrap()
+        ));
+        traces.push(trace);
+    }
+
+    assert_eq!(
+        traces[0], traces[1],
+        "内存账本与真实 SQLite 的行为契约不一致：\nSQLite: {:#?}\nMemory: {:#?}",
+        traces[0], traces[1]
     );
 }

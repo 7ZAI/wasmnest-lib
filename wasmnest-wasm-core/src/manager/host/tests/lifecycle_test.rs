@@ -244,32 +244,6 @@ async fn test_repeat_activation_during_activating_is_idempotent() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn declared_ws_endpoint_follows_activation_lifecycle() {
-    let host = setup_host().await;
-    let plugin_id = "com.test.ws-endpoint-lifecycle";
-    let mut plugin = make_plugin(plugin_id, PluginSource::FileScan, PluginState::Loaded);
-    plugin.manifest.permissions.push("ws:server".to_string());
-    plugin.manifest.contributes.ws_endpoints = vec![crate::manifest::WsEndpointContribution::Path(
-        "echo".to_string(),
-    )];
-    host.plugins
-        .write()
-        .await
-        .insert(plugin_id.to_string(), plugin);
-
-    let mount = wasmnest_server_websocket::endpoint::mount_path(plugin_id, "echo");
-    host.activate_plugin(plugin_id, false).await.unwrap();
-    assert!(wasmnest_server_websocket::endpoint::find_by_mount(&mount).is_some());
-
-    host.deactivate_plugin(plugin_id, false).await.unwrap();
-    assert!(wasmnest_server_websocket::endpoint::find_by_mount(&mount).is_none());
-
-    host.activate_plugin(plugin_id, false).await.unwrap();
-    assert!(wasmnest_server_websocket::endpoint::find_by_mount(&mount).is_some());
-    wasmnest_server_websocket::endpoint::purge_for_plugin(plugin_id);
-}
-
 // ==================== 授权记录 / 策略的生命周期（防回接锁） ====================
 
 /// 授权记录与策略的生命周期：**停用保留 / 卸载清空**（防回接锁）
@@ -297,7 +271,7 @@ async fn auth_records_survive_deactivate_and_are_purged_on_uninstall() {
             PluginState::Activated,
         ),
     );
-    let store = AuthPolicyStore::new(host.storage().db());
+    let store = AuthPolicyStore::with_ledger(host.storage().auth_ledger());
     store
         .set_strategy(TEST_PLUGIN_ID, AuthResource::Fs, AuthStrategy::AlwaysAsk)
         .await
@@ -493,7 +467,7 @@ struct LeaseProbe {
 }
 
 #[async_trait::async_trait]
-impl wasmnest_server_base::service::ScopedService for LeaseProbe {
+impl wasmnest_base::service::ScopedService for LeaseProbe {
     fn key(&self) -> &'static str {
         self.key
     }
@@ -513,7 +487,7 @@ impl wasmnest_server_base::service::ScopedService for LeaseProbe {
 /// 停用成功 / 激活失败 / 进入 Error 态。
 #[tokio::test(flavor = "multi_thread")]
 async fn test_service_leases_released_on_deactivate_activation_failure_and_error() {
-    use wasmnest_server_base::service::{ScopedService, ServiceRegistry};
+    use wasmnest_base::service::{ScopedService, ServiceRegistry};
 
     let host = setup_host().await;
     let probe = Arc::new(LeaseProbe {
@@ -577,14 +551,25 @@ async fn test_service_leases_released_on_deactivate_activation_failure_and_error
 
 /// `backgroundTransport`：运行期租约跟**启动**走，不跟界面走。
 ///
-/// 正例：声明 + 启动链路内已注册 WS 端点 → 启动成功后 acquire，停用回收；
+/// 正例：声明 + 宿主报告启动链路内已注册端点 → 启动成功后 acquire，停用回收；
 /// 反例：未声明 / 声明但没有端点 / 本端未装配传输面 → 都不建租（fail-visible
-/// 只留日志，不影响激活本身）。
+/// 只留日志，不影响激活本身）。WS 端点登记已随 #32 迁宿主，本内核用例用
+/// `FixedUsage` 代替宿主钩子的真实登记结果。
 #[tokio::test(flavor = "multi_thread")]
 async fn test_background_transport_lease_follows_activation_not_surface() {
-    use wasmnest_server_base::service::{ScopedService, ServiceRegistry, TRANSPORT_SERVICE_KEY};
+    use wasmnest_base::service::{ScopedService, ServiceRegistry, TRANSPORT_SERVICE_KEY};
+
+    struct FixedUsage(bool);
+
+    impl crate::host_api::ports::TransportEndpointUsage for FixedUsage {
+        fn has_endpoints(&self, _plugin_id: &str) -> bool {
+            self.0
+        }
+    }
 
     let host = setup_host().await;
+    host.wasm_host_ctx()
+        .set_transport_endpoint_usage(Arc::new(FixedUsage(true)));
     let probe = Arc::new(LeaseProbe {
         key: TRANSPORT_SERVICE_KEY,
         starts: AtomicUsize::new(0),
@@ -597,7 +582,8 @@ async fn test_background_transport_lease_follows_activation_not_surface() {
     host.wasm_host_ctx()
         .set_service_registry(Some(registry.clone()));
 
-    // 带 ws:server 权限 + 声明式端点的插件（端点登记在启动链路内完成）
+    // 带 ws:server 权限 + 声明式端点的插件（真实登记由宿主激活钩子完成；
+    // 本用例用 FixedUsage 控制核心生命周期看到的使用事实）
     let declared_plugin = || {
         let mut plugin = make_plugin(TEST_PLUGIN_ID, PluginSource::FileScan, PluginState::Loaded);
         plugin.manifest.permissions.push("ws:server".to_string());
@@ -642,6 +628,8 @@ async fn test_background_transport_lease_follows_activation_not_surface() {
     host.deactivate_plugin(TEST_PLUGIN_ID, false).await.unwrap();
 
     // ③ 声明但没有任何 HTTP/WS 端点：不建租（不制造空壳对外广播）
+    host.wasm_host_ctx()
+        .set_transport_endpoint_usage(Arc::new(FixedUsage(false)));
     let mut endpointless = declared_plugin();
     endpointless.manifest.contributes.ws_endpoints.clear();
     host.plugins
@@ -670,9 +658,6 @@ async fn test_background_transport_lease_follows_activation_not_surface() {
         .activate_plugin(TEST_PLUGIN_ID, false)
         .await
         .expect("本端没有 net.transport 时不得把 backgroundTransport 当激活失败");
-
-    // 全局端点表在测试进程内共享：清掉本用例登记的声明端点
-    wasmnest_server_websocket::endpoint::purge_for_plugin(TEST_PLUGIN_ID);
 }
 
 /// 内核生命周期只经通用服务租约释放，不再点名 peer 域。

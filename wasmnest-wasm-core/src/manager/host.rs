@@ -5,7 +5,6 @@
 //! 支持静态注册（Rust 插件 via inventory）、文件扫描（TS-only 插件）和 WASM 模块（Rust+TS 插件）
 
 use crate::config::CallModel;
-use crate::db::Database;
 use crate::host_api::context::CapabilityTarget;
 use crate::manager::loader::PluginLoader;
 use crate::manager::registry::PluginRegistry;
@@ -22,7 +21,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::Emitter;
 use tokio::sync::{Mutex, RwLock};
 
 use self::owner::{
@@ -489,16 +487,45 @@ pub struct PluginHost {
     frontend_channel: Arc<crate::security::frontend_channel::FrontendChannelRegistry>,
 }
 
+/// 测试用持久化装配面：真实 SQLite KV / 账本 / 设置项 + SQLite 私有库工厂
+///
+/// 核心生产代码不再认识 SQLite；需要真实 SQL 语义的装配/闭环用例经本助手注入
+/// （dev-dependency 侧实现，`provider_boundary_lock` 不扫 dev 构建）。
+#[cfg(all(test, feature = "desktop-assembly"))]
+pub(crate) fn sqlite_test_parts(
+    db: Arc<std::sync::Mutex<wasmnest_host_sqlite::Database>>,
+    plugin_db_root: std::path::PathBuf,
+) -> crate::host_api::context::HostStorageParts {
+    use crate::host_api::context::HostStorageParts;
+    use crate::storage::PluginStorage;
+    use wasmnest_host_sqlite::{
+        SqliteAuthLedger, SqliteKvRepository, SqlitePluginDbFactory, SqliteSettingsStore,
+    };
+
+    HostStorageParts {
+        storage: Arc::new(PluginStorage::from_ports(
+            Arc::new(SqliteKvRepository::new(db.clone())),
+            Arc::new(SqliteAuthLedger::new(db.clone())),
+        )),
+        settings: Arc::new(SqliteSettingsStore::new(db.clone())),
+        secrets: Arc::new(wasmnest_host_sqlite::SqliteSecretsStore::new(db)),
+        plugin_db_factory: Arc::new(SqlitePluginDbFactory::new()),
+        plugin_db_root: Some(plugin_db_root),
+        events: None,
+        prompts: None,
+        paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+    }
+}
+
 impl PluginHost {
     /// 创建 PluginHost 并加载所有插件（静态注册 + 文件扫描 + WASM）
     ///
     /// # Arguments
-    /// * `db` - 主库连接
+    /// * `parts` - 宿主持久化装配面（KV / 授权账本 / 设置项 / 私有库工厂 + 根目录；
+    ///   见 [`crate::host_api::context::HostStorageParts`]）
     /// * `plugins_dir` - 随包内置插件目录
     /// * `user_plugins_dir` - 用户安装插件目录（zip 安装目标，可卸载）
-    /// * `app_handle` - Tauri AppHandle（无头/测试传 None，依赖前端事件的
-    ///   宿主能力在调用处降级）
-    /// * `peer_ctx_provider` - 对等网络上下文装配端口（无头/测试传 None）
+
     /// * `first_party_dirs` - 第一方免弹窗归属清单（宿主装配时注入）
     /// * `abi` - 组件形态规格（[`crate::manager::runtime::AbiPolicy`]，端事实：
     ///   桌面 `wasmnest_plugin_api::form::FORM_COMPONENT`；宿主装配时显式注入，
@@ -517,16 +544,11 @@ impl PluginHost {
     /// （`event-loop` 模型的实例级失败收敛，见 [`HostOwnerFailureSink`]），
     /// 也便于调用方共享（原先由调用方各自 `Arc::new`）
     pub async fn new(
-        db: Arc<std::sync::Mutex<Database>>,
+        parts: crate::host_api::context::HostStorageParts,
         plugins_dir: &Path,
         // 用户插件目录（app_data_dir/plugins，zip 安装目标，可卸载；dev 合入）
         user_plugins_dir: &Path,
-        // Option 化：无头/测试上下文无 AppHandle（与 WasmRuntime/WasmHostContext 同策略），
-        // 依赖前端事件的宿主能力在调用处降级
-        app_handle: Option<Arc<tauri::AppHandle>>,
-        // 对等网络上下文装配端口（整核抽出的唯一端口）：lib 实现
-        // `peer_net_cmds::peer_ctx`，无头/测试传 None → HEADLESS_UNAVAILABLE 语义不变
-        peer_ctx_provider: Option<Arc<crate::host_api::context::PeerCtxProvider>>,
+
         // 第一方免弹窗归属清单（宿主装配时注入——产品数据出厂 lib，
         // 判定逻辑留 wasm-core；空表 = 无免弹窗项，无头/测试语义逐字不变）
         first_party_dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
@@ -542,7 +564,7 @@ impl PluginHost {
         // 激活期可能请求 peer 节点服务（acquire），内核生命周期回收也经它。
         // 传输面的端点注册只预登记路由，不 acquire（启动信号 = 应用界面打开）。
         // 无头 / 测试传 None → 内核释放路径为 no-op。
-        service_registry: Option<Arc<wasmnest_server_base::service::ServiceRegistry>>,
+        service_registry: Option<Arc<wasmnest_base::service::ServiceRegistry>>,
     ) -> Arc<Self> {
         tracing::info!(
             "[PluginHost] Initializing with plugins_dir: {:?}",
@@ -551,24 +573,27 @@ impl PluginHost {
 
         let permission = Arc::new(PermissionManager::new());
         let registry = Arc::new(PluginRegistry::new());
-        let storage = Arc::new(PluginStorage::new(db.clone()));
+        let storage = parts.storage.clone();
 
         // 构建 WASM 运行时和宿主上下文（ABI 规格经 WasmRuntime::new 注入：wasm-core
         // 零端 ABI 知识，版本/形态要求是宿主事实；CoreConfig 仍按 app_handle 从
         // 配置文件加载——编译期默认 < 配置文件 < 运行时覆盖）
         let wasm_runtime = Arc::new(
-            WasmRuntime::new(storage.clone(), app_handle.clone(), first_party_dirs, abi)
-                .expect("Failed to initialize WASM runtime"),
+            WasmRuntime::new(
+                storage.clone(),
+                parts.paths.clone(),
+                parts.prompts.clone(),
+                first_party_dirs,
+                abi,
+            )
+            .expect("Failed to initialize WASM runtime"),
         );
 
         // 创建消息总线（dispatcher 延迟注入，在 init_message_bus 中设置）
         let message_bus = Arc::new(crate::bus::MessageBus::new());
 
         let wasm_host_ctx = Arc::new(WasmHostContext::new(
-            db.clone(),
-            Arc::new(std::sync::Mutex::new(HashMap::new())),
-            storage.clone(),
-            app_handle,
+            parts,
             permission.clone(),
             wasm_runtime.fs_auth().clone(),
             message_bus.clone(),
@@ -597,8 +622,8 @@ impl PluginHost {
         wasm_runtime.fs_auth().set_monitor(wasm_runtime.monitor());
         // 网络侧同一机制（「始终允许」档下网络记录按 origin 累积）
         wasm_host_ctx.net_auth().set_monitor(wasm_runtime.monitor());
-        // 对等网络上下文装配端口（整核抽出）：与 monitor 同构的两阶段注入
-        wasm_host_ctx.set_peer_ctx_provider(peer_ctx_provider);
+        // 对等网络上下文由桌面宿主在启动装配期自行登记（provider 捕获本端句柄 +
+        // server 端口）；内核不持 provider 槽、也不认识 `PeerCtx` 类型。
         // worker 调度器（两阶段注入，同 monitor / task engine）：`host-worker` 入口经
         // 宿主上下文取调度器，必须早于任何插件激活
         wasm_host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());
@@ -687,12 +712,16 @@ impl PluginHost {
             )))
             .await;
         // 任务单元执行器：域实现 `submit_unit_executor!` 自报
-        // （fs / http 在内核域文件，process 随 host-process 域住宿主
-        // `src/plugin/process.rs`），装配点遍历注册——本处不点名任何执行器，
-        // 宿主侧执行器迁入后零改动。幂等去重按具体类型（与测试装配共用注册表）。
-        for entry in crate::host_api::unit_executor::collected_unit_executors() {
-            crate::manager::task::register_unit_executor((entry.make)());
-        }
+        // （fs 在内核域文件；process / http 随各自域住宿主
+        // `src/plugin/{process,http}.rs`），装配点经统一入口校验重名并逐条注册——
+        // 本处不点名任何执行器，宿主侧执行器迁入后零改动。幂等去重按具体类型
+        // （与测试装配共用注册表）；重复名属于装配期编程错误，启动即显性报错。
+        crate::host_api::unit_executor::register_collected_unit_executors_with(
+            |_name, executor| {
+                crate::manager::task::register_unit_executor(executor);
+            },
+        )
+        .unwrap_or_else(|e| panic!("[PluginHost] unit executor self-report invalid: {e}"));
 
         // 注册所有已加载插件的 manifest contributes 到 registry
         host.register_manifest_contributions().await;
@@ -742,6 +771,18 @@ impl PluginHost {
     /// 获取 WASM 宿主上下文引用
     pub fn wasm_host_ctx(&self) -> &Arc<WasmHostContext> {
         &self.wasm_host_ctx
+    }
+
+    /// 装配插件安装包读取/展开端口（宿主启动期注入）
+    ///
+    /// 与 [`WasmHostContext::set_archive_reader`] 同款两阶段注入；未注入时核心
+    /// 安装 / 预读入口按缺省 [`wasmnest_host_api_core::plugin_archive::UnimplementedPluginArchiveReader`]
+    /// 显性失败，不静默当作空包。
+    pub fn set_archive_reader(
+        &self,
+        reader: Arc<dyn wasmnest_host_api_core::plugin_archive::PluginArchiveReader>,
+    ) {
+        self.wasm_host_ctx.set_archive_reader(reader);
     }
 
     // ==================== 统一 guest 调用门面 ====================
@@ -1034,7 +1075,7 @@ impl PluginHost {
 // ==================== 子模块（自本文件拆分） ====================
 // 职责面拆分（P2）：激活/停用、启动通知、注册、安装卸载、预授权、wasm 实例、错误上报
 mod activation;
-pub mod api_bridge;
+
 mod app_cli;
 mod boot;
 mod commands;

@@ -9,6 +9,7 @@ use crate::security::auth_policy::{AuthStrategy, AUTH_RECORDS_CAP};
 
 use super::scaffold::*;
 use super::*;
+use wasmnest_host_sqlite::Database;
 
 fn urls(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()
@@ -291,15 +292,15 @@ async fn headless_context_reports_batch_unavailable() {
 /// 事件投递失败：整体不可用，不落账
 #[tokio::test]
 async fn prompt_delivery_failure_reports_unavailable() {
-    let db = Arc::new(DbMutex::new(
+    let db = Arc::new(std::sync::Mutex::new(
         Database::new(std::path::Path::new(":memory:")).expect("open in-memory db"),
     ));
     db.lock()
         .expect("db lock")
         .init_schema()
         .expect("init schema");
-    let checker = NetworkAuthChecker::with_emitter(
-        db,
+    let checker = NetworkAuthChecker::with_ledger_emitter(
+        sqlite_ledger(&db),
         Some(Arc::new(|_event: &str, _payload: serde_json::Value| {
             Err("emit unavailable".to_string())
         })),

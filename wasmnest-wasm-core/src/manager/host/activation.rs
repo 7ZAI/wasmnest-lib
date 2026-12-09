@@ -135,7 +135,7 @@ impl PluginHost {
         let Some(registry) = self.wasm_host_ctx.service_registry() else {
             return;
         };
-        if !registry.has(wasmnest_server_base::service::TRANSPORT_SERVICE_KEY) {
+        if !registry.has(wasmnest_base::service::TRANSPORT_SERVICE_KEY) {
             tracing::debug!(
                 plugin_id = %plugin_id,
                 "backgroundTransport declared, but net.transport is not assembled on this host \
@@ -143,8 +143,13 @@ impl PluginHost {
             );
             return;
         }
-        let uses_transport = wasmnest_server_http::registry::count_by_owner(plugin_id) > 0
-            || wasmnest_server_websocket::endpoint::count_by_owner(plugin_id) > 0;
+        // 端点是否已注册由宿主装配的传输端点使用面回答：桌面宿主经 HTTP 域
+        // installer 注入（HTTP/WS 两个注册表的 `count_by_owner`），移动无传输面
+        // 时保持缺省 false。核心不直接点名 HTTP 提供者。
+        let uses_transport = self
+            .wasm_host_ctx
+            .transport_endpoint_usage()
+            .has_endpoints(plugin_id);
         if !uses_transport {
             tracing::warn!(
                 plugin_id = %plugin_id,
@@ -154,10 +159,7 @@ impl PluginHost {
             return;
         }
         match registry
-            .acquire(
-                wasmnest_server_base::service::TRANSPORT_SERVICE_KEY,
-                plugin_id,
-            )
+            .acquire(wasmnest_base::service::TRANSPORT_SERVICE_KEY, plugin_id)
             .await
         {
             Ok(outcome) => tracing::info!(
@@ -548,6 +550,11 @@ impl PluginHost {
                 crate::manager::worker::WorkerSet::new(&plan.extension_path, plan.workers),
             );
 
+            // worker 产物后台预热：在独立线程里编译，**不阻塞**本函数
+            // 后续的 guest activate()、不占 job 并发位；失败只记日志并退回首次现编。
+            // 放在 declare 之后：预热线程按声明集取路径，早于它会读不到。
+            self.wasm_runtime.workers().prewarm(plugin_id);
+
             match self.call_guest(plugin_id, GuestOp::Activate).await {
                 Ok(GuestReply::Code(0)) => {
                     tracing::info!(plugin_id = %plugin_id, "[PluginHost] Plugin activated");
@@ -686,16 +693,13 @@ impl PluginHost {
                 crate::AppError::Plugin(format!("插件 '{}' 登记互调 api 失败: {}", plugin_id, e))
             })?;
 
-        // manifest 声明的 WS 端点登记（expand——声明式静态路由与宿主硬编码
-        // 分发并存）。这里的登记必须以「激活期」为锚点：deactivate 会 `purge_for_plugin`
-        // 回收该插件全部 ws 端点，只有激活期重登记才能让 deactivate→activate 循环后
-        // 声明端点不丢（与 httpEndpoints 的 load 期登记不同——ws 端点生命周期随激活）。
-        // 插件未导出 `events-ws` 的端点帧投递会降级为丢弃（宿主不缓存），
-        // 声明了但没接事件的插件即时看到的形态是可连但无回包——fail-visible 需按插件端
-        // 是否实现回调判定，宿主只负责「按声明登记、按声明可达」。
+        // manifest 声明的 WS 端点：核心只做权限门 + 声明下发（宿主激活钩子完成
+        // 具体登记）。登记必须以「激活期」为锚点：deactivate 会回收该插件全部 ws
+        // 端点，只有激活成功后的钩子才能让 deactivate→activate 循环后不丢。
+        // 宿主未接激活钩子时 `dispatch_declared_ws_endpoints` 记 error（端点不可达），
+        // 不阻断激活（与既有非法声明 warn + 跳过语义一致）。
         if !plan.ws_endpoints.is_empty() {
-            self.register_declared_ws_endpoints(plugin_id, &plan.ws_endpoints)
-                .await;
+            self.dispatch_declared_ws_endpoints(plugin_id, &plan.ws_endpoints);
         }
 
         // L1 基础服务激活后装配能力注册表——实例化时探测到的可路由能力导出

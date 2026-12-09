@@ -5,6 +5,63 @@ use std::sync::Mutex;
 
 use crate::security::auth_policy::AuthStrategy;
 use std::path::Path;
+use wasmnest_host_sqlite::Database;
+
+use wasmnest_host_api_core::auth::{
+    AuthLedger, AuthRecordEdit, EditOutcome, LedgerError, LedgerRow,
+};
+use wasmnest_host_sqlite::SqliteAuthLedger;
+
+/// SQLite 账本（用例只经端口，不把裸主库句柄交给校验器）
+pub(super) fn sqlite_ledger(db: &Arc<Mutex<Database>>) -> Arc<dyn AuthLedger> {
+    Arc::new(SqliteAuthLedger::new(db.clone()))
+}
+
+/// 读策略即失败的账本装饰器：只改读面，其余转发
+///
+/// 复现「表缺失 / 库故障」下的 fail-safe 退化（原用例靠 `DROP TABLE` 制造读失败；
+/// 判定面不持连接，故障必须从端口进入）。
+pub(super) struct ReadStrategyFails {
+    pub(super) inner: Arc<dyn AuthLedger>,
+}
+
+impl AuthLedger for ReadStrategyFails {
+    fn read_strategy(&self, _owner: &str, _resource: &str) -> Result<Option<String>, LedgerError> {
+        Err(LedgerError::Database(
+            "no such table: plugin_auth_policies".to_string(),
+        ))
+    }
+
+    fn write_strategy(&self, owner: &str, resource: &str, value: &str) -> Result<(), LedgerError> {
+        self.inner.write_strategy(owner, resource, value)
+    }
+
+    fn records_for_match(
+        &self,
+        owner: &str,
+        resource: &str,
+    ) -> Result<Vec<LedgerRow>, LedgerError> {
+        self.inner.records_for_match(owner, resource)
+    }
+
+    fn overview_records(&self, owner: &str) -> Result<Vec<(String, LedgerRow)>, LedgerError> {
+        self.inner.overview_records(owner)
+    }
+
+    fn edit_records(
+        &self,
+        owner: &str,
+        resource: &str,
+        target: &str,
+        edit: &mut dyn FnMut(&mut dyn AuthRecordEdit) -> Result<EditOutcome, LedgerError>,
+    ) -> Result<EditOutcome, LedgerError> {
+        self.inner.edit_records(owner, resource, target, edit)
+    }
+
+    fn purge(&self, owner: &str) -> Result<(usize, usize), LedgerError> {
+        self.inner.purge(owner)
+    }
+}
 
 /// 事件通道替身：记录每次投递的载荷，供用例断言「弹了几次、弹给谁」
 ///
@@ -69,10 +126,39 @@ pub(super) async fn promptable_with_db(
         .expect("init schema");
     let log = EmittedLog::default();
     let sink = log.0.clone();
-    let mut checker = NetworkAuthChecker::with_emitter(
-        db.clone(),
+    let mut checker = NetworkAuthChecker::with_ledger_emitter(
+        sqlite_ledger(&db),
         Some(Arc::new(move |_event: &str, payload: serde_json::Value| {
             // 测试通道只记录不失败：投递成功 = 前端收到弹窗
+            sink.lock().expect("emitted log lock").push(payload);
+            Ok(())
+        })),
+    );
+    checker.prompt_timeout = prompt_timeout;
+    checker.merge_window = merge_window;
+    (Arc::new(checker), db, log)
+}
+
+/// 读策略失败的可询问校验器（其余端口正常）：验证 fail-safe 退化为询问且仍落账
+pub(super) async fn promptable_with_failing_policy_read(
+    prompt_timeout: Duration,
+    merge_window: Duration,
+) -> (Arc<NetworkAuthChecker>, Arc<Mutex<Database>>, EmittedLog) {
+    let db = Arc::new(Mutex::new(
+        Database::new(Path::new(":memory:")).expect("open in-memory db"),
+    ));
+    db.lock()
+        .expect("db lock")
+        .init_schema()
+        .expect("init schema");
+    let log = EmittedLog::default();
+    let sink = log.0.clone();
+    let ledger: Arc<dyn AuthLedger> = Arc::new(ReadStrategyFails {
+        inner: sqlite_ledger(&db),
+    });
+    let mut checker = NetworkAuthChecker::with_ledger_emitter(
+        ledger,
+        Some(Arc::new(move |_event: &str, payload: serde_json::Value| {
             sink.lock().expect("emitted log lock").push(payload);
             Ok(())
         })),
@@ -86,7 +172,8 @@ pub(super) async fn promptable_with_db(
 pub(super) async fn headless() -> Arc<NetworkAuthChecker> {
     let db = Database::new(Path::new(":memory:")).expect("open in-memory db");
     db.init_schema().expect("init schema");
-    Arc::new(NetworkAuthChecker::new(Arc::new(Mutex::new(db)), None))
+    let db = Arc::new(Mutex::new(db));
+    Arc::new(NetworkAuthChecker::with_ledger(sqlite_ledger(&db), None))
 }
 
 /// 该应用的 network 授权记录（用例断言落账用）

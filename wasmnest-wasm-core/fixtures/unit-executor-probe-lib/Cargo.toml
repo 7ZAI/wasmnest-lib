@@ -1,0 +1,18 @@
+[package]
+name = "wasmnest-fixture-unit-executor-probe-lib"
+version = "0.0.1"
+license = "MIT"
+description = "T02 执行器自报夹具库：唯一自报 probe.echo，供 linked / unlinked 两个二进制对比链接期收集结果"
+authors = ["binblink"]
+edition = "2021"
+publish = false
+
+[dependencies]
+# 被测机制本体（UnitExecutor trait / submit_unit_executor! / 收集入口）
+wasmnest-wasm-core = { path = "../..", default-features = false }
+
+# `submit_unit_executor!` 展开为 inventory 静态提交
+inventory = "0.3"
+
+# execute 入参 / 返回值的 JSON 形状
+serde_json = "1"

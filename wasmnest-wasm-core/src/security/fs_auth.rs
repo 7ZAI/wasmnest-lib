@@ -68,6 +68,7 @@
 //! 只有 `content://` 开这道分支：`file://` / `http://` 等其它 scheme 仍按普通路径
 //! 走进规范化（并失败），不得借它绕开路径授权。
 
+use crate::host_api::ports::PromptSink;
 use crate::security::auth_policy::{
     AuthPolicyStore, AuthRecordSource, AuthResource, AuthStrategy, GrantOutcome, AUTH_EFFECT_ALLOW,
     AUTH_EFFECT_DENY,
@@ -77,7 +78,6 @@ use crate::storage::PluginStorage;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::Emitter;
 use tokio::sync::{oneshot, Mutex};
 
 /// 弹窗授权请求的等待上限（无应答即拒——fail-safe 默认）
@@ -428,13 +428,12 @@ impl FsAuthChecker {
     /// lib 装配时注入**（`src-tauri/src/first_party_dirs.rs`）；传空表 = 无免弹窗项。
     pub fn new(
         storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
+        prompts: Option<Arc<dyn PromptSink>>,
         first_party_dirs: Vec<(&'static str, Vec<TrustedDir>)>,
     ) -> Self {
-        let emit = app_handle.map(|handle| {
-            let handle = handle.clone();
+        let emit = prompts.map(|sink| {
             Arc::new(move |event: &str, payload: serde_json::Value| {
-                handle.emit(event, payload).map_err(|e| e.to_string())
+                sink.emit_prompt(event, payload)
             }) as PromptEmitter
         });
         Self::assemble(storage, emit, first_party_dirs)
@@ -445,7 +444,7 @@ impl FsAuthChecker {
         emit: Option<PromptEmitter>,
         first_party_dirs: Vec<(&'static str, Vec<TrustedDir>)>,
     ) -> Self {
-        let auth_records = AuthPolicyStore::new(storage.db());
+        let auth_records = AuthPolicyStore::with_ledger(storage.auth_ledger());
         Self {
             storage,
             auth_records,

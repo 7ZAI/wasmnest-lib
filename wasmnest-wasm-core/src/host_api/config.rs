@@ -22,15 +22,16 @@
 #[cfg(test)]
 use crate::host_api::context::WasmHostContext;
 use crate::host_api::ports::{HostEnginePorts, HostFactsPort};
-use crate::runtime_util::block_on_async;
 
 /// 配置项白名单（双端并集词汇，内核自持）
 ///
 /// 变体即 wire 字符串，新增项必须在 [`config_get`] 的 match 里补实现（编译器兜底）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigKey {
-    /// 服务器实际运行端口（端口冲突时返回重新分配后的值）——桌面专属
+    /// HTTP 面服务器实际运行端口（端口冲突时返回重新分配后的值）——桌面专属
     NetworkPort,
+    /// WebSocket 面实际运行端口（独立监听端口）——桌面专属
+    NetworkWsPort,
     /// 用户主目录绝对路径
     HomeDir,
     /// 宿主当前 Unix 毫秒时间戳（wasm32-unknown-unknown 无系统时钟）
@@ -50,6 +51,7 @@ impl ConfigKey {
     pub fn from_str(key: &str) -> Option<Self> {
         Some(match key {
             "network.port" => Self::NetworkPort,
+            "network.ws-port" => Self::NetworkWsPort,
             "home_dir" => Self::HomeDir,
             "system.time_ms" => Self::CurrentTimeMs,
             "os.platform" => Self::OsPlatform,
@@ -71,7 +73,7 @@ const DEFAULT_QR_TOKEN_TTL_SECS: u64 = 300;
 /// `from_str` 过滤非法 key，value match 穷尽所有变体 —— 新增配置项时
 /// 编译器强制补实现，结构性杜绝"白名单声明了但实现缺失"的漂移。
 pub(crate) fn config_get(
-    db: &dyn crate::host_api::context::DbScope,
+    settings: &dyn wasmnest_host_api_core::settings::SettingsStore,
     ports: &dyn HostEnginePorts,
     facts: &dyn HostFactsPort,
     plugin_id: &str,
@@ -91,6 +93,11 @@ pub(crate) fn config_get(
         // 式失败。端读取实现住各端宿主（桌面 ServerSupervisor / 移动无此物）。
         ConfigKey::NetworkPort => facts
             .inbound_server_port()
+            .map_err(|e| format!("{e} (plugin {plugin_id})"))?,
+        // WS 面独立监听端口（与 HTTP 面各自一个）：插件按它拼 `ws://` 地址。
+        // 取不到时与 `network.port` 同口径 fail-visible，不回落配置默认值。
+        ConfigKey::NetworkWsPort => facts
+            .inbound_ws_port()
             .map_err(|e| format!("{e} (plugin {plugin_id})"))?,
         ConfigKey::HomeDir => match dirs::home_dir() {
             Some(dir) => dir.to_string_lossy().to_string(),
@@ -117,10 +124,14 @@ pub(crate) fn config_get(
         // 回退默认值而非报错——与宿主命令面（`get_pairing_code_ttl` /
         // `get_qr_token_ttl`）同口径，保证设置分组回显与宿主行为一致。
         ConfigKey::PairingCodeTtl => {
-            return auth_setting_seconds(db, "pairing_code_ttl", DEFAULT_PAIRING_CODE_TTL_SECS)
+            return auth_setting_seconds(
+                settings,
+                "pairing_code_ttl",
+                DEFAULT_PAIRING_CODE_TTL_SECS,
+            )
         }
         ConfigKey::QrTokenTtl => {
-            return auth_setting_seconds(db, "qr_token_ttl", DEFAULT_QR_TOKEN_TTL_SECS)
+            return auth_setting_seconds(settings, "qr_token_ttl", DEFAULT_QR_TOKEN_TTL_SECS)
         }
         // 下载目录是**移动宿主**的 SAF 路径事实（Android 外部私有目录），桌面无
         // 对应物；未注入即 fail-visible。
@@ -140,17 +151,13 @@ pub(crate) fn config_get(
 
 /// 读认证域设置项（`settings` 表）→ 十进制秒数字符串；缺失 / 非法回退默认值
 fn auth_setting_seconds(
-    db: &dyn crate::host_api::context::DbScope,
+    settings: &dyn wasmnest_host_api_core::settings::SettingsStore,
     key: &str,
     default: u64,
 ) -> Result<Option<String>, String> {
-    let db = db.database().clone();
-    let setting_key = key.to_string();
-    let stored = block_on_async(async move {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.get_setting(&setting_key)
-            .map_err(|e| format!("database error: {}", e))
-    })?;
+    let stored = settings
+        .get_setting(key)
+        .map_err(|e| format!("database error: {}", e))?;
     let seconds = stored
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(default);
@@ -162,11 +169,42 @@ fn auth_setting_seconds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_api::context::HostStorageParts;
     use std::sync::Arc;
+    use wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory;
+    use wasmnest_host_api_core::settings::MemorySettingsStore;
 
-    /// 测试宿主上下文（内嵌内存库 + 真实 schema；与 host_api 其余模块同一构造）
+    /// 测试宿主上下文（内存 KV/账本 + 指定设置项；与 host_api 其余模块同构）
+    fn host_ctx_with(settings: Arc<MemorySettingsStore>) -> Arc<WasmHostContext> {
+        let storage = crate::storage::PluginStorage::test_storage();
+        let parts = HostStorageParts {
+            storage: storage.clone(),
+            settings,
+            secrets: Arc::new(wasmnest_host_api_core::secrets::MemorySecretsStore::default()),
+            plugin_db_factory: Arc::new(UnavailablePluginDbFactory),
+            plugin_db_root: Some(std::env::temp_dir()),
+            events: None,
+            prompts: None,
+            paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+        };
+        let permission = Arc::new(crate::permission::PermissionManager::new());
+        let fs_auth = Arc::new(crate::security::fs_auth::FsAuthChecker::new(
+            storage,
+            None,
+            Vec::new(),
+        ));
+        Arc::new(WasmHostContext::new(
+            parts,
+            permission,
+            fs_auth,
+            Arc::new(crate::bus::MessageBus::new()),
+            crate::manager::capability::test_registry(),
+        ))
+    }
+
+    /// 测试宿主上下文（默认空设置表）
     fn host_ctx() -> Arc<WasmHostContext> {
-        super::super::tests::build_host_ctx()
+        host_ctx_with(Arc::new(MemorySettingsStore::default()))
     }
 
     /// 端事实桩：config 读取链路验证用（端口固定 8765，不依赖真实宿主服务器）
@@ -185,7 +223,7 @@ mod tests {
     /// 以 `test-plugin` 读配置（端事实取上下文当前注值；用例按需先 `set_host_facts`）
     fn read(ctx: &WasmHostContext, key: &str) -> Result<Option<String>, String> {
         config_get(
-            ctx,
+            ctx.settings().as_ref(),
             ctx.ports().as_ref(),
             ctx.host_facts().as_ref(),
             "test-plugin",
@@ -282,7 +320,8 @@ mod tests {
     /// `auth-setting-set`，两处共用 `settings` 表同一键）；③ 非法值回默认不报错
     #[test]
     fn config_get_auth_ttls_default_persisted_and_fallback() {
-        let ctx = host_ctx();
+        let settings = Arc::new(MemorySettingsStore::default());
+        let ctx = host_ctx_with(settings.clone());
 
         // ① 缺省（表内无键）
         assert_eq!(
@@ -295,11 +334,8 @@ mod tests {
         );
 
         // ② 落库（模拟 host-auth auth-setting-set 的写入结果）后读回新值
-        {
-            let db = ctx.database().lock().expect("db lock");
-            db.set_setting("pairing_code_ttl", "600").expect("write");
-            db.set_setting("qr_token_ttl", "1200").expect("write");
-        }
+        settings.set("pairing_code_ttl", "600");
+        settings.set("qr_token_ttl", "1200");
         assert_eq!(
             read(ctx.as_ref(), "pairing_code_ttl").expect("read"),
             Some("600".to_string())
@@ -310,10 +346,7 @@ mod tests {
         );
 
         // ③ 非法值（非十进制）→ 回默认值，不报错（宿主命令面同口径）
-        {
-            let db = ctx.database().lock().expect("db lock");
-            db.set_setting("qr_token_ttl", "abc").expect("write");
-        }
+        settings.set("qr_token_ttl", "abc");
         assert_eq!(
             read(ctx.as_ref(), "qr_token_ttl").expect("read"),
             Some("300".to_string())

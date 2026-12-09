@@ -4,6 +4,7 @@
 
 use super::*;
 use std::sync::Mutex;
+use wasmnest_host_sqlite::Database;
 
 /// 本模块测试的不可测面说明：
 ///
@@ -38,7 +39,24 @@ pub(super) async fn setup_host() -> PluginHost {
         Database::new(&PathBuf::from(":memory:")).unwrap(),
     ));
     db.lock().expect("db lock").init_schema().unwrap();
-    let storage = Arc::new(PluginStorage::new(db.clone()));
+    let storage = Arc::new(PluginStorage::from_ports(
+        Arc::new(wasmnest_host_sqlite::SqliteKvRepository::new(db.clone())),
+        Arc::new(wasmnest_host_sqlite::SqliteAuthLedger::new(db.clone())),
+    ));
+    let plugin_db_root = std::env::temp_dir().join(format!(
+        "wasmnest-hosttest-pluginroot-{}",
+        std::process::id()
+    ));
+    let parts = crate::host_api::context::HostStorageParts {
+        storage: storage.clone(),
+        settings: Arc::new(wasmnest_host_sqlite::SqliteSettingsStore::new(db.clone())),
+        secrets: Arc::new(wasmnest_host_sqlite::SqliteSecretsStore::new(db)),
+        plugin_db_factory: Arc::new(wasmnest_host_sqlite::SqlitePluginDbFactory::new()),
+        plugin_db_root: Some(plugin_db_root),
+        events: None,
+        prompts: None,
+        paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
+    };
     let permission = Arc::new(PermissionManager::new());
     let registry = Arc::new(PluginRegistry::new());
     let message_bus = Arc::new(MessageBus::new());
@@ -46,6 +64,7 @@ pub(super) async fn setup_host() -> PluginHost {
     let wasm_runtime = Arc::new(
         WasmRuntime::new(
             storage.clone(),
+            Arc::new(crate::host_api::ports::UnimplementedHostPaths),
             None,
             Vec::new(),
             crate::manager::runtime::AbiPolicy::UNCONSTRAINED,
@@ -54,10 +73,7 @@ pub(super) async fn setup_host() -> PluginHost {
     );
 
     let wasm_host_ctx = Arc::new(WasmHostContext::new(
-        db,
-        Arc::new(Mutex::new(HashMap::new())),
-        storage.clone(),
-        None,
+        parts,
         permission.clone(),
         wasm_runtime.fs_auth().clone(),
         message_bus.clone(),
@@ -72,10 +88,6 @@ pub(super) async fn setup_host() -> PluginHost {
     // v24 认证记录下沉：认证中心（bedcode）配对/历史真源在插件私有库。
     // 无头测试无 AppHandle，注入进程级临时根使激活建表/播种/断言可达私有库
     // （auth-policy 闭环等依赖）
-    wasm_host_ctx.set_plugin_db_root(Some(std::env::temp_dir().join(format!(
-        "wasmnest-hosttest-pluginroot-{}",
-        std::process::id()
-    ))));
     // worker 调度器（与 `PluginHost::new` 的两阶段注入同构）：本 harness 直接拼
     // `PluginHost` 结构体字面量，必须做同一件事，否则 `host-worker` 入口报未装配
     wasm_host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());

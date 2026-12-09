@@ -11,5 +11,6 @@
 //! 共享脚手架，见该文件模块头）；`host-storage` 的 kv 用例在 `super::super::storage::tests`。
 
 mod db_batch;
+mod db_errors;
 mod db_faces;
 mod db_guards;

@@ -108,8 +108,12 @@ pub struct CoreConfig {
 ///
 /// **用户裁决（2026-10-12）**：WASI 装配面住内核（`manager::runtime::wasi`）、
 /// 双端都可用且 **默认全开**；开 / 关交外部配置（宿主配置文件 / `set_config`），
-/// 不再用形态 feature 表达「桌面有、移动无」。目的：将来 worker 类别插件
+/// 不再用形态 feature 表达「桌面有、移动无」。目的：worker 类别插件
 /// 双端都要跑 wasm，接线必须双端同源。
+///
+/// **两副 linker 的消费口径不同**：主插件 linker 按 `enabled` + `p2` + `p3` 装
+/// 两代接口；worker linker 只装 p3（worker 契约目标 = WASI 0.3，产物按
+/// `wasm32-wasip3` 构建，wasip2 产物在实例化期失败）——`p2` 对 worker 面**无影响**。
 ///
 /// 语义（与 [`EngineConfig`] 同类：**运行时构建期固化**）：
 /// - 注册发生在构建 `WasmRuntime` 时（一次装进 linker），`set_config` 的运行期
@@ -123,8 +127,12 @@ pub struct WasiConfig {
     /// WASI 面总开关（关 = p2/p3 一律不注册）
     pub enabled: bool,
     /// WASI preview2（wasm32-wasip2 插件：wasi:cli@0.2 / clocks / random / filesystem …）
+    ///
+    /// 只作用于**主插件** linker：worker linker 不装 p2（worker 契约目标是 wasip3）。
     pub p2: bool,
     /// WASI 0.3 / preview3（wasm32-wasip3 插件：wasi:cli@0.3 等）
+    ///
+    /// 同时是 worker 面的唯一 WASI 来源：关掉它 = worker 无任何 WASI（无 p2 退路）。
     pub p3: bool,
 }
 
