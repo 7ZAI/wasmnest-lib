@@ -26,12 +26,12 @@ use tokio::sync::{Mutex, RwLock, SemaphorePermit};
 use super::TEST_PLUGIN_ID;
 use crate::bus::MessageBus;
 use crate::config::{CallModel, CoreConfig};
+use crate::exec::task::{register_unit_executor, CoreTaskEngine};
 use crate::host_api::context::{HostStorageParts, WasmHostContext};
 use crate::manager::capability::CapabilityRegistry;
 use crate::manager::host::{GuestOp, GuestReply};
-use crate::manager::runtime::{EngineSetup, LoadedWasmPlugin, WasmRuntime};
-use crate::manager::task::{register_unit_executor, CoreTaskEngine};
 use crate::permission::PermissionManager;
+use crate::runtime::{EngineSetup, LoadedWasmPlugin, WasmRuntime};
 use crate::system::config::AppConfig;
 use wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory;
 use wasmnest_host_api_core::settings::MemorySettingsStore;
@@ -93,7 +93,7 @@ pub fn setup_wasm_runtime_with_parts(
 
     // 测试夹具的默认授予清单：**只给域函数入口有权限门的那些位**，多给会让
     // 「未声明即拒」的用例失去意义。新增权限门时**必须同步检查本表**——
-    // 2026-11-02 安全审查 #46 给 `notify` 补门后漏改本表，直接打红了桌面宿主的
+    // 2026-11-02 安全审查给 `notify` 补门后漏改本表，直接打红了桌面宿主的
     // `sdk_e2e` 集成测试（夹具的 `test_notify` 期望落到「无头上下文报错」，实际
     // 先被入口门拒成 `permission denied: notify`）。
     let all_permissions: &[&str] = &[
@@ -156,7 +156,7 @@ pub fn setup_wasm_runtime_with_parts(
         host_ctx
             .set_task_engine(Arc::new(CoreTaskEngine::new(host_ctx.clone())))
             .await;
-        // 单元执行器注册表（与 PluginHost 生产装配同构，批次 05）：经统一入口
+        // 单元执行器注册表（与 PluginHost 生产装配同构）：经统一入口
         // 校验重名并逐条注册（幂等去重按具体类型，多测试共用进程级注册表）。内核
         // 测试二进制只含内核内自报的 fs 执行器；http / process 执行器随域住宿主。
         crate::host_api::unit_executor::register_collected_unit_executors_with(
@@ -321,7 +321,7 @@ impl crate::bus::BusMessageHandler for AuthCenterCaptureHandler {
 // - `sdk_fixture_artifact_bytes` / `system_test_artifact_bytes`（读平台仓
 //   `target/fixtures`）→ 桌面 `src-tauri/tests/support/`（夹具 crate 与产物本来就住
 //   平台仓；能力仓单克隆不再要求平台产物在场）。
-// 能力仓自持夹具（`fixtures/*`）的产物经 `manager::runtime::fixture_target` 读取，
+// 能力仓自持夹具（`fixtures/*`）的产物经 `runtime::fixture_target` 读取，
 // 不经本模块。
 
 // ==================== 内核私有机制的测试转发面（宿主集成测试用） ====================
@@ -338,7 +338,7 @@ impl crate::bus::BusMessageHandler for AuthCenterCaptureHandler {
 /// 与内核 `compile_component_from_file` 同一 hash 真源——宿主测试不得另拼一份
 /// 文件名规则（第二真源会在内核换算法时静默失配）。
 pub fn aot_cache_key(path: &std::path::Path, source_len: u64) -> u64 {
-    crate::manager::runtime::engine::aot_cache_key(path, source_len)
+    crate::runtime::engine::aot_cache_key(path, source_len)
 }
 
 /// 日志捕获（引擎 / trap 证据链断言用：`capture(|| ...)` 收集 tracing 事件）
@@ -349,9 +349,9 @@ pub use crate::host_api::log::capture;
 
 // ==================== 属主模型（event-loop 调用模型）的测试转发面 ====================
 //
-// 为什么经这里转：`manager::host::owner` 是 pub(crate)（I1：宿主侧唯一入口是装配表
-// `WasmInstanceEntry`，属主句柄不跨 crate 暴露）——但属主不变式（I3 trap 收敛 / I4
-// 入队序 / I6 停止语义 / 有界失败）的宿主集成测试必须**直接**驱动属主（不经
+// 为什么经这里转：`manager::host::owner` 是 pub(crate)（宿主侧唯一入口是装配表
+// `WasmInstanceEntry`，属主句柄不跨 crate 暴露）——但属主不变式（trap 收敛 /
+// 入队序 / 停止语义 / 有界失败）的宿主集成测试必须**直接**驱动属主（不经
 // PluginHost，见 owner_e2e 用例主旨）。本段是那组测试的唯一转发面：暴露面收窄到
 // 句柄四个方法与队列容量，生产 API 零变化。
 
@@ -427,21 +427,5 @@ impl TestOwnerHandle {
 /// 这里只装一个默认 false 的 [`TransportEndpointUsage`]，具体生命周期用例
 /// 通过 `WasmHostContext::set_transport_endpoint_usage` 覆盖。
 #[cfg(test)]
-pub(crate) mod kernel_test_domain_ports {
-    use std::sync::Arc;
-
-    use crate::host_api::context::WasmHostContext;
-
-    /// 默认「无传输端点」：不伪造空壳广播；用例可注入自己的判定
-    struct NoEndpoints;
-
-    impl crate::host_api::ports::TransportEndpointUsage for NoEndpoints {
-        fn has_endpoints(&self, _plugin_id: &str) -> bool {
-            false
-        }
-    }
-
-    pub(crate) fn install(host_ctx: &Arc<WasmHostContext>) {
-        host_ctx.set_transport_endpoint_usage(Arc::new(NoEndpoints));
-    }
-}
+#[path = "../tests/test_support/common/kernel_test_domain_ports.rs"]
+pub(crate) mod kernel_test_domain_ports;

@@ -1,4 +1,4 @@
-//! `install` — PluginHost 职责面拆分（P2）
+//! `install` — PluginHost 职责面拆分
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
@@ -437,7 +437,7 @@ impl PluginHost {
             }
         }
 
-        // 移除 WASM 实例与插件记录：**先停属主再动 map**（I3③——条目摘除即
+        // 移除 WASM 实例与插件记录：**先停属主再动 map**（条目摘除即
         // 触发 `OwnerHandle::drop` 兜底，但显式 stop 才能等到 store 真正 drop）
         let removed_entry = { self.wasm_plugins.write().await.remove(plugin_id) };
         if let Some(entry) = removed_entry {

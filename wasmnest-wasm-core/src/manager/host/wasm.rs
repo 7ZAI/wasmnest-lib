@@ -1,4 +1,4 @@
-//! `wasm` — PluginHost 职责面拆分（P2）
+//! `wasm` — PluginHost wasm 实例职责面（自 `host` 拆分而来）
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
@@ -37,7 +37,7 @@ impl PluginHost {
         let wasm_path = Path::new(&loaded.extension_path).join(format!(
             "{}{}",
             manifest.rust_library,
-            crate::system::constants::WASM_FILE_EXT
+            wasmnest_base::constants::WASM_FILE_EXT
         ));
         if !wasm_path.exists() {
             tracing::error!(
@@ -248,7 +248,7 @@ impl PluginHost {
             )));
         }
 
-        // 先停旧属主再动 map（I3③：旧实例的 store 丢弃后才做后续回收；
+        // 先停旧属主再动 map（旧实例的 store 丢弃后才做后续回收；
         // 禁止先替换 Arc——那会让旧属主与资源回收竞争）
         let old_entry = { self.wasm_plugins.read().await.get(plugin_id).cloned() };
         if let Some(old_entry) = old_entry {

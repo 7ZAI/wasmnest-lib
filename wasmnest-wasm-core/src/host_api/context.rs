@@ -2,7 +2,7 @@
 //!
 //! `WasmHostContext`（宿主子系统引用聚合）、`PluginServices`（插件宿主服务抽象，
 //! 两阶段注入解 PluginHost 互引）、`ProcessRegistry` / `kill_process_group`
-//! （host-process 进程注册/终止，v8）原定义于 `crate::manager::runtime`，
+//! （host-process 进程注册/终止，v8）原定义于 `crate::runtime`，
 //! 迁入本模块使 host_api 消费方不再反向 import manager（机制拆分的既定方向）。
 //!
 //! **capability 端口**：宿主上下文对 manager 的类型依赖经
@@ -265,9 +265,9 @@ pub trait CapabilityTarget: Send + Sync + 'static {
 
 /// host-task 执行引擎接口（消费方定义，两阶段注入，PluginServices 先例）
 ///
-/// core-task（`manager::task`）实现本 trait；`WasmHostContext` 在 PluginHost
+/// core-task（`exec::task`）实现本 trait；`WasmHostContext` 在 PluginHost
 /// 构造完成后经 [`WasmHostContext::set_task_engine`] 注入。`host_api/task.rs`
-/// 只依赖本接口做「权限门 + 解析/配额」，不再 import `manager::task`（依赖单向化 C3）。
+/// 只依赖本接口做「权限门 + 解析/配额」，不再 import `exec::task`（依赖必须单向：本层不得反向依赖任务执行面）。
 pub trait TaskEngine: Send + Sync + 'static {
     /// 同步批（`execute-batch`）：扇出 → join → 一次性返回全部单元结果
     ///
@@ -361,12 +361,12 @@ pub struct WasmHostContext {
     /// 插件宿主服务（两阶段初始化，避免 PluginHost 与 WasmHostContext 类型互引）
     plugin_services: Arc<RwLock<Option<Arc<dyn PluginServices>>>>,
     /// host-task 执行引擎（两阶段注入：PluginHost 构造后经 [`Self::set_task_engine`] 注入；
-    /// host_api/task.rs 只依赖 [`TaskEngine`] 接口，不依赖 manager::task 具体实现）
+    /// host_api/task.rs 只依赖 [`TaskEngine`] 接口，不依赖 exec::task 具体实现）
     task_engine: Arc<RwLock<Option<Arc<dyn TaskEngine>>>>,
     /// worker 调度器（两阶段注入：`WasmRuntime` 构造完成后由装配点经
     /// [`Self::set_worker_scheduler`] 写入；`host-worker` 入口只经它受理 job，
     /// 未注入即显性报错，不静默空转）
-    worker_scheduler: Arc<std::sync::RwLock<Option<Arc<crate::manager::worker::WorkerScheduler>>>>,
+    worker_scheduler: Arc<std::sync::RwLock<Option<Arc<crate::exec::worker::WorkerScheduler>>>>,
     /// 运行中进程注册表（host-process，v8）：run_id → 进程句柄
     ///
     /// 宿主侧 process 域实现（桌面 `src-tauri/src/plugin/process.rs`，
@@ -609,7 +609,6 @@ impl WasmHostContext {
     /// 事件 / 询问 / 路径能力由 `parts` 注入；缺席语义按各调用点既有规则。
     /// `capabilities`（DIP 注入）：宿主上下文持 trait 对象，不依赖
     /// manager 具体注册表；重构为 Builder 留后续。
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         parts: HostStorageParts,
         permission: Arc<PermissionManager>,
@@ -699,7 +698,6 @@ impl WasmHostContext {
     /// 平台选择器**从 `ports` 派生**（[`EnginePortsPlatformPicker`]）：移动的 SAF
     /// 选择器端口与引擎端口同住 `plugin/host_ports.rs`，本构造器把两者一次接线；
     /// 端口未装配时推选即 `port_err` fail-visible（与 `new_headless` 同口径）。
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_ports(
         parts: HostStorageParts,
         fs_auth: Arc<FsAuthChecker>,
@@ -907,7 +905,7 @@ impl WasmHostContext {
         &self.net_auth
     }
 
-    /// 权限管理器（core-task 单元预检读声明闸门用，见 `manager::task`）
+    /// 权限管理器（core-task 单元预检读声明闸门用，见 `exec::task`）
     pub(crate) fn permission(&self) -> &Arc<crate::permission::PermissionManager> {
         &self.permission
     }
@@ -924,7 +922,7 @@ impl WasmHostContext {
 
     /// 取平台选择器端口（core 交集 `host-platform.pick-*` 的端实现）
     ///
-    /// 消费方是 `manager::runtime::core_binding` 的 host-platform 绑定。
+    /// 消费方是 `runtime::core_binding` 的 host-platform 绑定。
     /// 返回 clone 的 `Arc`（槽位见字段注释：桌面经 `set_platform_picker` 两阶段注入，
     /// 与 [`Self::host_facts`] 同款）。
     pub fn platform_picker(&self) -> Arc<dyn PlatformPickerPort> {
@@ -1044,7 +1042,7 @@ impl WasmHostContext {
     ///
     /// 必须在任何插件激活之前完成，否则 `host-worker.submit` / `cancel` 报
     /// 「调度器未装配」fail-visible。
-    pub fn set_worker_scheduler(&self, scheduler: Arc<crate::manager::worker::WorkerScheduler>) {
+    pub fn set_worker_scheduler(&self, scheduler: Arc<crate::exec::worker::WorkerScheduler>) {
         *self
             .worker_scheduler
             .write()
@@ -1052,7 +1050,7 @@ impl WasmHostContext {
     }
 
     /// worker 调度器引用（注入完成前返回 None）
-    pub(crate) fn worker_scheduler(&self) -> Option<Arc<crate::manager::worker::WorkerScheduler>> {
+    pub(crate) fn worker_scheduler(&self) -> Option<Arc<crate::exec::worker::WorkerScheduler>> {
         self.worker_scheduler
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1112,7 +1110,7 @@ impl WasmHostContext {
     /// 插件在注册表无登记 → 门禁拒绝 → 调用方降级宿主实现。
     ///
     /// **桌面装配面门控（`desktop-assembly`）**：`host_api::api`
-    /// （回复道编排）是桌面 WIT 绑定域，随 T-03/04 迁宿主前保持桌面装配面门控——
+    /// （回复道编排）是桌面 WIT 绑定域，迁宿主前保持桌面装配面门控——
     /// 单形态（2026-10-13）起统一上下文常编译，但本方法随 `desktop-assembly`
     /// （桌面专属装配面，移动不开——移动互调经宿主侧
     /// `移动宿主 src-tauri/src/plugin/host_domains/` 域实现，不经本入口）。

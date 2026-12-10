@@ -1,4 +1,4 @@
-//! `register` — PluginHost 职责面拆分（P2）
+//! `register` — PluginHost 职责面拆分
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
@@ -63,7 +63,7 @@ impl PluginHost {
     /// 激活成功期下发 manifest 声明的 WS 端点（具体登记由宿主激活钩子完成）
     ///
     /// 核心只做机制侧三件事：权限门、声明序列化、钩子遍历；端点表 / 认证档位解析 /
-    /// 注册失败的 warn 都在宿主 `plugin/ws.rs`（#32）。返回实际调用的宿主钩子数：
+    /// 注册失败的 warn 都在宿主 `plugin/ws.rs`。返回实际调用的宿主钩子数：
     /// 0 = 宿主未接激活钩子（端点不可达，显性 error，不阻断激活）。
     pub(crate) fn dispatch_declared_ws_endpoints(
         &self,

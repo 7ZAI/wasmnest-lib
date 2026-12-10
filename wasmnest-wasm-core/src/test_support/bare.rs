@@ -63,11 +63,8 @@ pub fn build_host_ctx() -> std::sync::Arc<crate::host_api::WasmHostContext> {
 /// `WasmRuntime`（loader / manager / 终端会话夹具均需真实 Engine）。
 pub fn setup_headless_runtime(
     aot_cache_dir: Option<std::path::PathBuf>,
-) -> crate::Result<crate::manager::runtime::WasmRuntime> {
-    setup_headless_runtime_with_abi(
-        aot_cache_dir,
-        crate::manager::runtime::AbiPolicy::UNCONSTRAINED,
-    )
+) -> crate::Result<crate::runtime::WasmRuntime> {
+    setup_headless_runtime_with_abi(aot_cache_dir, crate::runtime::AbiPolicy::UNCONSTRAINED)
 }
 
 /// 同 [`setup_headless_runtime`]，但显式注入形态规格（端事实）
@@ -79,8 +76,8 @@ pub fn setup_headless_runtime(
 /// 形态可注入。
 pub fn setup_headless_runtime_with_abi(
     aot_cache_dir: Option<std::path::PathBuf>,
-    abi: crate::manager::runtime::AbiPolicy,
-) -> crate::Result<crate::manager::runtime::WasmRuntime> {
+    abi: crate::runtime::AbiPolicy,
+) -> crate::Result<crate::runtime::WasmRuntime> {
     setup_headless_runtime_with_config(aot_cache_dir, abi, crate::config::CoreConfig::default())
 }
 
@@ -92,13 +89,13 @@ pub fn setup_headless_runtime_with_abi(
 /// 产品性质在测试里根本没被装配到。
 pub fn setup_headless_runtime_with_config(
     aot_cache_dir: Option<std::path::PathBuf>,
-    abi: crate::manager::runtime::AbiPolicy,
+    abi: crate::runtime::AbiPolicy,
     core_config: crate::config::CoreConfig,
-) -> crate::Result<crate::manager::runtime::WasmRuntime> {
+) -> crate::Result<crate::runtime::WasmRuntime> {
     let storage = crate::storage::PluginStorage::test_storage();
-    let mut runtime = crate::manager::runtime::WasmRuntime::with_setup(
+    let mut runtime = crate::runtime::WasmRuntime::with_setup(
         storage,
-        crate::manager::runtime::EngineSetup::new(core_config).with_abi(abi),
+        crate::runtime::EngineSetup::new(core_config).with_abi(abi),
     )?;
     // AOT 缓存目录：无头装配注入（生产路径经 app_handle 取；测试用例断言
     // 缓存产物落点需要显式注入——aot_cache_dir 是 pub(crate)，crate 内可达）
@@ -114,10 +111,7 @@ pub fn setup_headless_runtime_with_config(
 /// 逐实例 `granted_permissions` 副本（2026-10-14 桌面同构收口）；
 /// `host` 槽是 host-kit state 的 `Arc<dyn HostPorts>`。
 /// StoreSpec 取默认资源上限 + 关燃料（测试不设限、不注入燃料预算）。
-pub fn build_component_state(
-    plugin_id: &str,
-    granted: &[&str],
-) -> crate::manager::runtime::WasmPluginState {
+pub fn build_component_state(plugin_id: &str, granted: &[&str]) -> crate::runtime::WasmPluginState {
     let ctx = build_host_ctx();
     let requested: Vec<String> = granted.iter().map(|p| p.to_string()).collect();
     ctx.grant_permissions(plugin_id, &requested);
@@ -128,13 +122,13 @@ pub fn build_component_state(
 pub fn build_component_state_with_ctx(
     plugin_id: &str,
     ctx: std::sync::Arc<crate::host_api::WasmHostContext>,
-) -> crate::manager::runtime::WasmPluginState {
-    crate::manager::runtime::WasmPluginState::new(
+) -> crate::runtime::WasmPluginState {
+    crate::runtime::WasmPluginState::new(
         plugin_id.to_string(),
         ctx,
         // 移动测试夹具不 import WASI（wasm32-unknown-unknown）⇒ 空上下文即可
-        crate::manager::runtime::wasi::empty_ctx(),
-        crate::manager::runtime::StoreSpec {
+        crate::runtime::wasi::empty_ctx(),
+        crate::runtime::StoreSpec {
             limits: wasmnest_host_kit::limits::StoreLimits::default(),
             fuel_enabled: false,
             metrics: std::sync::Arc::new(wasmnest_host_kit::metrics::PluginMetrics::default()),
@@ -163,9 +157,9 @@ pub const SYSTEM_PLUGIN_ID: &str = crate::storage::SYSTEM_PLUGIN_ID;
 pub fn build_component_linker(
     engine: &wasmtime::Engine,
     wasi_cfg: &crate::config::WasiConfig,
-) -> crate::Result<wasmtime::component::Linker<crate::manager::runtime::WasmPluginState>> {
+) -> crate::Result<wasmtime::component::Linker<crate::runtime::WasmPluginState>> {
     let mut linker = wasmtime::component::Linker::new(engine);
-    crate::manager::runtime::component::add_to_linker(&mut linker, wasi_cfg)?;
+    crate::runtime::component::add_to_linker(&mut linker, wasi_cfg)?;
     Ok(linker)
 }
 
@@ -174,7 +168,7 @@ pub fn build_component_linker(
 /// 返回 `Some(错误文本)` = 已注册过（重复注册被 wasmtime 以 "defined twice" 拒绝）；
 /// `None` = 本次注册成功（即此前**未**注册）。让宿主测试不引入 `wasmtime-wasi` 依赖。
 pub fn probe_wasi_p2_reregistration(
-    linker: &mut wasmtime::component::Linker<crate::manager::runtime::WasmPluginState>,
+    linker: &mut wasmtime::component::Linker<crate::runtime::WasmPluginState>,
 ) -> Option<String> {
     wasmtime_wasi::p2::add_to_linker_async(linker)
         .err()

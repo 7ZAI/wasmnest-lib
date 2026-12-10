@@ -1,4 +1,4 @@
-//! `preauth` — PluginHost 预授权路径收集（P2）
+//! `preauth` — PluginHost 预授权路径收集
 //!
 //! 自 `host.rs` 主 impl 拆出：注册的 provider 优先，默认回退 storage 读取。
 
@@ -10,7 +10,7 @@ use super::*;
 /// `PluginStorage::get(plugin_id, "preauth_paths")` 读取。
 pub type PreauthProvider = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
-/// 服务型 wasm 免权限拦截判据（issue #6 D4）
+/// 服务型 wasm 免权限拦截判据
 ///
 /// **两条同时成立才豁免**：
 /// 1. 来源非 [`PluginSource::UserInstalled`]（随包 / FileScan / 静态注册 = 构建期
@@ -22,7 +22,7 @@ pub type PreauthProvider = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 /// 框，声明路径直接落账）。审批门（`activation.rs::approval_gate`）不引用本函数：
 /// 它早已对**一切**非 `UserInstalled` 来源返回 `Ok(None)`，口径比本判据更宽；若把
 /// 它收窄成「仍要角色驱动」，随包 L3 应用会因为「没有批准记录」被判 `NeedsApproval`
-/// ——那是一次与 D4 无关的全量回归。
+/// ——那是一次与该免弹窗判据无关的全量回归。
 ///
 /// **硬红线**：`UserInstalled` 来源永不豁免——`type` 是插件自报字段，只允许在
 /// 「来源已可信」的前提下参与判定，否则用户 zip 自报 `internal-business` 就是一条
@@ -93,7 +93,7 @@ impl PluginHost {
     /// 均可空目录激活,共享目录配置由插件设置面板引导;硬拒绝会造成
     /// 「配置需激活 → 激活需先配置」死锁)。
     ///
-    /// **服务型 wasm 免弹窗**(issue #6 D4):来源非 `UserInstalled` **且** 角色驱动
+    /// **服务型 wasm 免弹窗**:来源非 `UserInstalled` **且** 角色驱动
     /// (L1/L2) 的随包插件,其声明路径直接落账放行(来源标 `service`),不弹目录授权框。
     pub async fn preauthorize_plugin(&self, plugin_id: &str) -> crate::Result<()> {
         // 1. 收集路径(注册 provider 优先,否则 storage 数组)
@@ -124,7 +124,7 @@ impl PluginHost {
                 .map(|p| p.manifest.wasi_preopen_dirs.clone())
                 .unwrap_or_default()
         };
-        for dir in crate::manager::runtime::expand_preopen_declarations(plugin_id, &declared) {
+        for dir in crate::runtime::expand_preopen_declarations(plugin_id, &declared) {
             let path = dir.path().to_string();
             if !paths.contains(&path) {
                 paths.push(path);
@@ -135,7 +135,7 @@ impl PluginHost {
             return Ok(());
         }
 
-        // 2.5 服务型 wasm 免询问放行（issue #6 D4）：随包 L1/L2 插件直接落账其声明
+        // 2.5 服务型 wasm 免询问放行：随包 L1/L2 插件直接落账其声明
         // 路径，不弹目录授权框——它属构建期信任域，弹窗只是噪声（且服务型插件可能
         // 在无 UI 场景下激活，弹窗没有人应答 = 30s 超时后拒绝，服务起不来）。
         // 判据 `is_exempt_service` 里 `UserInstalled` 永不豁免：自报 `type` 不能提权。

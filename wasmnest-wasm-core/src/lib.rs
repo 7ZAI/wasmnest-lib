@@ -1,6 +1,6 @@
 //! WASM 内核（wasmnest-wasm-core）——插件系统微内核整核（可复用 crate）
 //!
-//! 桌面端 `wasm_core` 整核抽出（.scratch/2026-10-06-wasm-core-whole-crate/spec.md）：
+//! 桌面端 `wasm_core` 整核抽出（插件机制整核收归本 crate）：
 //! 插件核心机制（`manager` / `security` / `host_api` / `bus` / `config` / `monitor` /
 //! `permission` / `runtime_util` / `intercall` / `storage`）+ 引擎面
 //! （`system`）从 bin crate 整体迁出，任何 Tauri 宿主可直接 path 依赖本 crate
@@ -50,13 +50,13 @@
 //! - **ABI 版本 / 形态检查参数化**（`AbiPolicy`，宿主装配时注入）：wasm-core
 //!   提供统一基础 ABI（core.wit），真正 ABI（含版本上限与 abi-form 要求）是宿主
 //!   组装各自 SDK WIT 后的产物——版本常量（38 / 21）不在内核。
-//! - **WASI 面是双端共享机制**（[`manager::runtime::wasi`] + `CoreConfig::wasi`），
+//! - **WASI 面是双端共享机制**（[`runtime::wasi`] + `CoreConfig::wasi`），
 //!   不是形态差异轴：默认双端全开，开 / 关走外部配置（为将来 worker 类别插件双端
 //!   都要跑 wasm 预备）。
 //! - **契约零合并**：双端 `compose.json` 保持各自 cap 分片组合，ABI 38 / 21 各自
 //!   演进（各端 ABI 独立演进的既定口径维持不撤销）。
 
-// 形态互斥守卫已随单形态（2026-10-13，.scratch/2026-10-13-runtime-single-form）退役：
+// 形态互斥守卫已随单形态（2026-10-13）退役：
 // 原守卫防 `common` / `bare` 两套装配树双开（同名运行时类型冲突）；两壳已合并为
 // 唯一运行时（WasmRuntime / LoadedWasmPlugin / EngineSetup），`common-host` /
 // `bare-host` feature 一并删除，互斥语义不复存在。
@@ -77,8 +77,13 @@ pub mod contract;
 /// 构建**里也要经 `wasmnest_wasm_core::crate_boundary_lock` 取 `SPLIT_CRATES` 登记表
 /// （lib → crate 单向引用，拆分收口后 lib 的 `cargo check` / 全量断言都依赖它）。
 pub mod crate_boundary_lock;
+/// 执行引擎（2026-12-10 自 `manager::{task,worker}` 上提）：`task` = host-task
+/// 执行引擎（专用 OS 线程池 + 任务注册表），`worker` = 内嵌 worker 调度器
+/// （一 job 一线程一 Store）。两者都是 host-task / host-worker 的执行引擎，
+/// 与「插件管理」平级。
+pub mod exec;
 /// 宿主对外接口模块：WASM 宿主能力实现（host-* 原语，权限校验 + 宿主服务调用，
-/// 由 `manager::runtime::core_binding` 的 core 交集绑定逐接口调用）。
+/// 由 `runtime::core_binding` 的 core 交集绑定逐接口调用）。
 /// 绑定归位后：cap 与端扩展 interface 的 `Host` impl 全在各自宿主，
 /// 内核只留 core 交集实现体；本目录留内核者多为「机制执行本体 + 端口词汇 + 单元
 /// 执行器」，它们的消费者一半在内核（任务引擎 / 单元）、一半在宿主 WIT impl。
@@ -98,6 +103,10 @@ pub mod manager;
 pub mod manifest;
 pub mod monitor;
 pub mod permission;
+/// wasmtime 运行时壳（2026-12-10 自 `runtime` 上提）：Engine / Linker /
+/// Store / Instance 生命周期 + WASI 装配 + core 交集绑定。双端共享，与「插件管理」
+/// 平级——`manager` 只留加载 / 注册 / 校验 / 生命周期装配。
+pub mod runtime;
 /// 异步桥基础设施：`manager` / `host_api` / `security` 共用的中立层，
 /// 自身不依赖任何 wasm_core 兄弟模块
 pub mod runtime_util;
@@ -125,17 +134,6 @@ pub mod test_support;
 // `host-terminal-stream` 这一**移动独有 interface** 的机制（移动独有域整面住宿主），
 // 内核不该带端词汇——真源 = `移动宿主 src-tauri/src/plugin/terminal_stream.rs`
 // （网关 + WIT layer 同处）。
-/// 错误类型垫片：双端 AppError 真源统一到
-/// `wasmnest-base::error`（fork 自持 error.rs 退役）。移动装配面迁入文件
-/// 的 `crate::error::` 路径经此零改动解析；桌面侧经文件尾 `pub use` 的路径不变。
-pub mod error {
-    pub use wasmnest_base::error::*;
-
-    // rusqlite 边界适配已随 `Database` 迁入 `wasmnest-host-sqlite`，
-    // 且核心最后一个消费点（`auth_policy` 的裸 SQL）在授权账本端口化后消失——
-    // 本模块不再 re-export `DbResultExt`：核心生产源码零 `rusqlite` 直引。
-}
-
 // ==================== Facade 再导出 ====================
 // 外部消费方（Tauri 命令层、system、peer 等）只经 facade 引用，
 // 不感知模块内部结构
@@ -144,12 +142,12 @@ pub use bus::{BusMessageHandler, MessageBus};
 #[cfg(feature = "desktop-assembly")]
 pub use manager::host;
 #[cfg(feature = "desktop-assembly")]
-pub use manager::host::PluginHost;
+pub use manager::host::{HostAssemblyParts, PluginHost};
 // 引擎定制面（wasmtime-engine-config A+B）：第三方宿主写 `EngineCustomizer`
 // 钩子时需要命名 `wasmtime::Config`，经此再导出即可，不必自己加 wasmtime
 // 依赖（双端锁版：版本只在本 crate 锁一处）
 #[cfg(feature = "desktop-assembly")]
-pub use manager::runtime::{EngineCustomizer, EngineSetup};
+pub use runtime::{EngineCustomizer, EngineSetup};
 
 pub use security::fs_auth::FsAuthChecker;
 pub use storage::PluginStorage;
@@ -163,18 +161,12 @@ pub use wasmnest_base::error::{AppError, Result};
 // ==================== 测试 ====================
 
 #[cfg(test)]
-mod manifest_type_tests;
-
-#[cfg(test)]
+#[path = "tests/backflow_lock_tests.rs"]
 mod backflow_lock_tests;
 
 // 具体提供者源码棘轮：生产源码只许减不许增地摘除
 // tauri / rusqlite / reqwest / 传输面 crate 直引。依赖树面另见
 // scripts/check-wasm-core-host-deps.sh（四形态门禁）。
 #[cfg(test)]
+#[path = "tests/provider_boundary_lock.rs"]
 mod provider_boundary_lock;
-
-// 端口与宿主装配探针：对象安全端口 / 一次性回调 / 真实 SQLite
-// 与内存替身 / 双端启动前装配。只在测试编译，生产依赖图与源码面零变化。
-#[cfg(test)]
-mod port_probe;

@@ -5,15 +5,14 @@
 //! 支持静态注册（Rust 插件 via inventory）、文件扫描（TS-only 插件）和 WASM 模块（Rust+TS 插件）
 
 use crate::config::CallModel;
-use crate::host_api::context::CapabilityTarget;
+use crate::host_api::context::{CapabilityTarget, WasmHostContext};
 use crate::manager::loader::PluginLoader;
 use crate::manager::registry::PluginRegistry;
-use crate::manager::runtime::{InstanceMeta, LoadedWasmPlugin, WasmHostContext, WasmRuntime};
 use crate::manager::types::{HostPluginInfo, LoadedPlugin, PluginSource};
 use crate::manifest::{PluginKind, PluginState};
 use crate::permission::PermissionManager;
+use crate::runtime::{InstanceMeta, LoadedWasmPlugin, WasmRuntime};
 use crate::storage::PluginStorage;
-use crate::system::constants::{LIFECYCLE_SHUTDOWN, LIFECYCLE_STARTUP, PLUGIN_MANIFEST_FILE};
 use chrono::Utc;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
+use wasmnest_base::constants::{LIFECYCLE_SHUTDOWN, LIFECYCLE_STARTUP, PLUGIN_MANIFEST_FILE};
 
 use self::owner::{
     dispatch_mutex_op, spawn_owner, GuestCallFailure, OwnerFailureSink, OwnerHandle,
@@ -51,11 +51,11 @@ const PLUGIN_RUNTIME_ERROR_NOTIFY_INTERVAL_SECS: u64 = 15;
 /// 能力转发超时
 ///
 /// 能力转发 / 互调是「guest 栈内嵌套调另一实例」：目标实例若是环依赖的一端，
-/// 嵌套等待**今天就会死锁**（双方各自占住自己的实例）。P1 给转发加超时兜底，
-/// 把「永久死锁」降级为「有界失败」（根治 = 按需 async 化，P4 候选 ⑤）。
+/// 嵌套等待**今天就会死锁**（双方各自占住自己的实例）。给转发加超时兜底，
+/// 把「永久死锁」降级为「有界失败」（根治 = 按需 async 化）。
 pub(crate) const CAPABILITY_FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 装配条目：宿主侧持有插件实例的**唯一入口**（I1）
+/// 装配条目：宿主侧持有插件实例的**唯一入口**
 ///
 /// - `meta`：实例元数据（宿主侧只读投影；`event-loop` 模型下宿主不允许
 ///   「锁实例读元数据」——那就是第二个 Store 入口）
@@ -79,7 +79,7 @@ impl WasmInstanceEntry {
     /// 按调用模型装配（实例化期唯一入口：启动扫描 / zip 安装 / 重建共用）
     ///
     /// `event-loop` 分支把整个 `LoadedWasmPlugin`（Store + Instance）移进属主任务：
-    /// 宿主侧此后只剩 [`InstanceMeta`] 副本与属主句柄（I1 by construction）。
+    /// 宿主侧此后只剩 [`InstanceMeta`] 副本与属主句柄（结构保证）。
     pub(crate) fn new(
         plugin: LoadedWasmPlugin,
         call_model: CallModel,
@@ -169,7 +169,7 @@ impl WasmInstanceEntry {
 
     /// 停止属主（`mutex` 模型 no-op 返回 `None`）：返回即 store 已不可达
     ///
-    /// I3③/I6：停用、卸载、重建、进程退出前调用；此后做资源回收不会与在飞
+    /// 停用、卸载、重建、进程退出前调用；此后做资源回收不会与在飞
     /// guest task 竞争。
     pub(crate) async fn shutdown(&self) -> Option<ShutdownReport> {
         match &self.slot {
@@ -352,7 +352,7 @@ async fn call_mutex_blocking(
         // dispatch 内 panic（catch_unwind 捕获的载荷）：与改造前同路径
         Ok(Err(payload)) => Err(GuestCallFailure::panicked(
             &plugin_id,
-            crate::manager::runtime::panic_payload_to_string(&payload),
+            crate::runtime::panic_payload_to_string(&payload),
         )),
         // spawn_blocking 任务自身 panic（catch_unwind 未覆盖的极端路径）：
         // 与 mutex 模型既有路径同收敛（join 错误文本作为 panic 载荷）
@@ -360,7 +360,7 @@ async fn call_mutex_blocking(
             let payload: Box<dyn std::any::Any + Send> = Box::new(join.to_string());
             Err(GuestCallFailure::panicked(
                 &plugin_id,
-                crate::manager::runtime::panic_payload_to_string(&payload),
+                crate::runtime::panic_payload_to_string(&payload),
             ))
         }
     }
@@ -439,7 +439,7 @@ pub struct PluginHost {
     wasm_runtime: Arc<WasmRuntime>,
     /// WASM 插件实例装配表（plugin_id → 装配条目）
     ///
-    /// 条目是宿主侧持有实例的**唯一入口**（I1）：`mutex` 模型条目内是实例锁，
+    /// 条目是宿主侧持有实例的**唯一入口**：`mutex` 模型条目内是实例锁，
     /// `event-loop` 模型条目内是属主任务句柄——两种形态都只能经
     /// [`PluginHost::call_guest`] 门面触达。map 锁只保护索引结构本身，取到
     /// 条目 Arc 后立即释放，插件间互不阻塞
@@ -448,7 +448,7 @@ pub struct PluginHost {
     owner_sink: Arc<HostOwnerFailureSink>,
     /// 因属主先停而跳过的 guest 清理（`on_shutdown` / `deactivate`）计数
     ///
-    /// I3③ 的 fail-visible 观测量：`event-loop` 实例停用即丢 store（不赌挂起
+    /// fail-visible 观测量：`event-loop` 实例停用即丢 store（不赌挂起
     /// task 放行），guest 清理无法执行——必须可见，不得静默跳过
     owner_cleanup_skipped: Arc<AtomicU64>,
     /// 因「guest 从未激活 / 已停用」而跳过的 guest 清理钩子（`on_shutdown` /
@@ -487,34 +487,39 @@ pub struct PluginHost {
     frontend_channel: Arc<crate::security::frontend_channel::FrontendChannelRegistry>,
 }
 
-/// 测试用持久化装配面：真实 SQLite KV / 账本 / 设置项 + SQLite 私有库工厂
+/// `PluginHost` 的端侧装配输入（宿主注入的**端事实与机制端口**）
 ///
-/// 核心生产代码不再认识 SQLite；需要真实 SQL 语义的装配/闭环用例经本助手注入
-/// （dev-dependency 侧实现，`provider_boundary_lock` 不扫 dev 构建）。
-#[cfg(all(test, feature = "desktop-assembly"))]
-pub(crate) fn sqlite_test_parts(
-    db: Arc<std::sync::Mutex<wasmnest_host_sqlite::Database>>,
-    plugin_db_root: std::path::PathBuf,
-) -> crate::host_api::context::HostStorageParts {
-    use crate::host_api::context::HostStorageParts;
-    use crate::storage::PluginStorage;
-    use wasmnest_host_sqlite::{
-        SqliteAuthLedger, SqliteKvRepository, SqlitePluginDbFactory, SqliteSettingsStore,
-    };
-
-    HostStorageParts {
-        storage: Arc::new(PluginStorage::from_ports(
-            Arc::new(SqliteKvRepository::new(db.clone())),
-            Arc::new(SqliteAuthLedger::new(db.clone())),
-        )),
-        settings: Arc::new(SqliteSettingsStore::new(db.clone())),
-        secrets: Arc::new(wasmnest_host_sqlite::SqliteSecretsStore::new(db)),
-        plugin_db_factory: Arc::new(SqlitePluginDbFactory::new()),
-        plugin_db_root: Some(plugin_db_root),
-        events: None,
-        prompts: None,
-        paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
-    }
+/// 与 [`crate::host_api::context::HostStorageParts`] 并列：后者是持久化面，本结构是
+/// 「端从哪来」的装配面。聚合而非逐项传参的理由：
+///
+/// 1. 它们是**装配输入**（`new` 内两阶段写入上下文），不是每次调用都要重述的参数；
+/// 2. 归一 `PluginHost::new` 的可见形状，新增装配输入不再改签名、不再触发
+///    `too_many_arguments`。
+pub struct HostAssemblyParts {
+    /// 第一方免弹窗归属清单（宿主装配时注入——产品数据出厂 lib，
+    /// 判定逻辑留 wasm-core；空表 = 无免弹窗项，无头/测试语义逐字不变）
+    pub first_party_dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
+    /// 组件形态规格（[`crate::runtime::AbiPolicy`]，端事实：
+    /// 桌面 `wasmnest_plugin_api::form::FORM_COMPONENT`；宿主装配时显式注入，
+    /// wasm-core 零端 ABI 知识。**只管 `abi-form`**，整数 ABI 版本协商已随
+    /// wit 包版本化退役）
+    pub abi: crate::runtime::AbiPolicy,
+    /// 宿主端事实（平台标识 / 入站服务器端口；
+    /// [`crate::host_api::ports::HostFactsPort`]）——端差异实现住各端宿主
+    /// （桌面 `plugin/host_facts.rs`），内核零端名；在实例化 / 激活**之前**
+    /// 写入上下文，漏注入不 panic 但取值路径 fail-visible
+    pub host_facts: Arc<dyn crate::host_api::ports::HostFactsPort>,
+    /// 平台选择器端口（`host-platform.pick-*` 的实现；
+    /// [`crate::host_api::ports::PlatformPickerPort`]）——桌面传宿主实现
+    /// （`plugin/platform_picker.rs`，原生对话框），无头/测试传 `None`
+    /// （缺省 fail-visible）；与 `host_facts` 同处装配期写入（实例化 / 激活之前）
+    pub platform_picker: Option<Arc<dyn crate::host_api::ports::PlatformPickerPort>>,
+    /// 应用作用域共享服务注册表（宿主机制）：必须在
+    /// `new` 内**任何激活之前**写入——L1/L2 角色驱动组件在 `new` 内激活，
+    /// 激活期可能请求 peer 节点服务（acquire），内核生命周期回收也经它。
+    /// 传输面的端点注册只预登记路由，不 acquire（启动信号 = 应用界面打开）。
+    /// 无头 / 测试传 None → 内核释放路径为 no-op。
+    pub service_registry: Option<Arc<wasmnest_base::service::ServiceRegistry>>,
 }
 
 impl PluginHost {
@@ -525,21 +530,9 @@ impl PluginHost {
     ///   见 [`crate::host_api::context::HostStorageParts`]）
     /// * `plugins_dir` - 随包内置插件目录
     /// * `user_plugins_dir` - 用户安装插件目录（zip 安装目标，可卸载）
-
-    /// * `first_party_dirs` - 第一方免弹窗归属清单（宿主装配时注入）
-    /// * `abi` - 组件形态规格（[`crate::manager::runtime::AbiPolicy`]，端事实：
-    ///   桌面 `wasmnest_plugin_api::form::FORM_COMPONENT`；宿主装配时显式注入，
-    ///   wasm-core 零端 ABI 知识。**只管 `abi-form`**，整数 ABI 版本协商已随
-    ///   wit 包版本化退役——整数 ABI 版本协商已随
-    ///   wit 包版本化退役）
-    /// * `host_facts` - 宿主端事实（平台标识 / 入站服务器端口；
-    ///   [`crate::host_api::ports::HostFactsPort`]）——端差异实现住各端宿主
-    ///   （桌面 `plugin/host_facts.rs`），内核零端名；在实例化 / 激活**之前**
-    ///   写入上下文，漏注入不 panic 但取值路径 fail-visible
-    /// * `platform_picker` - 平台选择器端口（`host-platform.pick-*` 的实现；
-    ///   [`crate::host_api::ports::PlatformPickerPort`]）——桌面传宿主实现
-    ///   （`plugin/platform_picker.rs`，原生对话框），无头/测试传 `None`
-    ///   （缺省 fail-visible）；与 `host_facts` 同处装配期写入（实例化 / 激活之前）
+    /// * `assembly` - 端侧装配输入（第一方清单 / ABI 规格 / 端事实 / 平台选择器 /
+    ///   服务注册表；见 [`HostAssemblyParts`]）
+    ///
     /// 返回 `Arc<Self>`：宿主需要自身的弱引用注入属主失败回报端口
     /// （`event-loop` 模型的实例级失败收敛，见 [`HostOwnerFailureSink`]），
     /// 也便于调用方共享（原先由调用方各自 `Arc::new`）
@@ -548,24 +541,15 @@ impl PluginHost {
         plugins_dir: &Path,
         // 用户插件目录（app_data_dir/plugins，zip 安装目标，可卸载；dev 合入）
         user_plugins_dir: &Path,
-
-        // 第一方免弹窗归属清单（宿主装配时注入——产品数据出厂 lib，
-        // 判定逻辑留 wasm-core；空表 = 无免弹窗项，无头/测试语义逐字不变）
-        first_party_dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
-        // ABI 规格（端事实，宿主注入；见 [`crate::manager::runtime::AbiPolicy`]）
-        abi: crate::manager::runtime::AbiPolicy,
-        // 宿主端事实（平台标识 / 入站服务器端口；端实现住各端宿主，见
-        // [`crate::host_api::ports::HostFactsPort`]——内核不得按端 `#[cfg]` 二选一）
-        host_facts: Arc<dyn crate::host_api::ports::HostFactsPort>,
-        // 平台选择器（同上：端差异实现住宿主；None = 未装配，插件调用点 fail-visible）
-        platform_picker: Option<Arc<dyn crate::host_api::ports::PlatformPickerPort>>,
-        // 应用作用域共享服务注册表（宿主机制）：必须在
-        // `new` 内**任何激活之前**写入——L1/L2 角色驱动组件在 `new` 内激活，
-        // 激活期可能请求 peer 节点服务（acquire），内核生命周期回收也经它。
-        // 传输面的端点注册只预登记路由，不 acquire（启动信号 = 应用界面打开）。
-        // 无头 / 测试传 None → 内核释放路径为 no-op。
-        service_registry: Option<Arc<wasmnest_base::service::ServiceRegistry>>,
+        assembly: HostAssemblyParts,
     ) -> Arc<Self> {
+        let HostAssemblyParts {
+            first_party_dirs,
+            abi,
+            host_facts,
+            platform_picker,
+            service_registry,
+        } = assembly;
         tracing::info!(
             "[PluginHost] Initializing with plugins_dir: {:?}",
             plugins_dir
@@ -639,7 +623,7 @@ impl PluginHost {
         // 免得再出现「只在生产装了」的漏装）。
         crate::host_api::install_capability_domain_ports(&wasm_host_ctx);
 
-        // 静态 Rust 插件面已整面退役（2026-12-04，issue #16）：不再有
+        // 静态 Rust 插件面已整面退役（2026-12-04）：不再有
         // `inventory` 静态注册链路，本表只装 WASM 应用插件（随包内置 / 用户安装 /
         // 纯前端 TS-only）。将来的「Rust 扩展插件」另立机制，不复用本表。
 
@@ -703,11 +687,11 @@ impl PluginHost {
         // 必须在 auto_activate 之前完成，否则 host_session_lifecycle_register 无法获取宿主服务
         host.wasm_host_ctx().set_services(host.clone()).await;
 
-        // 两阶段注入：host-task 执行引擎（core-task）+ 单元执行器注册表（C3/C4）
+        // 两阶段注入：host-task 执行引擎（core-task）+ 单元执行器注册表
         // host_api/task.rs 经 TaskEngine 接口调用 core-task；execute_unit 经 UnitExecutor
-        // 注册表分发——manager::task 不再直调 host_api 域函数，host_api 不再依赖 manager
+        // 注册表分发——exec::task 不再直调 host_api 域函数，host_api 不再依赖 manager
         host.wasm_host_ctx()
-            .set_task_engine(Arc::new(crate::manager::task::CoreTaskEngine::new(
+            .set_task_engine(Arc::new(crate::exec::task::CoreTaskEngine::new(
                 host.wasm_host_ctx().clone(),
             )))
             .await;
@@ -718,7 +702,7 @@ impl PluginHost {
         // （与测试装配共用注册表）；重复名属于装配期编程错误，启动即显性报错。
         crate::host_api::unit_executor::register_collected_unit_executors_with(
             |_name, executor| {
-                crate::manager::task::register_unit_executor(executor);
+                crate::exec::task::register_unit_executor(executor);
             },
         )
         .unwrap_or_else(|e| panic!("[PluginHost] unit executor self-report invalid: {e}"));
@@ -795,7 +779,7 @@ impl PluginHost {
     /// 统一 guest 调用门面：条目按调用模型分派，两模型出口同构
     ///
     /// - `mutex`：现状路径（实例锁 + 无 handle 阻塞线程）；失败时按
-    ///   `OpKind::recovers_after_failure` 通知前端 + 限频调度重载（I5）
+    ///   `OpKind::recovers_after_failure` 通知前端 + 限频调度重载
     /// - `event-loop`：投递属主队列 + oneshot 等待；实例级失败（trap / panic）
     ///   由属主任务经 [`OwnerFailureSink`] 收敛，本处只透传单次调用结果
     ///
@@ -871,7 +855,7 @@ impl PluginHost {
 
     /// 停止某插件实例的属主（`event-loop` 模型；`mutex` / 不存在返回 `None`）
     ///
-    /// 返回即该实例的 Store 已不可达（I3③ 的接线点：停用 / 卸载 / 重建 / 退出）。
+    /// 返回即该实例的 Store 已不可达（接线点：停用 / 卸载 / 重建 / 退出）。
     pub(crate) async fn stop_instance_owner(&self, plugin_id: &str) -> Option<ShutdownReport> {
         let entry = self.get_instance(plugin_id).await?;
         // 停机观测面：属主计数快照（启动/结算/放弃/队列满/在飞）落 debug 日志，
@@ -891,7 +875,7 @@ impl PluginHost {
         entry.shutdown().await
     }
 
-    /// 停机兜底：停止全部残留属主（I6：进程退出前不留孤儿任务 / 持锁线程）
+    /// 停机兜底：停止全部残留属主（进程退出前不留孤儿任务 / 持锁线程）
     pub(crate) async fn shutdown_all_owners(&self) {
         let entries: Vec<Arc<WasmInstanceEntry>> =
             self.wasm_plugins.read().await.values().cloned().collect();
@@ -909,12 +893,17 @@ impl PluginHost {
         }
     }
 
-    /// 因属主先停而跳过的 guest 清理次数（I3③ 的观测量）
+    /// 因属主先停而跳过的 guest 清理次数（观测量）
     ///
     /// 当前消费者是两模型对照用例（生产侧无读点）。保留访问器而不删：它是
     /// 「停用即丢 store ⇒ guest 清理被跳过」这条语义差异唯一的可断言面
-    /// （既定的 I3③ 证据）；写入点见 `deactivate_plugin_inner`。
-    #[allow(dead_code)]
+    /// （既定的证据）；写入点见 `deactivate_plugin_inner`。
+    ///
+    /// 读取方只在 `test_support`（桌面装配面）的转发函数里，其余形态无调用方。
+    #[cfg_attr(
+        not(feature = "desktop-assembly"),
+        expect(dead_code, reason = "读取方只在 test_support 转发面")
+    )]
     pub(crate) fn owner_cleanup_skipped(&self) -> u64 {
         self.owner_cleanup_skipped.load(Ordering::Relaxed)
     }
@@ -923,7 +912,7 @@ impl PluginHost {
     /// server 中间件取策略）
     ///
     /// 取代改造前的 `call_plugin_capability_export`（泛型直锁实例）：属主化后
-    /// 实例只能经统一门面触达（I1）。前置校验：实例已加载且实例化时探测到该
+    /// 实例只能经统一门面触达。前置校验：实例已加载且实例化时探测到该
     /// 能力导出；任一项缺失 → 外层 Err（调用方降级）。
     ///
     /// 外层 Err = 实例缺失 / 能力缺失 / 传输错误（trap 等）；内层 `Result` 含
@@ -1073,7 +1062,7 @@ impl PluginHost {
 }
 
 // ==================== 子模块（自本文件拆分） ====================
-// 职责面拆分（P2）：激活/停用、启动通知、注册、安装卸载、预授权、wasm 实例、错误上报
+// 职责面拆分：激活/停用、启动通知、注册、安装卸载、预授权、wasm 实例、错误上报
 mod activation;
 
 mod app_cli;
@@ -1083,9 +1072,9 @@ mod errors;
 mod install;
 // 卸载 / 安装策略类型随 `PluginHost` 一并公开（宿主层做数据保留选择）
 pub use install::{InstallOptions, UninstallOptions};
-// P1 的插件实例属主任务（`event-loop` 调用模型）——装配条目
+// 插件实例属主任务（`event-loop` 调用模型）——装配条目
 // （`WasmInstanceEntry`）在 `event-loop` 分支消费它
-// （`pub(crate)`：属主测试在 `manager::runtime::tests::owner_e2e` 直接驱动句柄）
+// （`pub(crate)`：属主测试在 `runtime::tests::owner_e2e` 直接驱动句柄）
 pub(crate) mod owner;
 mod preauth;
 mod register;
@@ -1094,44 +1083,9 @@ mod wasm;
 // 保持原导出路径（crate::manager::host::PluginLifecycleListener 等）
 // 插件侧会话生命周期 / 输入行监听器实现（原 `listeners` 模块）已删除——
 // 宿主不再派发这两类回调，注册面与派发点同批退役。
-// preauth 域（P2 拆分后 re-export 保持 host:: 路径兼容）
+// preauth 注册入口（`preauth` 模块私有，这是它唯一的公开路径）
 pub use preauth::register_preauth_provider;
-#[allow(unused_imports)] // 兼容 host:: 路径（测试经 super:: 引用；preauth.rs 内部自用）
-pub(crate) use preauth::{
-    collect_preauth_paths, preauth_providers, PreauthProvider, PREAUTH_PATHS_STORAGE_KEY,
-};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bus::{MessageBus, MessageDispatcher};
-    use crate::manager::runtime::PluginServices;
-    use crate::manifest::{PluginContributes, PluginManifest, PluginType};
-    use crate::system::config::AppConfig;
-    use serde_json::json;
-    use std::path::PathBuf;
-
-    /// 测试用插件 ID（非 WASM 插件）
-    const TEST_PLUGIN_ID: &str = "com.wasmnest.test";
-    // 组件形态 WASM 夹具 id（`com.wasmnest.sdk-test`，原 TEST_WASM_PLUGIN_ID）
-    // 夹具用例迁宿主一并删除——宿主 `src-tauri/tests/support/mod.rs` 自持同值常量。
-
-    // 用例与脚手架按域拆分（第 7 项的既定分工）：内联块只留 imports / 测试常量 / 子模块声明。
-    // 模块树 `host::tests::<文件>` 与内联形态等价；各域文件经 `use super::*;` 拿到宿主项
-    // 与测试常量，跨文件复用的脚手架另按需显式引入（顶层项已标 `pub(super)`）。
-    mod approval_test;
-    mod boot_order_lock;
-    mod commands_test;
-    mod contributions_test;
-    mod guest_lifecycle_gate_test;
-    mod host_api_test;
-    mod instance_call_model_test;
-    // l2_gating_test（L2 反向依赖红线锁）已迁桌面宿主测试面
-    // （`src-tauri/tests/l2_gating_lock.rs`）——它扫宿主源码，属平台侧判据。
-    mod lifecycle_test;
-    mod runtime_preauth_test;
-    mod scaffold;
-    mod scan_dedup_test;
-    mod wasm_flow_test;
-    mod worker_dispatch_test;
-}
+#[path = "../tests/manager/host/tests.rs"]
+mod tests;

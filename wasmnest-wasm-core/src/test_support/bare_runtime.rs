@@ -28,8 +28,8 @@ use wasmnest_host_api_core::settings::MemorySettingsStore;
 
 use crate::config::CoreConfig;
 use crate::host_api::context::{HostStorageParts, WasmHostContext};
-use crate::manager::runtime::{EngineSetup, WasmRuntime};
 use crate::permission::PermissionManager;
+use crate::runtime::{EngineSetup, WasmRuntime};
 
 /// 与桌面面夹具同一份默认授予表（域函数入口有权限门的那些位）
 fn default_grants() -> &'static [&'static str] {
@@ -100,7 +100,7 @@ pub fn setup_wasm_runtime_with_setup(setup: EngineSetup) -> (WasmRuntime, Arc<Wa
             Arc::new(crate::manager::capability::CapabilityRegistry::new()),
         ));
 
-        // 任务引擎（`CoreTaskEngine`）与单元执行器注册表（`manager::task`）都属桌面
+        // 任务引擎（`CoreTaskEngine`）与单元执行器注册表（`exec::task`）都属桌面
         // 装配面模块，纯移动形态不装——与生产移动宿主一致：相关入口在未装配时
         // 显性报错，不伪造执行器。worker 调度器是双端机制，两阶段注入与桌面面同构。
         host_ctx.set_worker_scheduler(wasm_runtime.workers().clone());

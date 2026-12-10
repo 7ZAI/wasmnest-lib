@@ -65,9 +65,9 @@ pub const TEST_PLUGIN_ID: &str = "com.wasmnest.test";
 /// lib（`#[cfg(test)]` 项等价于不可达），本转发面是宿主测试唯一可达路径
 /// （与 [`runtime_engine`] 同章程）。
 pub fn plugin_raw_store(
-    plugin: &mut crate::manager::runtime::LoadedWasmPlugin,
+    plugin: &mut crate::runtime::LoadedWasmPlugin,
 ) -> (
-    &mut wasmtime::Store<crate::manager::runtime::WasmPluginState>,
+    &mut wasmtime::Store<crate::runtime::WasmPluginState>,
     &wasmtime::component::Instance,
 ) {
     plugin.raw_store()
@@ -78,7 +78,7 @@ pub fn plugin_raw_store(
 /// 引擎生效配置断言用（`Config` 不可回读，`Engine` 才完整）；无条件
 /// （desktop-assembly 与 test-support 两消费面都编译）——两侧宿主测试共用同一
 /// 转发面。
-pub fn runtime_engine(runtime: &crate::manager::runtime::WasmRuntime) -> &wasmtime::Engine {
+pub fn runtime_engine(runtime: &crate::runtime::WasmRuntime) -> &wasmtime::Engine {
     runtime.engine()
 }
 
