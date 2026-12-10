@@ -139,6 +139,29 @@ impl PluginApprovalStore {
             .await
     }
 
+    /// 仅替换既有审批记录的 `content_hash`，保留权限集 / 版本 / 批准时间
+    ///
+    /// 供端侧哈希算法迁移使用：迁移不是一次新的用户批准，`approved_at` 必须保持
+    /// 原值（否则审计时间会被刷新成迁移当天）。返回 `false` = 该插件没有审批记录
+    /// （调用方视作无需迁移）；写库失败返回错误，由调用方决定是否重试。
+    pub async fn migrate_hash(&self, plugin_id: &str, content_hash: &str) -> crate::Result<bool> {
+        let plugin_id = plugin_id.to_string();
+        let content_hash = content_hash.to_string();
+        let found = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let found_in_update = Arc::clone(&found);
+        self.storage
+            .update(SYSTEM_PLUGIN_ID, APPROVAL_STORAGE_KEY, move |value| {
+                let mut map = parse_approvals(value)?;
+                if let Some(approval) = map.get_mut(&plugin_id) {
+                    approval.content_hash = content_hash;
+                    found_in_update.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(serde_json::to_value(map)?)
+            })
+            .await?;
+        Ok(found.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// 撤销审批（哈希不匹配 / 卸载时调用）；同样走原子读-改-写
     pub async fn revoke(&self, plugin_id: &str) -> crate::Result<()> {
         let plugin_id = plugin_id.to_string();

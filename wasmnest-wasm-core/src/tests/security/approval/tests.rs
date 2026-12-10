@@ -37,6 +37,38 @@ async fn test_approve_roundtrip_and_revoke() {
     assert!(store.get("com.test.p").await.unwrap().is_none());
 }
 
+/// 哈希算法迁移只替换摘要，不改变权限集 / 版本 / 批准时间
+#[tokio::test]
+async fn test_migrate_hash_preserves_approval_metadata() {
+    let store = test_store().await;
+    store
+        .approve("com.test.p", &["fs:read".to_string()], "legacy", "1.0.0")
+        .await
+        .unwrap();
+    let before = store.get("com.test.p").await.unwrap().expect("approved");
+
+    assert!(
+        store.migrate_hash("com.test.p", "canonical").await.unwrap(),
+        "既有记录必须被更新"
+    );
+    let after = store.get("com.test.p").await.unwrap().expect("approved");
+    assert_eq!(after.content_hash, "canonical");
+    assert_eq!(after.approved_permissions, before.approved_permissions);
+    assert_eq!(after.version, before.version);
+    assert_eq!(
+        after.approved_at, before.approved_at,
+        "迁移不得刷新批准时间"
+    );
+
+    assert!(
+        !store
+            .migrate_hash("com.test.missing", "canonical")
+            .await
+            .unwrap(),
+        "无记录返回 false（无需迁移）"
+    );
+}
+
 #[test]
 fn test_compute_dir_hash_stable_and_sensitive() {
     let tmp = tempfile::TempDir::new().unwrap();
