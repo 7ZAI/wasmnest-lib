@@ -2,15 +2,16 @@
 //!
 //! 迁移阶段 C 后宿主能力只剩 Component Model 一种形态：
 //! 本模块提供宿主能力的功能域实现（权限校验 + 宿主服务调用），
-//! 由 `manager::runtime::core_binding` 的 Host trait 绑定逐接口调用（桌面
+//! 由 `runtime::core_binding` 的 Host trait 绑定逐接口调用（桌面
 //! cap 与移动独有域的 WIT impl 在各自宿主侧，均经 `HostModule` 自报汇入 linker）。
 //!
 //! 各功能域与 SDK `host/*` trait 一一对应（仍在内核者）：
 //! api / auth_center / bus / config / database / events（交集 emit）/ fs（交集 6 +
 //! 桌面扩展三函数实现本体）/ log / platform（交集 pick-*）/
-//! sqlite* / status / storage / unit_executor / wsl_fs
-//! （`wsl_fs`：WSL UNC 路径桥接，被交集 fs 函数的底层 helper 消费的**机制**，
-//! 桌面独有但随核心子集留守；`system::wsl`——WSL 发行版列举——已随桌面扩展迁宿主）
+//! sqlite* / status / storage / unit_executor / wsl_path / wsl_fs
+//! （`wsl_path`：WSL UNC 形态判定 / 解析，全平台常编译；`wsl_fs`：Windows 专属
+//! `wsl.exe` 桥接，非 Windows 目标编译为显性报错 stub；`system::wsl`——WSL
+//! 发行版列举——已随桌面扩展迁宿主）
 //!
 //! **已迁宿主侧的能力域 adapter 不再在本目录**（wasm-core 纯净性收口时）：
 //! pty / mdns / peer / ws / http 的端口 adapter 落各端宿主的 `plugin/<domain>.rs`
@@ -91,7 +92,16 @@ pub mod unit_executor;
 // （fs 模块本体保持 `pub(crate)`，不整模块曝面）。
 #[cfg(feature = "desktop-assembly")]
 pub use crate::host_api::fs::{fs_canonicalize, fs_read_dir, fs_stat};
+/// WSL 文件系统桥接（Windows 专属：`wsl.exe` 子进程 + 隐藏窗口）。
+#[cfg(target_os = "windows")]
 mod wsl_fs;
+/// 非 Windows 目标：同名模块的显性报错 stub（`ErrorKind::Unsupported`）。
+#[cfg(not(target_os = "windows"))]
+#[path = "host_api/wsl_fs_unsupported.rs"]
+mod wsl_fs;
+/// WSL UNC 路径的纯字符串判定 / 解析（全平台常编译）：fs 交集原语必须先认出
+/// `\\wsl$\` / `\\wsl.localhost\` 形态，才能在非 Windows 上显性拒绝而不是当普通路径。
+mod wsl_path;
 
 // ==================== 共享端口与上下文导出（双端常编译） ====================
 //
