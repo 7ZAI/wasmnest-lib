@@ -183,7 +183,15 @@ pub trait HostEnginePorts: Send + Sync {
 
     /// 外网出口三层判定 + 需授权时弹窗回执，一次完成（decide + consent 编排
     /// 是宿主安全闸门的内聚实现，crate 侧只见「放行 / 拒绝（含错误码文本）」）
-    async fn egress_check(&self, url: &str, source: &str) -> std::result::Result<(), String>;
+    ///
+    /// `may_prompt = false`（后台 / 任务路径）不得弹窗：`NeedConsent` 直接按
+    /// 未声明拒绝并留痕；`true` 才走弹窗回执。
+    async fn egress_check(
+        &self,
+        url: &str,
+        source: &str,
+        may_prompt: bool,
+    ) -> std::result::Result<(), String>;
 
     // ==================== auth / token ====================
 
@@ -314,7 +322,7 @@ pub trait PlatformPickerPort: Send + Sync {
 ///
 /// 与 [`UnimplementedPorts`] 同口径（禁 panic）：漏装配的宿主会在插件调用点拿到
 /// 显性错误而非静默空数组。
-pub struct UnimplementedPlatformPicker;
+pub(crate) struct UnimplementedPlatformPicker;
 
 #[async_trait]
 impl PlatformPickerPort for UnimplementedPlatformPicker {
@@ -381,7 +389,7 @@ pub trait TransportEndpointUsage: Send + Sync {
 }
 
 /// 未装配占位：无传输面 / 无头上下文（false = 不建租，不制造空壳广播）
-pub struct UnimplementedTransportEndpointUsage;
+pub(crate) struct UnimplementedTransportEndpointUsage;
 
 impl TransportEndpointUsage for UnimplementedTransportEndpointUsage {
     fn has_endpoints(&self, _plugin_id: &str) -> bool {
@@ -399,7 +407,12 @@ pub struct UnimplementedPorts;
 
 #[async_trait]
 impl HostEnginePorts for UnimplementedPorts {
-    async fn egress_check(&self, _url: &str, _source: &str) -> std::result::Result<(), String> {
+    async fn egress_check(
+        &self,
+        _url: &str,
+        _source: &str,
+        _may_prompt: bool,
+    ) -> std::result::Result<(), String> {
         Err(PORT_NOT_WIRED.to_string())
     }
 

@@ -83,6 +83,17 @@ pub const NETWORK_AUTH_REQUEST_EVENT: &str = "plugin:network-auth-request";
 /// 事件会让现有弹窗、测试与兼容字段同时承担两种形状。
 pub const NETWORK_AUTH_BATCH_REQUEST_EVENT: &str = "plugin:network-auth-batch-request";
 
+// ==================== 出站判定理由码（跨端共享词汇） ====================
+
+/// 硬拒绝记录（用户曾选择「始终拒绝」）
+pub const REASON_DENY_RECORD: &str = "deny-record";
+/// 用户当次拒绝（不持久）
+pub const REASON_USER_DENIED: &str = "user-denied";
+/// 用户当次拒绝并选了「始终拒绝」
+pub const REASON_USER_DENIED_ALWAYS: &str = "user-denied-always";
+/// 需询问但没有可用记录（`may_prompt=false` 的后台路径）
+pub const REASON_NO_RECORD: &str = "no-record";
+
 /// 弹窗事件投递口（生产 = `AppHandle.emit`；同模块测试 = 捕获闭包）
 ///
 /// 抽成注入点而不是在测试里硬塞 AppHandle：tao 事件循环不允许在测试线程建
@@ -93,7 +104,7 @@ type PromptEmitter = Arc<dyn Fn(&str, serde_json::Value) -> Result<(), String> +
 
 /// 归一化后的出站目标
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NormalizedTarget {
+pub(crate) struct NormalizedTarget {
     /// 落库 / 展示 / 报错用的 origin：`scheme://host:port`
     ///
     /// 默认端口**显式化**（https→443 / http→80）：否则 `https://api.x.com` 与
@@ -110,7 +121,7 @@ pub struct NormalizedTarget {
 /// `?token=…`、`#…`、`user:pass@` 天然被排除在外。
 /// 无法解析（无 scheme / 无 host / 无端口可定）返回 `None`，由调用方 fail-visible
 /// 报错——不猜、不降级放行。
-pub fn normalize_target(url: &str) -> Option<NormalizedTarget> {
+pub(crate) fn normalize_target(url: &str) -> Option<NormalizedTarget> {
     let parsed = url::Url::parse(url).ok()?;
     let origin = origin_of(&parsed)?;
     Some(NormalizedTarget {
@@ -145,7 +156,7 @@ fn origin_of(url: &url::Url) -> Option<String> {
 /// 畸形行（带 path 尾巴却标 `prefix_match=0`）按**不覆盖**处理（fail-closed）：
 /// 宁可少放行一次让用户重新点头，也不把一条说不清的记录当整站授权。
 /// origin 比较忽略大小写（手改过的 `HTTPS://…` 行不得因大小写逃过 deny 记录）。
-pub fn record_covers(record: &AuthRecordMatch, target: &NormalizedTarget) -> bool {
+pub(crate) fn record_covers(record: &AuthRecordMatch, target: &NormalizedTarget) -> bool {
     let Ok(stored) = url::Url::parse(&record.target) else {
         return false;
     };
@@ -371,24 +382,6 @@ impl NetworkAuthChecker {
         Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
     }
 
-    /// 以授权账本 + Tauri 句柄装配（宿主装配面；`None` = 无头/测试上下文）
-    pub fn with_ledger_and_prompts(
-        ledger: Arc<dyn AuthLedger>,
-        prompts: Option<Arc<dyn PromptSink>>,
-    ) -> Self {
-        let emit = prompts.map(|sink| {
-            Arc::new(move |event: &str, payload: serde_json::Value| {
-                sink.emit_prompt(event, payload)
-            }) as PromptEmitter
-        });
-        Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
-    }
-
-    /// 以账本 + 显式事件投递口装配（测试注入点；不持主库句柄）
-    pub fn with_ledger_emitter(ledger: Arc<dyn AuthLedger>, emit: Option<PromptEmitter>) -> Self {
-        Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
-    }
-
     fn assemble(store: AuthPolicyStore, emit: Option<PromptEmitter>) -> Self {
         Self {
             store,
@@ -444,7 +437,7 @@ impl NetworkAuthChecker {
             );
             return Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "deny-record",
+                reason: REASON_DENY_RECORD,
             });
         }
 
@@ -513,11 +506,11 @@ impl NetworkAuthChecker {
             }
             NetworkDecision::Deny => Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "user-denied",
+                reason: REASON_USER_DENIED,
             }),
             NetworkDecision::DenyAlways => Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "user-denied-always",
+                reason: REASON_USER_DENIED_ALWAYS,
             }),
         }
     }
@@ -591,7 +584,7 @@ impl NetworkAuthChecker {
             {
                 verdicts[index] = Some(OutboundVerdict::Deny {
                     origin: target.origin.clone(),
-                    reason: "deny-record",
+                    reason: REASON_DENY_RECORD,
                 });
                 continue;
             }
@@ -661,11 +654,11 @@ impl NetworkAuthChecker {
                     },
                     NetworkBatchDecision::Deny => OutboundVerdict::Deny {
                         origin: target.origin.clone(),
-                        reason: "user-denied",
+                        reason: REASON_USER_DENIED,
                     },
                     NetworkBatchDecision::DenyAlways => OutboundVerdict::Deny {
                         origin: target.origin.clone(),
-                        reason: "user-denied-always",
+                        reason: REASON_USER_DENIED_ALWAYS,
                     },
                 });
             }
@@ -900,7 +893,7 @@ impl NetworkAuthChecker {
         {
             return Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "deny-record",
+                reason: REASON_DENY_RECORD,
             });
         }
         // 策略层：与弹窗面同一个 `read_strategy`（档位语义不分面）
@@ -931,7 +924,7 @@ impl NetworkAuthChecker {
         // 「总是询问」档也落在这里：它每批都要弹窗，池线程不弹窗 = 拒绝。
         Ok(OutboundVerdict::Deny {
             origin: target.origin,
-            reason: "no-record",
+            reason: REASON_NO_RECORD,
         })
     }
 

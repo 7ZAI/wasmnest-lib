@@ -261,11 +261,11 @@ impl MockPorts {
 
 #[async_trait::async_trait]
 impl HostEnginePorts for MockPorts {
-    async fn egress_check(&self, url: &str, source: &str) -> Result<(), String> {
+    async fn egress_check(&self, url: &str, source: &str, may_prompt: bool) -> Result<(), String> {
         if self.egress_allow {
             Ok(())
         } else {
-            self.base.egress_check(url, source).await
+            self.base.egress_check(url, source, may_prompt).await
         }
     }
 

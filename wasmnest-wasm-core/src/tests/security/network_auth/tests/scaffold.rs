@@ -12,6 +12,19 @@ use wasmnest_host_api_core::auth::{
 };
 use wasmnest_host_sqlite::SqliteAuthLedger;
 
+/// 以账本 + 显式事件投递口装配（测试注入点；不持主库句柄）
+///
+/// 生产面无消费方：构造器随测试面本地保留——`assemble` 是 `network_auth` 的私有
+/// 关联函数，本模块是其子模块。
+impl NetworkAuthChecker {
+    pub(super) fn with_ledger_emitter(
+        ledger: Arc<dyn AuthLedger>,
+        emit: Option<PromptEmitter>,
+    ) -> Self {
+        Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
+    }
+}
+
 /// SQLite 账本（用例只经端口，不把裸主库句柄交给校验器）
 pub(super) fn sqlite_ledger(db: &Arc<Mutex<Database>>) -> Arc<dyn AuthLedger> {
     Arc::new(SqliteAuthLedger::new(db.clone()))
