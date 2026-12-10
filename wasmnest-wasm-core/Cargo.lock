@@ -2053,6 +2053,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmnest-app-update"
+version = "0.0.1"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "wasmnest-base"
 version = "0.0.1"
 dependencies = [
@@ -2120,7 +2130,6 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "rusqlite",
- "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -2130,6 +2139,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "wasmnest-app-update",
  "wasmnest-base",
  "wasmnest-contract",
  "wasmnest-host-api-core",

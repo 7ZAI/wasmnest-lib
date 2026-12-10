@@ -27,14 +27,6 @@ use wasmnest_host_sqlite::Database;
 /// 模块树，可访问。所有子系统均用真实实现 + 内存 SQLite，仅 Tauri 相关
 /// 能力降级（与 `test_support::setup_wasm_runtime` 测试同一策略）。
 pub(super) async fn setup_host() -> PluginHost {
-    // AppConfig 全局初始化（与 wasm_runtime 测试同策略；重复 init 幂等）
-    static CONFIG_INIT: std::sync::Once = std::sync::Once::new();
-    CONFIG_INIT.call_once(|| {
-        let mut config = AppConfig::default();
-        config.network.port = 8765;
-        AppConfig::init(config);
-    });
-
     let db = Arc::new(Mutex::new(
         Database::new(&PathBuf::from(":memory:")).unwrap(),
     ));

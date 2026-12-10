@@ -1,4 +1,9 @@
-//! 应用更新源与 GitHub Release 判定（共享纯逻辑；双端宿主与 SDK 同源）
+//! 应用更新源与 GitHub Release 判定（共享纯逻辑；双端宿主与内核同源）
+//!
+//! **独立 crate，零内部依赖**：判定本身与官方应用仓常量属应用语义，不属插件机制
+//! 内核；内核只取 manifest `update` 段类型与装载期的两条判定（来源解析 / 版本
+//! 比较），双端宿主取完整判定面。错误类型归本域（[`AppUpdateError`]），映射回各
+//! 消费方的错误信封是消费方边界的责任。
 //!
 //! 应用版本更新全链路里**不碰网络/不碰 UI** 的那一段：
 //! - manifest `update` 声明的解析与来源自证（repo / tag 前缀 / 资产 slug）；
@@ -7,7 +12,7 @@
 //! - 下载参数自证（tag / 资产名 / sha256 三者必须互相吻合）。
 //!
 //! 网络 I/O、落盘与安装分别留在各端宿主（桌面 `plugin_updates.rs`、移动
-//! `plugin/updates.rs`）；宿主应用管理页与 SDK 设置卡共用本模块给出的判定，
+//! `plugin/updates.rs`）；宿主应用管理页与 SDK 设置卡共用本 crate 给出的判定，
 //! 避免「检查逻辑」在两端各写一份后漂移。
 //!
 //! 安全口径：**URL 永远由本模块从 repo + tag + 资产名拼出**，调用方传不进任意
@@ -15,9 +20,29 @@
 //! 分隔符的安全字符。这不是「信任 GitHub」，而是把 SSRF / 任意下载面收窄到
 //! 「一个公开仓库的 Release 资产」。
 
-use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// 更新判定的错误（分类与文案一一对应；消费方映射到自己的错误信封）
+///
+/// 本 crate 零内部依赖、不背宿主错误信封：三个分类分别对应「插件声明 / 发布链
+/// 问题」「宿主侧响应形状问题」「调用方传入参数不自证」。消费方在边界按分类映射
+/// 回自己的错误类型，映射不得改写文案。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AppUpdateError {
+    /// 插件声明或发布链问题（声明非法 / 找不到 Release / 缺资产 / 元数据不匹配）
+    #[error("{0}")]
+    Plugin(String),
+    /// 宿主侧问题（响应形状不是预期）
+    #[error("{0}")]
+    Internal(String),
+    /// 调用方传入的下载参数不自证
+    #[error("{0}")]
+    InvalidInput(String),
+}
+
+/// 本 crate 的 `Result`（错误 = [`AppUpdateError`]）
+pub type Result<T> = std::result::Result<T, AppUpdateError>;
 
 /// 官方应用仓（`update.repo` 缺省值）
 ///
@@ -133,7 +158,7 @@ pub fn resolve_update_source(
         return Ok(None);
     };
     if decl.provider != UpdateProvider::GithubRelease {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Plugin '{plugin_id}' declares unsupported update provider {:?}",
             decl.provider
         )));
@@ -143,7 +168,7 @@ pub fn resolve_update_source(
         None => plugin_id.rsplit('.').next().unwrap_or_default().to_string(),
     };
     if !is_safe_slug(&slug) {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Plugin '{plugin_id}' update.slug '{slug}' is invalid (lowercase alphanumeric / '-')"
         )));
     }
@@ -155,7 +180,7 @@ pub fn resolve_update_source(
         .trim()
         .to_string();
     validate_repo(&repo).map_err(|e| {
-        AppError::Plugin(format!(
+        AppUpdateError::Plugin(format!(
             "Plugin '{plugin_id}' update.repo '{repo}' is invalid: {e}"
         ))
     })?;
@@ -167,7 +192,7 @@ pub fn resolve_update_source(
         || tag_prefix.contains("..")
         || tag_prefix.chars().any(char::is_whitespace)
     {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Plugin '{plugin_id}' update.tagPrefix '{tag_prefix}' is invalid (no '/', '..' or whitespace)"
         )));
     }
@@ -234,7 +259,7 @@ pub fn version_is_newer(candidate: &str, current: &str) -> Option<bool> {
 /// 显性错误（点名 slug，不返回空）。
 pub fn pick_latest_release(releases: &Value, source: &AppUpdateSource) -> Result<PickedRelease> {
     let arr = releases.as_array().ok_or_else(|| {
-        AppError::Internal("GitHub releases response is not an array".to_string())
+        AppUpdateError::Internal("GitHub releases response is not an array".to_string())
     })?;
     let mut best: Option<(semver::Version, String, Vec<ReleaseAsset>)> = None;
     for release in arr {
@@ -274,7 +299,7 @@ pub fn pick_latest_release(releases: &Value, source: &AppUpdateSource) -> Result
         best = Some((version, tag.to_string(), assets));
     }
     let (version, tag, assets) = best.ok_or_else(|| {
-        AppError::Plugin(format!(
+        AppUpdateError::Plugin(format!(
             "No release found for app '{}' in {} (tag form '{}v<X.Y.Z>')",
             source.slug, source.repo, source.tag_prefix
         ))
@@ -289,7 +314,7 @@ pub fn pick_latest_release(releases: &Value, source: &AppUpdateSource) -> Result
 /// 按名取资产；缺失 = 发布链残缺（显性错误，不猜别的资产）
 pub fn asset_named<'a>(assets: &'a [ReleaseAsset], name: &str) -> Result<&'a ReleaseAsset> {
     assets.iter().find(|a| a.name == name).ok_or_else(|| {
-        AppError::Plugin(format!(
+        AppUpdateError::Plugin(format!(
             "Release is missing asset '{name}' (dist incomplete; re-publish the app release)"
         ))
     })
@@ -315,23 +340,23 @@ pub fn validate_release_metadata(
     expected_version: &str,
     source: &AppUpdateSource,
 ) -> Result<(String, String, u64, Option<CompatInfo>)> {
-    let obj = meta
-        .as_object()
-        .ok_or_else(|| AppError::Plugin("Release metadata is not a JSON object".to_string()))?;
+    let obj = meta.as_object().ok_or_else(|| {
+        AppUpdateError::Plugin("Release metadata is not a JSON object".to_string())
+    })?;
     let get_str = |key: &str| -> Result<&str> {
-        obj.get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| AppError::Plugin(format!("Release metadata missing field '{key}'")))
+        obj.get(key).and_then(Value::as_str).ok_or_else(|| {
+            AppUpdateError::Plugin(format!("Release metadata missing field '{key}'"))
+        })
     };
     if obj.get("schema").and_then(Value::as_i64) != Some(1) {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Release metadata schema {:?} is not supported (expected 1)",
             obj.get("schema")
         )));
     }
     if let Some(app) = obj.get("app").and_then(Value::as_str) {
         if app != source.slug {
-            return Err(AppError::Plugin(format!(
+            return Err(AppUpdateError::Plugin(format!(
                 "Release metadata app '{app}' does not match expected '{}'",
                 source.slug
             )));
@@ -341,21 +366,20 @@ pub fn validate_release_metadata(
         obj.get("plugin").and_then(Value::as_object),
         obj.get("artifact").and_then(Value::as_object),
     ) else {
-        return Err(AppError::Plugin(
+        return Err(AppUpdateError::Plugin(
             "Release metadata missing 'plugin' or 'artifact' section".to_string(),
         ));
     };
-    let meta_id = plugin
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Plugin("Release metadata missing 'plugin.id'".to_string()))?;
+    let meta_id = plugin.get("id").and_then(Value::as_str).ok_or_else(|| {
+        AppUpdateError::Plugin("Release metadata missing 'plugin.id'".to_string())
+    })?;
     if meta_id != plugin_id {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Release metadata plugin.id '{meta_id}' does not match requested '{plugin_id}'"
         )));
     }
     if get_str("end")? != end {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Release metadata end '{}' is not '{end}'",
             get_str("end")?
         )));
@@ -363,9 +387,11 @@ pub fn validate_release_metadata(
     let meta_version = plugin
         .get("version")
         .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Plugin("Release metadata missing 'plugin.version'".to_string()))?;
+        .ok_or_else(|| {
+            AppUpdateError::Plugin("Release metadata missing 'plugin.version'".to_string())
+        })?;
     if meta_version != expected_version {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Release metadata version '{meta_version}' does not match release tag version '{expected_version}'"
         )));
     }
@@ -373,9 +399,11 @@ pub fn validate_release_metadata(
     let artifact_file = artifact
         .get("file")
         .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Plugin("Release metadata missing 'artifact.file'".to_string()))?;
+        .ok_or_else(|| {
+            AppUpdateError::Plugin("Release metadata missing 'artifact.file'".to_string())
+        })?;
     if artifact_file != expect_zip {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Release metadata artifact.file '{artifact_file}' does not match expected '{expect_zip}'"
         )));
     }
@@ -383,10 +411,10 @@ pub fn validate_release_metadata(
         .get("sha256")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            AppError::Plugin("Release metadata missing 'artifact.sha256'".to_string())
+            AppUpdateError::Plugin("Release metadata missing 'artifact.sha256'".to_string())
         })?;
     if !is_hex64(sha256) {
-        return Err(AppError::Plugin(format!(
+        return Err(AppUpdateError::Plugin(format!(
             "Release metadata artifact.sha256 is not a 64-hex digest: '{sha256}'"
         )));
     }
@@ -411,19 +439,19 @@ pub fn validate_download_args(
     sha256: &str,
 ) -> Result<(String, String)> {
     let version = parse_release_tag(tag, source).ok_or_else(|| {
-        AppError::InvalidInput(format!(
+        AppUpdateError::InvalidInput(format!(
             "Release tag '{tag}' does not match expected form '{}v<X.Y.Z>'",
             source.tag_prefix
         ))
     })?;
     let expect_zip = source.zip_asset_name(end, &version.to_string());
     if zip_asset != expect_zip {
-        return Err(AppError::InvalidInput(format!(
+        return Err(AppUpdateError::InvalidInput(format!(
             "Asset name '{zip_asset}' does not match expected '{expect_zip}'"
         )));
     }
     if !is_hex64(sha256) {
-        return Err(AppError::InvalidInput(format!(
+        return Err(AppUpdateError::InvalidInput(format!(
             "sha256 is not a 64-hex digest: '{sha256}'"
         )));
     }
@@ -431,5 +459,5 @@ pub fn validate_download_args(
 }
 
 #[cfg(test)]
-#[path = "tests/app_update/tests.rs"]
+#[path = "tests/app_update.rs"]
 mod tests;

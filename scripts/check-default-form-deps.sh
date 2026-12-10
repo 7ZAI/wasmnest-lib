@@ -39,6 +39,7 @@ wasmnest-discovery-engine
 wasmnest-ws-client-engine
 wasmnest-p2p-engine
 wasmnest-server-browser
+wasmnest-app-update
 "
 
 # 带 `common-host` 的能力域：默认形态不得出现插件宿主机制（判据二）

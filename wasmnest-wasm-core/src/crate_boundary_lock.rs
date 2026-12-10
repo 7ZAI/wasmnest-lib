@@ -49,6 +49,9 @@ pub const SPLIT_CRATES: &[(&str, &str)] = &[
     ("wasmnest-pty-engine", "wasmnest-pty-engine"),
     // 本 crate 自身（整 crate 拆分：拆分产物清单含整核抽出本体）
     ("wasmnest-wasm-core", "wasmnest-wasm-core"),
+    // 应用更新判定的共享纯逻辑（自本 crate `app_update.rs` 下沉）：零内部依赖，
+    // 内核只取 manifest `update` 段类型与装载期两条判定，双端宿主取完整判定面。
+    ("wasmnest-app-update", "wasmnest-app-update"),
 ];
 
 /// 拆分产物的 `src` 扫描根（供 crate / lib 两侧退役面防回接锁共用）

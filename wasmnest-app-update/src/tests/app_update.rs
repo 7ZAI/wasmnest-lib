@@ -1,6 +1,6 @@
-//! 单元测试面（从 `app_update.rs` 内联 `mod tests` 抽出）
+//! 单元测试面（随 `app_update.rs` 一起自 `wasmnest-wasm-core` 下沉到本 crate）
 //!
-//! 模块路径与内联形态等价（`app_update::tests`），私有项可见性不变。
+//! 模块路径 `crate::tests`，私有项可见性不变。
 use super::*;
 use serde_json::json;
 

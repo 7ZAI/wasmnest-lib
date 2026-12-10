@@ -82,14 +82,14 @@ pub(crate) fn is_private_target(url: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 跳转裁决（纯函数，供 `redirect_policy` 与单测共用）：
+/// 跳转裁决（纯函数，供 `redirect_policy`、宿主更新链路与单测共用）：
 ///
 /// reqwest 默认跟随 10 跳且不重校验目标——公网插件 API 302 到内网/云元数据
 /// 在无系统代理环境（直连）下即 SSRF。规则：
 /// - 公网目标：跟随；
 /// - 私网目标：仅当链上前序 URL 全为私网时跟随（局域网文件服务站内跳转）；
 ///   其余（公网 → 私网）Stop，调用方拿到 3xx 自行处理。
-pub(crate) fn redirect_decision(next_url: &str, previous: &[&str]) -> bool {
+pub fn redirect_decision(next_url: &str, previous: &[&str]) -> bool {
     if !is_private_target(next_url) {
         return true;
     }

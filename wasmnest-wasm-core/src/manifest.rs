@@ -3,10 +3,9 @@
 //! 机制层不直接依赖任一 SDK crate（`wasmnest-plugin-api` / `_mobile`）：本模块
 //! 自持与双端 SDK wire 副本**形状对齐**的 serde 类型——取桌面 + 移动 manifest
 //! 字段的**并集超集**（端差异字段全部 `serde(default)`，旧 JSON 零迁移）。双端
-//! 绑定层（`manager/runtime/{common,bare}/component.rs` 等）在入口 / 出口经
-//! JSON 往返（[`from_sdk_json`]）把 SDK 类型转成本中性形态；加载路径
-//! （`manager/loader.rs` 解析 plugin.json）与宿主消费面（`HostPluginInfo`）则
-//! 直接只用本模块类型。
+//! 绑定层在入口 / 出口经 JSON 往返把 SDK 类型转成本中性形态（静态 Rust 插件面
+//! 退役后已无消费方）；加载路径（`manager/loader.rs` 解析 plugin.json）与宿主
+//! 消费面（`HostPluginInfo`）直接只用本模块类型。
 //!
 //! 词汇面契约仍双端独立演进（既定口径）：本模块是**宿主机制**的唯一词汇来源，
 //! SDK 副本是 guest 面 wire 形状——两侧以 serde 形状对齐 + 绑定层转换衔接，
@@ -16,16 +15,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::permission::PERMISSION_UI_GLOBAL_ENTRY;
-
-/// SDK wire 类型 → 中性形态（JSON 往返：双端 SDK 类型与中性超集形状兼容，
-/// 序列化端差异字段走 skip/默认，反序列化端 default 补回，语义等价无损）
-///
-/// 只在绑定层入口 / 出口使用；转换失败是装配期编程错误（形状漂移），显性
-/// panic 点名而非静默降级（fail-visible）。
-pub fn from_sdk_json<T: Serialize, U: serde::de::DeserializeOwned>(sdk: &T) -> U {
-    let value = serde_json::to_value(sdk).expect("neutral conversion: SDK type serializes");
-    serde_json::from_value(value).expect("neutral conversion: neutral type deserializes SDK shape")
-}
 
 // ==================== PluginManifest（并集超集） ====================
 
@@ -120,9 +109,8 @@ pub struct PluginManifest {
     /// `validation::validate_worker_files`，`wasmHash` 在安装入口（与主 wasm 同一处）。
     ///
     /// **wire 形状的已知边界**：桌面 SDK 的 `PluginManifest` 类型尚无本字段，
-    /// 经 `from_sdk_json`（静态注册插件的绑定层往返）会把声明丢掉；文件插件只经
-    /// 本中性类型解析，不受影响。SDK 侧补类型随 worker 构建链（T4）——在那之前
-    /// 不要让静态注册插件依赖本字段。
+    /// 静态注册插件（已退役）经绑定层往返会把声明丢掉；文件插件只经本中性类型
+    /// 解析，不受影响。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<WorkerDecl>,
     /// 实例生命周期策略：`persistent`（常驻，缺省）/ `ephemeral`（即用即弃）
@@ -161,7 +149,7 @@ pub struct PluginManifest {
     ///
     /// 纯声明，不含可执行语义：宿主只在用户显式触发检查 / 更新时读取。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update: Option<crate::app_update::PluginUpdateDecl>,
+    pub update: Option<wasmnest_app_update::PluginUpdateDecl>,
 }
 
 /// `skip_serializing_if` 辅助：布尔 `false` 不写入序列化输出
@@ -493,7 +481,7 @@ impl WasiPreopenDir {
     }
 
     /// 是否只读档
-    pub fn is_readonly(&self) -> bool {
+    pub(crate) fn is_readonly(&self) -> bool {
         matches!(
             self,
             Self::Declared {
@@ -1081,7 +1069,7 @@ impl PluginManifest {
     /// = 清单配置缺口。装载期 **warn 不阻断**——壳前端按权限过滤渲染（未声明权限 /
     /// 停用 / 用户关闭即消失），本检查让缺口在日志里点名（fail-visible，不静默
     /// 返回空），与既定口径「任何机制缺失 → 点名缺什么 + 给出路」一致。
-    pub fn check_global_entry_permission(&self) {
+    pub(crate) fn check_global_entry_permission(&self) {
         let entry_count = self.contributes.global_entries.len();
         let has_overlay = self.contributes.global_overlay.is_some();
         if entry_count == 0 && !has_overlay {

@@ -12,14 +12,6 @@ use wasmnest_host_sqlite::Database;
 /// 同 id 同时存在于内置与用户目录：内置条目必须胜出，且激活不得被审批门禁拒绝
 #[tokio::test]
 async fn user_copy_must_not_shadow_builtin_scan_plugin() {
-    // AppConfig 全局初始化（与 setup_host 同策略，重复 init 幂等）
-    static CONFIG_INIT: std::sync::Once = std::sync::Once::new();
-    CONFIG_INIT.call_once(|| {
-        let mut config = AppConfig::default();
-        config.network.port = 8765;
-        AppConfig::init(config);
-    });
-
     let tmp_dir = tempfile::TempDir::new().unwrap();
     let builtin_dir = tmp_dir.path().join("builtin");
     let user_dir = tmp_dir.path().join("user");

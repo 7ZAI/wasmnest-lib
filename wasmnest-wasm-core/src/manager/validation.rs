@@ -23,6 +23,20 @@ use crate::manifest::PluginManifest;
 use crate::security::auth_policy::AuthStrategy;
 use std::path::Path;
 
+/// 把应用更新判定的错误映射回内核错误信封（分类与文案不变）
+///
+/// 判定 crate 零内部依赖、不背本 crate 的信封，映射是消费方边界的责任：
+/// 三个分类一一对应，映射后宿主可见的错误文案与下沉前逐字相同。
+fn app_update_error(err: wasmnest_app_update::AppUpdateError) -> crate::AppError {
+    match err {
+        wasmnest_app_update::AppUpdateError::Plugin(msg) => crate::AppError::Plugin(msg),
+        wasmnest_app_update::AppUpdateError::Internal(msg) => crate::AppError::Internal(msg),
+        wasmnest_app_update::AppUpdateError::InvalidInput(msg) => {
+            crate::AppError::InvalidInput(msg)
+        }
+    }
+}
+
 /// 校验 manifest 必填字段
 ///
 /// loader 目录扫描（`loader.rs::load_manifest`）与 zip 安装
@@ -32,7 +46,7 @@ use std::path::Path;
 /// 两条入口各自独有的一道不在收敛范围：安装侧额外要求 id 是反向域名
 /// （无签名链时防冒名 id），扫描侧额外要求 TS-only 插件声明 `main`。
 /// 它们不是重复项，合并（取并集）会改变既有路径的口径。
-pub fn validate_manifest_required(manifest: &PluginManifest) -> crate::Result<()> {
+pub(crate) fn validate_manifest_required(manifest: &PluginManifest) -> crate::Result<()> {
     if manifest.id.is_empty() {
         return Err(crate::AppError::Plugin(
             "plugin.json missing id field".to_string(),
@@ -66,7 +80,8 @@ pub fn validate_manifest_required(manifest: &PluginManifest) -> crate::Result<()
     validate_worker_declarations(manifest)?;
     // 应用更新源声明：repo / slug / tagPrefix 是拼 URL 与资产名的输入，
     // 形态非法必须在装载 / 安装期拒绝（fail-visible），不能等到用户点检查更新。
-    crate::app_update::resolve_update_source(manifest.update.as_ref(), &manifest.id)?;
+    wasmnest_app_update::resolve_update_source(manifest.update.as_ref(), &manifest.id)
+        .map_err(app_update_error)?;
     // 生命周期 / preopen 校验为桌面 manifest 专属面（移动 manifest 无这两个字段，
     // fork 迁移时随桌面装配面门控（`desktop-assembly`）
     #[cfg(feature = "desktop-assembly")]
@@ -110,7 +125,7 @@ pub fn validate_rust_library_name(name: &str) -> crate::Result<()> {
 /// 权限词汇真源 = 各端 SDK `permission.rs`；此处只比对 wire 字面（内核不反向
 /// 依赖端 SDK crate，与 `manager` 其余权限门同形）。**不夹取、不降级**：声明
 /// 与权限不配套即拒绝装载，错误点名字段、缺失项与替代做法。
-pub fn validate_background_transport(manifest: &PluginManifest) -> crate::Result<()> {
+pub(crate) fn validate_background_transport(manifest: &PluginManifest) -> crate::Result<()> {
     if !manifest.background_transport {
         return Ok(());
     }
@@ -166,7 +181,7 @@ pub fn validate_platform(manifest: &PluginManifest) -> crate::Result<()> {
 /// 好不了。静默降级会让作者以为 worker 生效了，实际既没省内存又没省限额。
 /// 拒绝时点名缺什么（缺调度方 + 传参协议 + 配额），便于对着清单补齐后再启用。
 #[cfg(feature = "desktop-assembly")]
-pub fn validate_lifecycle(manifest: &PluginManifest) -> crate::Result<()> {
+pub(crate) fn validate_lifecycle(manifest: &PluginManifest) -> crate::Result<()> {
     if manifest.lifecycle != InstanceLifecycle::Persistent {
         return Err(crate::AppError::Plugin(format!(
             "plugin.json lifecycle=\"{}\" 暂不可用：一次性实例机制与调度框架尚未落地 \
@@ -189,7 +204,7 @@ pub fn validate_lifecycle(manifest: &PluginManifest) -> crate::Result<()> {
 /// 拒绝，故本字段当前对一切 manifest 不可达——此处的类别闸门是取值域层面的落死，
 /// worker 启用（ephemeral 放行）后 preopen 即恢复为 worker 专属能力。
 #[cfg(feature = "desktop-assembly")]
-pub fn validate_preopen_category(manifest: &PluginManifest) -> crate::Result<()> {
+pub(crate) fn validate_preopen_category(manifest: &PluginManifest) -> crate::Result<()> {
     if !manifest.wasi_preopen_dirs.is_empty() && manifest.lifecycle != InstanceLifecycle::Ephemeral
     {
         return Err(crate::AppError::Plugin(
@@ -216,7 +231,7 @@ pub fn validate_preopen_category(manifest: &PluginManifest) -> crate::Result<()>
 /// **file 存在性不在本函数**（需要插件目录上下文），挂装载入口
 /// [`validate_worker_files`]；**`wasmHash` 也不在本函数**，挂在安装入口
 /// （`manager::downloader::install_zip`，与主 `wasmHash` 同一入口）。
-pub fn validate_worker_declarations(manifest: &PluginManifest) -> crate::Result<()> {
+pub(crate) fn validate_worker_declarations(manifest: &PluginManifest) -> crate::Result<()> {
     let max = wasmnest_base::constants::PLUGIN_WORKER_DECLARATIONS_MAX;
     if manifest.workers.len() > max {
         return Err(crate::AppError::Plugin(format!(
@@ -280,7 +295,10 @@ pub fn validate_worker_declarations(manifest: &PluginManifest) -> crate::Result<
 ///
 /// **摘要不在这里**：`wasmHash` 与主 `wasmHash` 同语义，校验落在安装入口
 /// （`manager::downloader::install_zip`）——装载入口不重复读盘算哈希。
-pub fn validate_worker_files(manifest: &PluginManifest, plugin_dir: &Path) -> crate::Result<()> {
+pub(crate) fn validate_worker_files(
+    manifest: &PluginManifest,
+    plugin_dir: &Path,
+) -> crate::Result<()> {
     for worker in &manifest.workers {
         let path = plugin_dir.join("worker").join(&worker.file);
         if !path.is_file() {
@@ -301,7 +319,7 @@ pub fn validate_worker_files(manifest: &PluginManifest, plugin_dir: &Path) -> cr
 /// 先解析成 `serde_json::Value` 再查策略声明、最后反序列化：宿主 manifest 结构里
 /// **根本没有**策略字段，反序列化之后未知键已被 serde 丢掉，届时再查就查不到了
 /// （这正是不加这道检查时「声明了也静默无效」的机制）。
-pub fn parse_manifest_json(content: &str) -> crate::Result<PluginManifest> {
+pub(crate) fn parse_manifest_json(content: &str) -> crate::Result<PluginManifest> {
     let value: serde_json::Value = serde_json::from_str(content)
         .map_err(|e| crate::AppError::Plugin(format!("Failed to parse plugin.json: {}", e)))?;
     reject_policy_declaration(&value)?;
@@ -350,7 +368,7 @@ const TIER_VALUES: [&str; 3] = [
 /// 档位是**用户**对某个应用的安全决定（宿主主库 `plugin_auth_policies` 是真源）；
 /// manifest 是应用自报的静态声明，若允许它声明档位，等于应用自报「我可以免询问」。
 /// 静默忽略比报错更危险：作者会以为声明生效了（详见 `parse_manifest_json` 的注释）。
-pub fn reject_policy_declaration(value: &serde_json::Value) -> crate::Result<()> {
+pub(crate) fn reject_policy_declaration(value: &serde_json::Value) -> crate::Result<()> {
     if let Some((key_path, shown)) = find_policy_declaration(value) {
         return Err(crate::AppError::Plugin(format!(
             "plugin.json 不得声明授权策略档位（发现 {key_path} = {shown}）：\
@@ -423,7 +441,7 @@ fn describe_value(value: &serde_json::Value) -> String {
 }
 
 /// 插件 id 最大长度（反向域名约定，避免超长 id 打日志/路径）
-pub const PLUGIN_ID_MAX_LEN: usize = 100;
+pub(crate) const PLUGIN_ID_MAX_LEN: usize = 100;
 
 /// 校验插件 id 是否为合法反向域名格式
 ///

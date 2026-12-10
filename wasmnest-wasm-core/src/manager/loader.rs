@@ -98,11 +98,11 @@ impl PluginLoader {
     /// 三条同时成立才放行：两侧都声明了更新源、两侧更新源逐字段一致、用户版本
     /// 严格新于内置版本。更新源一致性防止「同名 id 但发布源不同」的变体顶替。
     fn update_shadows_builtin(builtin: &LoadedPlugin, candidate: &LoadedPlugin) -> bool {
-        let builtin_source = crate::app_update::resolve_update_source(
+        let builtin_source = wasmnest_app_update::resolve_update_source(
             builtin.manifest.update.as_ref(),
             &builtin.manifest.id,
         );
-        let candidate_source = crate::app_update::resolve_update_source(
+        let candidate_source = wasmnest_app_update::resolve_update_source(
             candidate.manifest.update.as_ref(),
             &candidate.manifest.id,
         );
@@ -114,8 +114,11 @@ impl PluginLoader {
         if builtin_source != candidate_source {
             return false;
         }
-        crate::app_update::version_is_newer(&candidate.manifest.version, &builtin.manifest.version)
-            .unwrap_or(false)
+        wasmnest_app_update::version_is_newer(
+            &candidate.manifest.version,
+            &builtin.manifest.version,
+        )
+        .unwrap_or(false)
     }
 
     /// [`Self::load_all`] 的共享去重状态变体：`seen_ids` 由调用方持有并跨调用复用

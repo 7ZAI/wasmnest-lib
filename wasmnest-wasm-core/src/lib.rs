@@ -65,7 +65,6 @@
 // 自报（linker 装配）、`GuestEventDispatcher` 注入（events 导出契约）、`AbiPolicy`
 // 注入（ABI 版本上限）——wasm-core 内零端名、零端常量。
 
-pub mod app_update;
 pub mod bus;
 pub mod config;
 /// 契约包名单点派生：导出名 / 接口全名的版本后缀由
@@ -114,13 +113,19 @@ pub mod security;
 /// 插件存储中立层（原 manager/storage.rs 下沉）：`security` / `host_api` /
 /// `manager` 皆可引用，自身只持宿主注入的窄仓储
 pub mod storage;
-/// 引擎级配置 / 文件定位（lib 的 `system.rs` 组合根经垫片零改动引用；进程创建垫片已随无消费者退役）
+/// 文件定位（lib 的 `system.rs` 组合根经垫片零改动引用；进程创建垫片已随无消费者退役；
+/// 应用配置已下沉到消费它的桌面宿主）
 pub mod system;
-/// 测试基建（lib / 宿主测试消费；生产源码零消费者）。
+/// 测试基建（本 crate 测试与宿主测试消费；生产源码零消费者）。
 /// 两个宿主消费面：桌面（`desktop-assembly`）与移动（`test-support`；模块名 `bare`
 /// 是 fork 期历史名）——运行时单形态（2026-10-13）后二者共用统一运行时壳，
 /// 仅夹具与转发面按消费方分侧，详见 `test_support.rs` 模块头。
-#[cfg(any(feature = "desktop-assembly", feature = "test-support"))]
+///
+/// **不进生产编译面**：门控是 `cfg(any(test, feature = "test-support"))`——本 crate
+/// 自己的测试构建（`cfg(test)`）与宿主测试面（宿主在 `[dev-dependencies]` 打开
+/// `test-support`，测试构建里 cargo 会合并 dev 依赖的 feature）才编译它；默认形态
+/// （`desktop-assembly`）的生产构建不再带测试基建。
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 // ==================== 桌面专属装配面（desktop-assembly） ====================

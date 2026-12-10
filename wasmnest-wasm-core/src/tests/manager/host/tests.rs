@@ -6,7 +6,6 @@ use super::*;
 use crate::bus::{MessageBus, MessageDispatcher};
 use crate::host_api::context::PluginServices;
 use crate::manifest::{PluginContributes, PluginManifest, PluginType};
-use crate::system::config::AppConfig;
 use serde_json::json;
 use std::path::PathBuf;
 

@@ -32,7 +32,6 @@ use crate::manager::capability::CapabilityRegistry;
 use crate::manager::host::{GuestOp, GuestReply};
 use crate::permission::PermissionManager;
 use crate::runtime::{EngineSetup, LoadedWasmPlugin, WasmRuntime};
-use crate::system::config::AppConfig;
 use wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory;
 use wasmnest_host_api_core::settings::MemorySettingsStore;
 
@@ -83,14 +82,6 @@ pub fn setup_wasm_runtime_with_parts(
     let setup = setup
         .with_paths(parts.paths.clone())
         .with_prompts(parts.prompts.clone());
-    // AppConfig 初始化
-    static CONFIG_INIT: std::sync::Once = std::sync::Once::new();
-    CONFIG_INIT.call_once(|| {
-        let mut config = AppConfig::default();
-        config.network.port = 8765;
-        AppConfig::init(config);
-    });
-
     // 测试夹具的默认授予清单：**只给域函数入口有权限门的那些位**，多给会让
     // 「未声明即拒」的用例失去意义。新增权限门时**必须同步检查本表**——
     // 2026-11-02 安全审查给 `notify` 补门后漏改本表，直接打红了桌面宿主的

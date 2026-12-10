@@ -175,9 +175,10 @@ libc = "0.2"
 
 sha2 = "0.10"
 
-# 应用更新：Release tag 语义化版本判定（应用版本更新全链路；双端宿主共用
-# `crate::app_update` 的纯逻辑，不在各端各写一套）
-semver = "1"
+# 应用更新判定的共享纯逻辑（更新源自证 / Release 挑选 / 元数据校验 / 下载参数
+# 自证；零内部依赖，错误类型归该 crate）：内核只取 manifest `update` 段类型与
+# 装载期两条判定，双端宿主取完整判定面
+wasmnest-app-update = { path = "../wasmnest-app-update", version = "0.0.1" }
 
 # Windows：应用 CLI PATH 变更后的 WM_SETTINGCHANGE 广播（仅 desktop-assembly 的
 # 宿主服务面使用；平台定位/COM 已随 opener 迁桌面宿主）
