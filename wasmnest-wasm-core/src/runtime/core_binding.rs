@@ -238,12 +238,7 @@ impl wasmnest::plugin::host_worker::Host for WasmPluginState {
             .host_ctx()
             .worker_scheduler()
             .ok_or_else(|| WORKER_SCHEDULER_UNWIRED.to_string())?;
-        scheduler.submit(crate::exec::worker::WorkerRequest {
-            plugin_id: &self.plugin_id,
-            worker: &worker,
-            input,
-            host: self.host.clone(),
-        })
+        scheduler.submit(&self.plugin_id, &worker, input, self.host.clone())
     }
 
     fn cancel(&mut self, job_id: String) -> Result<(), String> {

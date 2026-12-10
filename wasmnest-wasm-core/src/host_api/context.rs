@@ -1,16 +1,20 @@
 //! 宿主上下文（host-api 消费方家园）
 //!
-//! `WasmHostContext`（宿主子系统引用聚合）、`PluginServices`（插件宿主服务抽象，
-//! 两阶段注入解 PluginHost 互引）、`ProcessRegistry` / `kill_process_group`
-//! （host-process 进程注册/终止，v8）原定义于 `crate::runtime`，
-//! 迁入本模块使 host_api 消费方不再反向 import manager（机制拆分的既定方向）。
+//! `WasmHostContext`（宿主子系统引用聚合）、`HostStorageParts`（持久化装配输入）、
+//! `ProcessRegistry` / `kill_process_group`（host-process 进程注册/终止，v8）原定义于
+//! `crate::runtime`，迁入本模块使 host_api 消费方不再反向 import manager（机制拆分的
+//! 既定方向）。
+//!
+//! **文件分工**：本文件 = 上下文结构 + 访问器；`context/ports.rs` = 端口 trait 集与
+//! `WasmHostContext` 对它们的实现；`context/build.rs` = 三个构造器 + 两阶段注入 setter。
+//! `host_api::context::*` 的既有路径全部经 `pub use` 保持不变。
 //!
 //! **capability 端口**：宿主上下文对 manager 的类型依赖经
 //! [`CapabilityProvider`] + [`CapabilityTarget`] 两个 trait 消除——WasmHostContext
 //! 持有 `Arc<dyn CapabilityProvider>`，host_api 只经 trait 消费能力路由；具体实现
 //! （manager::capability 的注册表 / manager::host 的装配条目）在 manager 侧直连
-//! （方向合法）。此后本模块**不再引用任何 manager 类型**（原先的
-//! `LoadedWasmPlugin` 引用随转发端口窄化消除）。
+//! （方向合法）。worker 调度器同款经 [`WorkerSchedulerPort`] 注入。此后本模块**不再
+//! 引用任何 manager / exec 具体类型**。
 //!
 //! **上下文合一（已收敛）**：本模块是双端唯一宿主上下文（原移动
 //! `bare_context::WasmHostContext` 已并入超集删除）。`fs_auth` 槽为**桌面原样
@@ -18,278 +22,48 @@
 //! 收敛一套」：fs 授权统一到桌面判定链，移动自实现已退役）——判定链 / 授权记录 /
 //! 弹窗 / 策略档位单一实现在本 crate，双端共用。`first_party_dirs` 桌面由宿主
 //! 注入、移动传空表（无 first-party 概念），其余语义逐字一致。
-//!
-//! `manager/runtime.rs` 保留 `pub use` 再导出（manager→host_api 合法方向），
-//! 历史路径编译绿直至迭代清理。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use wasmnest_host_kit::state::WasmPluginState;
-
 // 对等网络上下文装配端口已迁桌面宿主：provider 的类型别名与 `PeerCtx` 具体
 // 类型边不再住内核。桌面宿主在启动装配时登记 provider（本端句柄 + server 端口
 // 装配），宿主域 adapter 自行取用；无头 / 单测的「未装配」仍由能力域口径
-// （`HEADLESS_UNAVAILABLE`）显式报错。
+// （`HEADLESS_UNAVAILABLE`）显性报错。
 
 use crate::host_api::ports::{
-    EnginePortsPlatformPicker, EventSink, HostEnginePorts, HostFactsPort, HostPaths,
-    PlatformPickerPort, PromptSink, TransportEndpointUsage, UnimplementedHostFacts,
-    UnimplementedPlatformPicker, UnimplementedPorts, UnimplementedTransportEndpointUsage,
+    EventSink, HostEnginePorts, HostFactsPort, HostPaths, PlatformPickerPort, PromptSink,
+    TransportEndpointUsage,
 };
 use crate::permission::PermissionManager;
 use crate::security::fs_auth::FsAuthChecker;
 use crate::security::network_auth::NetworkAuthChecker;
 use crate::storage::PluginStorage;
-use wasmnest_host_api_core::plugin_archive::{
-    PluginArchiveReader, UnimplementedPluginArchiveReader,
-};
+use wasmnest_host_api_core::plugin_archive::PluginArchiveReader;
 use wasmnest_host_api_core::plugin_db::{PluginDbFactory, PluginDbHandle};
 use wasmnest_host_api_core::secrets::SecretsStore;
 use wasmnest_host_api_core::settings::SettingsStore;
 
-/// 插件宿主服务抽象 — 解耦 WasmHostContext 与 PluginHost 的循环依赖
-///
-/// WasmHostContext 需要回调插件宿主（注册会话生命周期监听器），
-/// 而 PluginHost 持有 WasmHostContext —— 通过 trait 对象 + 两阶段注入打破类型互引：
-/// 本模块只依赖此 trait，`PluginHost` 在 `wasm_core::manager::host` 模块中实现它
-pub trait PluginServices: Send + Sync + 'static {
-    // 已删除的两条注册面（`register_session_lifecycle_listener` /
-    // `register_session_input_listener`）：宿主侧观察注册表与派发点一并退役，
-    // 见 `session/session_manager.rs` 的「观察面（已退役）」节。
+// ==================== 子模块（端口面 / 装配面） ====================
+//
+// 两个子模块都是 `context` 的私有模块：端口与构造器经下面的 `pub use` 与固有 impl
+// 挂在 `host_api::context::*` 既有路径上，外部不感知文件落点。
 
-    /// 标记插件为错误状态
-    ///
-    /// 仅通知前端弹窗提示，不改变插件状态（保持激活，会话照常运行）。
-    /// 由 `host_mark_plugin_error` Host Function 转发，插件自身检测到
-    /// 配置失败（如 hooks 脚本拷贝失败）时调用。
-    fn mark_plugin_error(&self, plugin_id: String, error: String);
+/// 装配面：三个构造器 + 两阶段注入 setter
+mod build;
+/// 端口面：端口 trait 集 + `WasmHostContext` 对它们的实现
+mod ports;
 
-    /// 为指定插件注册宿主周期定时器（v6）
-    ///
-    /// 宿主按 interval_secs 到点调用插件的 command（附当前时间参数），
-    /// 幂等判断归插件。重复注册替换该插件已有定时器。
-    fn register_plugin_timer(&self, plugin_id: String, interval_secs: u64, command: String);
-
-    /// 分发进程执行完成事件到插件（host-process，v8）
-    ///
-    /// 由宿主侧 process 域实现（桌面 `src-tauri/src/plugin/process.rs`，
-    /// 移动 `host_domains/` 内）在进程结束时调用：经插件 export
-    /// `on_process_done` 投递 `{ run_id, exit_code, timed_out }`。
-    /// 插件未激活/已卸载时调用失败，仅记日志（尽力而为）。
-    fn dispatch_process_done(&self, plugin_id: String, event: serde_json::Value);
-
-    /// 分发宿主并发任务事件到插件（host-task，v20）
-    ///
-    /// 由 core-task 消费派发任务调用（每插件单线程串行，实例锁天然要求）：
-    /// 经可选导出 `events-task#on-task-event` 投递 `{ jobId, phase, ... }`；
-    /// 未导出（旧 SDK 产物）时降级 `Ok(false)` → 事件丢弃 + 计数（宿主不缓存，
-    /// `status` / `list-jobs` 自愈）。插件未激活/已卸载时调用失败仅记日志
-    /// （尽力而为，同 dispatch_process_done）。
-    fn dispatch_task_event(&self, plugin_id: String, event: serde_json::Value);
-
-    /// 分发 worker job 终态事件到插件（host-worker）
-    ///
-    /// 由 worker 调度器的投递线程调用：经可选导出 `events-worker#on-worker-event`
-    /// 投递 `{ jobId, state, output? | error? }`。**调用阻塞到主插件消费**（主插件
-    /// 侧队列满则等待）——终态事件直载输出、没有可回查的快照，实现方不得改成
-    /// 队列满即丢弃。插件未导出该接口时事件丢弃 + warn；插件已停用 / 已卸载时
-    /// 调用失败仅记日志（同 `dispatch_task_event`）。
-    ///
-    /// 缺省实现只记 error 日志：宿主没接线时事件不会被静默吞掉。
-    fn dispatch_worker_event(&self, plugin_id: String, event: serde_json::Value) {
-        let job_id = event.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
-        let state = event.get("state").and_then(|v| v.as_str()).unwrap_or("");
-        tracing::error!(
-            plugin_id = %plugin_id,
-            job_id = %job_id,
-            state = %state,
-            "[host-worker] terminal event dropped: host did not wire dispatch_worker_event"
-        );
-    }
-
-    /// 安装插件随包 CLI（host-app，v8）：复制到用户 bin 目录 + 注册 PATH（幂等）
-    ///
-    /// 源 = 插件包目录 `cli/<file-name>`（Windows 自动补 .exe）；
-    /// `bin_dir` 为空用平台默认。返回安装后的 bin 目录绝对路径。
-    /// 由宿主侧 app 域实现（桌面 `src-tauri/src/plugin/app.rs`，移动
-    /// `host_domains/` 内）经 block_on_async 驱动（宿主侧注册表/PATH 实现）。
-    /// 返回 Box<dyn Future> 保持 trait dyn 兼容（async fn 会破坏 Arc<dyn>）。
-    fn install_cli(
-        &self,
-        plugin_id: String,
-        file_name: String,
-        bin_dir: String,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>>;
-
-    /// 卸载插件随包 CLI（host-app，v8）：删文件 + 移除仅本插件的 PATH 条目（幂等）
-    ///
-    /// 应用关闭流程（deactivate_all 置位 shutting_down）中调用时自动跳过，
-    /// CLI 随下次激活重新安装。
-    fn uninstall_cli(
-        &self,
-        plugin_id: String,
-        file_name: String,
-        bin_dir: String,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
-
-    /// 插件自身资源目录（host-app，v25 函数级追加，**无权限门**）：返回插件安装
-    /// 目录绝对路径（`extension_path` 剥离 verbatim 前缀，与生命周期事件 payload
-    /// 的 `resource_dir` 同值）。由宿主侧 app 域实现（桌面
-    /// `src-tauri/src/plugin/app.rs`，移动 `host_domains/` 内）经 block_on_async
-    /// 驱动。插件未加载 → `Err`（不静默返回空串，调用方据此显性失败）。
-    fn plugin_resource_dir(
-        &self,
-        plugin_id: String,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>>;
-
-    /// 把目录登记进**用户级 PATH**（host-app `register-path`）：Windows 追加
-    /// `HKCU\Environment\Path` 条目（保留 `REG_EXPAND_SZ` + 广播
-    /// `WM_SETTINGCHANGE`），unix 为目录下可执行文件建 `~/.local/bin` 链接。
-    ///
-    /// 幂等；目录须在 allowlist 根之内（应用数据根 / `~/.local`），否则拒绝并
-    /// 点名实际路径——PATH 是持久化用户环境面，不能由插件任意指定。
-    fn register_path(
-        &self,
-        plugin_id: String,
-        dir: String,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
-
-    /// 从用户级 PATH 精确摘除该目录（host-app `unregister-path`，幂等）
-    ///
-    /// 只摘本目录的条目/链接，用户原有项与其他目录不动。
-    fn unregister_path(
-        &self,
-        plugin_id: String,
-        dir: String,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
-}
-
-/// 能力查询/路由端口
-///
-/// host_api 侧只经本 trait 消费能力路由（`manager::capability::forward_*` 与宿主
-/// 上下文访问器），不接触注册表具体类型；具体注册表在 manager 侧实现本 trait。
-/// 系统组件装配（register_system_component 等）仍以具体注册表在 manager
-/// 侧直连（方向合法）。
-///
-/// **转发目标经窄端口 [`CapabilityTarget`]**：trait 签名不再引用任何
-/// manager 类型——host_api 对 manager 的类型依赖至此清零（装配域下沉后
-/// `LoadedWasmPlugin` 引用一并消除）。
-pub trait CapabilityProvider: Send + Sync {
-    /// 能力是否已有提供者（依赖检查用；未知能力名 = 无提供者）
-    fn is_available(&self, name: &str) -> bool;
-    /// 返回依赖清单中未装配的能力名（依赖缺失报错用）
-    fn missing(&self, dependencies: &[String]) -> Vec<String>;
-    /// 注册系统组件为能力提供者（替换宿主原语，二选一装配）
-    fn register_system_component(
-        &self,
-        name: &str,
-        plugin_id: &str,
-        target: Arc<dyn CapabilityTarget>,
-    ) -> crate::Result<()>;
-    /// 能力回落宿主原语（仅当前提供者确为该插件时生效）
-    fn revert_to_host(&self, name: &str, plugin_id: &str);
-    /// 撤销某系统组件的全部能力提供（停用/重建前清理）
-    fn revert_all_from(&self, plugin_id: &str);
-    /// 查询路由目标：系统组件提供且调用方非提供者自身时返回（提供者 ID, 转发目标）
-    fn system_component_instance(
-        &self,
-        name: &str,
-        caller_plugin_id: &str,
-    ) -> Option<(String, Arc<dyn CapabilityTarget>)>;
-    /// 当前提供者类别（诊断/测试用）
-    fn provider_kind(&self, name: &str) -> String;
-}
-
-/// 能力转发目标（系统组件实例句柄的**窄端口**）
-///
-/// 转发方（manager::capability）只经本 trait 触达提供者实例，**不知道调用模型**
-/// ——`mutex`（实例锁）与 `event-loop`（属主队列）在实现内部分派。
-/// 实现由 `manager::host::WasmInstanceEntry` 提供（超时兜底也在实现内）。
-///
-/// **闭表**：方法按能力分组，组名 = `manager::capability::routable_capabilities()`
-/// 里的「路由方法前缀」（内建行内核自持；能力域行的词汇由该域自报）。
-/// 新增可路由能力时在此加一组方法（与那张表同步），
-/// 漏加/多加由 `capability::tests::routable_capabilities_and_forward_methods_stay_in_sync`
-/// 点名（该锁在两个方向都断言：表里有而此处没有 ⇒ 红；此处有而表里没有 ⇒ 红）。
-///
-/// 层次：外层 `Result` = **传输层**失败（trap / 超时 / 属主已停），
-/// 内层 `Result` = guest 层 WIT `result<.., string>` 本体。
-pub trait CapabilityTarget: Send + Sync + 'static {
-    /// `host-storage.get`：`result<option<string>, string>`
-    fn storage_get(
-        &self,
-        key: &str,
-    ) -> std::result::Result<std::result::Result<Option<String>, String>, String>;
-    /// `host-storage.set`（层次同 [`CapabilityTarget::storage_get`]）
-    fn storage_set(
-        &self,
-        key: &str,
-        value: &str,
-    ) -> std::result::Result<std::result::Result<(), String>, String>;
-    /// `host-storage.delete`（层次同 [`CapabilityTarget::storage_get`]）
-    fn storage_delete(
-        &self,
-        key: &str,
-    ) -> std::result::Result<std::result::Result<(), String>, String>;
-    /// `host-mdns.browse`：`result<string, string>`（返回浏览句柄）
-    fn mdns_browse(
-        &self,
-        service_type: &str,
-    ) -> std::result::Result<std::result::Result<String, String>, String>;
-    /// `host-mdns.stop-browse`：`result<bool, string>`（是否存在该句柄）
-    fn mdns_stop_browse(
-        &self,
-        browser_id: &str,
-    ) -> std::result::Result<std::result::Result<bool, String>, String>;
-    /// `host-mdns.advertise`：`result<string, string>`（返回广播句柄）
-    fn mdns_advertise(
-        &self,
-        config_json: &str,
-    ) -> std::result::Result<std::result::Result<String, String>, String>;
-    /// `host-mdns.stop-advertise`：`result<bool, string>`
-    fn mdns_stop_advertise(
-        &self,
-        advertise_id: &str,
-    ) -> std::result::Result<std::result::Result<bool, String>, String>;
-    /// `host-mdns.is-advertising`：`result<bool, string>`
-    fn mdns_is_advertising(
-        &self,
-        advertise_id: &str,
-    ) -> std::result::Result<std::result::Result<bool, String>, String>;
-}
-
-/// host-task 执行引擎接口（消费方定义，两阶段注入，PluginServices 先例）
-///
-/// core-task（`exec::task`）实现本 trait；`WasmHostContext` 在 PluginHost
-/// 构造完成后经 [`WasmHostContext::set_task_engine`] 注入。`host_api/task.rs`
-/// 只依赖本接口做「权限门 + 解析/配额」，不再 import `exec::task`（依赖必须单向：本层不得反向依赖任务执行面）。
-pub trait TaskEngine: Send + Sync + 'static {
-    /// 同步批（`execute-batch`）：扇出 → join → 一次性返回全部单元结果
-    ///
-    /// **不再收 `host_ctx`**（wasm-core 拆 lib 时）：任务登记表需要**拥有**
-    /// 一份宿主上下文强引用（任务在异步执行期间须独立于插件实例存活），而
-    /// `WasmPluginState` 的宿主字段搬进机制内核后是 `Arc<dyn HostPorts>`，拿不回
-    /// 具体 `Arc<WasmHostContext>`。改为**注入时捕获**——`set_task_engine` 本就是在
-    /// 那一个 `Arc` 上调用的，捕获到的与调用方持有的是同一个对象，语义不变。
-    fn execute_batch(&self, owner: &str, plan_json: &str) -> Result<String, String>;
-
-    /// 异步任务（`submit`）：登记后立即返回 `task-<hex>` 句柄；终态经回调
-    fn submit(&self, owner: &str, plan_json: &str) -> Result<String, String>;
-
-    /// 任务状态自愈快照（事件丢失后查询）；`Ok(None)` = 不存在 / 非属主
-    fn status(&self, owner: &str, job_id: &str) -> Result<Option<String>, String>;
-
-    /// 协作式取消（正在执行的单元跑完或超时，未开始单元 skipped）；幂等
-    fn cancel(&self, owner: &str, job_id: &str) -> Result<bool, String>;
-
-    /// 本插件在册任务清单（自愈快照）
-    fn list_jobs(&self, owner: &str) -> Result<String, String>;
-}
+pub(crate) use ports::HostCtxOf;
+pub use ports::{
+    ApiRegistryScope, BusScope, CapabilityProvider, CapabilityScope, CapabilityTarget, FsAuthScope,
+    NetworkAuthScope, NoopCapabilityProvider, PermissionScope, PluginServices, ProcessScope,
+    SecretsScope, SecurityScope, ServicesScope, SettingsScope, StorageScope, TaskEngine,
+    WorkerSchedulerPort,
+};
 
 /// 宿主持久化装配面
 ///
@@ -363,10 +137,10 @@ pub struct WasmHostContext {
     /// host-task 执行引擎（两阶段注入：PluginHost 构造后经 [`Self::set_task_engine`] 注入；
     /// host_api/task.rs 只依赖 [`TaskEngine`] 接口，不依赖 exec::task 具体实现）
     task_engine: Arc<RwLock<Option<Arc<dyn TaskEngine>>>>,
-    /// worker 调度器（两阶段注入：`WasmRuntime` 构造完成后由装配点经
+    /// worker 调度器端口（两阶段注入：`WasmRuntime` 构造完成后由装配点经
     /// [`Self::set_worker_scheduler`] 写入；`host-worker` 入口只经它受理 job，
     /// 未注入即显性报错，不静默空转）
-    worker_scheduler: Arc<std::sync::RwLock<Option<Arc<crate::exec::worker::WorkerScheduler>>>>,
+    worker_scheduler: Arc<std::sync::RwLock<Option<Arc<dyn WorkerSchedulerPort>>>>,
     /// 运行中进程注册表（host-process，v8）：run_id → 进程句柄
     ///
     /// 宿主侧 process 域实现（桌面 `src-tauri/src/plugin/process.rs`，
@@ -406,13 +180,13 @@ pub struct WasmHostContext {
     /// 由宿主装配本端口。缺省 false（无头 / 无传输面宿主），不制造空壳广播。
     transport_endpoint_usage: Arc<std::sync::RwLock<Arc<dyn TransportEndpointUsage>>>,
 
-    /// 应用作用域共享服务注册表（宿主机制）：由宿主在
-    /// [`crate::manager::host::PluginHost::new`] 构造参数注入（在任何激活之前写入）；
-    /// 无头 / 测试不注入 → 内核的生命周期释放为 no-op（不造假账）。
+    /// 应用作用域共享服务注册表（宿主机制）：由宿主的插件宿主装配入口在构造参数里
+    /// 注入（在任何激活之前写入）；无头 / 测试不注入 → 内核的生命周期释放为 no-op
+    /// （不造假账）。
     service_registry: Arc<std::sync::RwLock<Option<Arc<wasmnest_base::service::ServiceRegistry>>>>,
     /// 宿主引擎端口（移动装配面并入超集）：auth / egress / peer /
     /// mdns / 平台桥等「离宿主无法实现」的引擎调用唯一入口。桌面构造给
-    /// [`UnimplementedPorts`] 占位（桌面引擎调用不经过端口，命中即 fail-visible）。
+    /// [`crate::host_api::ports::UnimplementedPorts`] 占位（桌面引擎调用不经过端口，命中即 fail-visible）。
     ///
     /// `pub`：移动宿主（外部 crate）的域 adapter（`plugin/{auth,connection,fs_mobile}.rs`
     /// 等）直接读字段。
@@ -425,9 +199,9 @@ pub struct WasmHostContext {
     ///
     /// - 桌面：`PluginHost::new` 末参注入宿主实现
     ///   （`桌面宿主 src-tauri/src/plugin/platform_picker.rs`）；
-    /// - 移动：[`Self::new_with_ports`] 自动用 [`EnginePortsPlatformPicker`] 适配
+    /// - 移动：[`Self::new_with_ports`] 自动用 [`crate::host_api::ports::EnginePortsPlatformPicker`] 适配
     ///   已注入的 `ports`（SAF 端口）——与引擎端口同装配面，无需第二个构造参数；
-    /// - 缺省 [`UnimplementedPlatformPicker`] fail-visible（无头 / 测试）。
+    /// - 缺省 [`crate::host_api::ports::UnimplementedPlatformPicker`] fail-visible（无头 / 测试）。
     ///
     /// 槽位形态与 `host_facts` 同款（构造后才注入，读时 clone 一个 Arc）：桌面
     /// 注入发生在 `PluginHost::new` 内部、实例化之前。
@@ -436,14 +210,14 @@ pub struct WasmHostContext {
     ///
     /// 核心安装入口只消费 manifest 文本、展开结果与显性错误；zip 格式驱动由
     /// 双端宿主共享的具体适配 crate 实现，装配期经 [`Self::set_archive_reader`]
-    /// 注入。缺省 [`UnimplementedPluginArchiveReader`] fail-visible——漏装配时
+    /// 注入。缺省 [`wasmnest_host_api_core::plugin_archive::UnimplementedPluginArchiveReader`] fail-visible——漏装配时
     /// 安装 / 预读入口直接报错，绝不静默当作空包。
     archive_reader: Arc<std::sync::RwLock<Arc<dyn PluginArchiveReader>>>,
     /// 宿主端事实（平台标识 / 入站服务器端口；见 [`HostFactsPort`]）
     ///
     /// 单形态收口（2026-10-13）后内核不再按 `desktop-assembly` 编译期二选一端值；
     /// 端差异实现住各端宿主，装配期经 [`Self::set_host_facts`] 注入。缺省
-    /// [`UnimplementedHostFacts`] 是 fail-visible 占位（无头 / 测试上下文命中即显性
+    /// [`crate::host_api::ports::UnimplementedHostFacts`] 是 fail-visible 占位（无头 / 测试上下文命中即显性
     /// 失败，不猜端值）。
     host_facts: Arc<std::sync::RwLock<Arc<dyn HostFactsPort>>>,
     /// 运行时指标快照源（`host-metrics.snapshot` 的宿主侧句柄）
@@ -604,242 +378,12 @@ pub async fn kill_process_group(pid: u32) -> bool {
 }
 
 impl WasmHostContext {
-    /// 创建宿主上下文
-    ///
-    /// 事件 / 询问 / 路径能力由 `parts` 注入；缺席语义按各调用点既有规则。
-    /// `capabilities`（DIP 注入）：宿主上下文持 trait 对象，不依赖
-    /// manager 具体注册表；重构为 Builder 留后续。
-    pub fn new(
-        parts: HostStorageParts,
-        permission: Arc<PermissionManager>,
-        fs_auth: Arc<FsAuthChecker>,
-        message_bus: Arc<crate::bus::MessageBus>,
-        capabilities: Arc<dyn CapabilityProvider>,
-    ) -> Self {
-        let api_registry = Arc::new(crate::security::api_registry::ApiRegistry::new());
-        // 网络出站授权：与 fs_auth 共用同一份授权账本 + 同一份询问口
-        let net_auth = Arc::new(NetworkAuthChecker::with_ledger(
-            parts.storage.auth_ledger(),
-            parts.prompts.clone(),
-        ));
-        // 统一授权框架：注册既有资源的仲裁器（fs 三层校验 / api-call 互调门）
-        let security = Arc::new(crate::security::SecurityFramework::new());
-        security.register(Arc::new(crate::security::framework::FsAuthorizer::new(
-            permission.clone(),
-            fs_auth.clone(),
-        )));
-        security.register(Arc::new(
-            crate::security::framework::ApiCallAuthorizer::new(api_registry.clone()),
-        ));
-        let events = parts.events.clone();
-        let prompts = parts.prompts.clone();
-        let paths = parts.paths.clone();
-        Self {
-            storage: parts.storage,
-            settings: parts.settings,
-            secrets: parts.secrets,
-            events,
-            prompts,
-            paths,
-            secrets_cache: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-            permission,
-            fs_auth,
-            net_auth,
-            message_bus,
-            plugin_services: Arc::new(RwLock::new(None)),
-            task_engine: Arc::new(RwLock::new(None)),
-            worker_scheduler: Arc::new(std::sync::RwLock::new(None)),
-            process_registry: Arc::new(ProcessRegistry::new()),
-            api_registry,
-            security,
-            capabilities,
-            // 私有库根目录：宿主装配时给本端数据目录；无头测试可构造后覆盖
-            plugin_db_root: Arc::new(std::sync::RwLock::new(parts.plugin_db_root)),
-            // 插件私有库工厂：宿主显式装配（无头默认 fail-visible）
-            plugin_db_factory_slot: Arc::new(std::sync::RwLock::new(parts.plugin_db_factory)),
-            // 能力域端口表：构造时为空，由持有 `Arc<WasmHostContext>` 的装配点注入
-            domain_ports: Arc::new(wasmnest_host_kit::ports::DomainPortSlots::new()),
-            // 传输端点使用面：宿主装配（桌面 HTTP installer）写入；缺省 false
-            transport_endpoint_usage: Arc::new(std::sync::RwLock::new(Arc::new(
-                UnimplementedTransportEndpointUsage,
-            ))),
-
-            // 应用作用域服务注册表：两阶段注入（宿主装配写入），无头不注入
-            service_registry: Arc::new(std::sync::RwLock::new(None)),
-            // 移动装配面三字段缺省（ports 命中即 fail-visible / granted 恒空 /
-            // status_reporter noop）
-            ports: Arc::new(UnimplementedPorts),
-            // 选择器缺省 fail-visible（桌面在 `PluginHost::new` 注入宿主实现）
-            platform_picker: Arc::new(std::sync::RwLock::new(Arc::new(
-                UnimplementedPlatformPicker,
-            ))),
-            // 安装包读取缺省 fail-visible（宿主装配期经 `set_archive_reader` 覆盖）
-            archive_reader: Arc::new(std::sync::RwLock::new(Arc::new(
-                UnimplementedPluginArchiveReader,
-            ))),
-            // 端事实缺省：未注入即 fail-visible（`set_host_facts` 装配期覆盖）
-            host_facts: Arc::new(std::sync::RwLock::new(Arc::new(UnimplementedHostFacts))),
-            // 指标快照缺省：未注入即 fail-visible（装配期写 `runtime.monitor()`）
-            metrics_snapshot: Arc::new(std::sync::RwLock::new(Arc::new(
-                UnimplementedMetricsSnapshot,
-            ))),
-            status_reporter: Arc::new(|_, _| {}),
-        }
-    }
-
-    /// 移动装配构造器：桌面全字段给缺省 + 注入移动需要面。
-    ///
-    /// 用户裁决 2026-10-11「wasm-core 机制全部以桌面为准收敛一套」：`fs_auth`
-    /// 与桌面同型 `Arc<FsAuthChecker>`（移动不再自持闸门实现，白名单管理命令随
-    /// 移动实现退役——路径白名单 / 插件白名单语义不进入统一机制）；`permission` /
-    /// `capabilities` 给空缺省（权限判定走内核 `PermissionManager`、由激活路径授予，
-    /// 能力路由无消费方；逐实例 `for_plugin` 派生已退役——调用方直接 `Arc::clone`
-    /// 共享上下文）。    ///
-    /// 平台选择器**从 `ports` 派生**（[`EnginePortsPlatformPicker`]）：移动的 SAF
-    /// 选择器端口与引擎端口同住 `plugin/host_ports.rs`，本构造器把两者一次接线；
-    /// 端口未装配时推选即 `port_err` fail-visible（与 `new_headless` 同口径）。
-    pub fn new_with_ports(
-        parts: HostStorageParts,
-        fs_auth: Arc<FsAuthChecker>,
-        message_bus: Arc<crate::bus::MessageBus>,
-        status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync>,
-        ports: Arc<dyn HostEnginePorts>,
-    ) -> Self {
-        let net_auth = Arc::new(NetworkAuthChecker::with_ledger(
-            parts.storage.auth_ledger(),
-            parts.prompts.clone(),
-        ));
-        // 选择器从引擎端口派生（移动 HostPorts 在装配期捕获本端句柄；适配器只接线）
-        let platform_picker: Arc<dyn PlatformPickerPort> =
-            Arc::new(EnginePortsPlatformPicker::new(ports.clone()));
-        let events = parts.events.clone();
-        let prompts = parts.prompts.clone();
-        let paths = parts.paths.clone();
-        // 统一授权框架：**必须注册仲裁器**——`Framework::authorize` 对未注册资源
-        // 直接 `Deny`（fail-closed），未注册即有 fs 原语全被拒的静默断链（
-        // `host_api::fs` 的每条原语都经 `authorize_fs` 走本框架）。本构造器是
-        // 移动装配面（生产 `PluginManager::init_wasm_runtime` 与 `new_headless`
-        // 都经它），托盘 = `WasmHostContext::new`（桌面装配面）——两处注册同一批
-        // 仲裁器，漏一处就是端间行为分叉。
-        let permission = Arc::new(crate::permission::PermissionManager::new());
-        let api_registry = Arc::new(crate::security::api_registry::ApiRegistry::new());
-        let security = Arc::new(crate::security::SecurityFramework::new());
-        security.register(Arc::new(crate::security::framework::FsAuthorizer::new(
-            permission.clone(),
-            fs_auth.clone(),
-        )));
-        security.register(Arc::new(
-            crate::security::framework::ApiCallAuthorizer::new(api_registry.clone()),
-        ));
-        Self {
-            storage: parts.storage,
-            settings: parts.settings,
-            secrets: parts.secrets,
-            events: events.clone(),
-            prompts: prompts.clone(),
-            paths: paths.clone(),
-            plugin_db_factory_slot: Arc::new(std::sync::RwLock::new(parts.plugin_db_factory)),
-            secrets_cache: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-            plugin_db_root: Arc::new(std::sync::RwLock::new(parts.plugin_db_root)),
-            permission,
-            fs_auth,
-            net_auth,
-            message_bus,
-            plugin_services: Arc::new(RwLock::new(None)),
-            task_engine: Arc::new(RwLock::new(None)),
-            worker_scheduler: Arc::new(std::sync::RwLock::new(None)),
-            process_registry: Arc::new(ProcessRegistry::new()),
-            api_registry,
-            security,
-            capabilities: Arc::new(NoopCapabilityProvider),
-            domain_ports: Arc::new(wasmnest_host_kit::ports::DomainPortSlots::new()),
-            // 传输端点使用面：宿主装配（移动无传输面时保持缺省 false）
-            transport_endpoint_usage: Arc::new(std::sync::RwLock::new(Arc::new(
-                UnimplementedTransportEndpointUsage,
-            ))),
-
-            service_registry: Arc::new(std::sync::RwLock::new(None)),
-            ports,
-            platform_picker: Arc::new(std::sync::RwLock::new(platform_picker)),
-            // 安装包读取缺省 fail-visible（宿主装配期经 `set_archive_reader` 覆盖）
-            archive_reader: Arc::new(std::sync::RwLock::new(Arc::new(
-                UnimplementedPluginArchiveReader,
-            ))),
-            // 端事实缺省：移动/桌面宿主装配后经 `set_host_facts` 注入本端实现
-            host_facts: Arc::new(std::sync::RwLock::new(Arc::new(UnimplementedHostFacts))),
-            // 指标快照缺省：移动装配点随后写 `runtime.monitor()`（同 `host_facts` 两阶段）
-            metrics_snapshot: Arc::new(std::sync::RwLock::new(Arc::new(
-                UnimplementedMetricsSnapshot,
-            ))),
-            status_reporter,
-        }
-    }
-
-    /// 无头构造（移动测试夹具）：端口取 [`UnimplementedPorts`] 占位——
-    /// 无头上下文命中引擎调用一律 fail-visible 拒绝
-    pub fn new_headless(
-        parts: HostStorageParts,
-        fs_auth: Arc<FsAuthChecker>,
-        message_bus: Arc<crate::bus::MessageBus>,
-        status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync>,
-    ) -> Self {
-        Self::new_with_ports(
-            parts,
-            fs_auth,
-            message_bus,
-            status_reporter,
-            Arc::new(UnimplementedPorts),
-        )
-    }
-
-    /// 为某能力域装配**实例级**端口（生产与无头测试共用此入口）
-    ///
-    /// 端口对象类型由 [`wasmnest_host_kit::ports::PortKey`] 钉死（每个能力域在自己
-    /// crate 里声明一条 `PORTS_KEY: PortKey<dyn 该域端口>`）——装错类型**编译不过**，
-    /// 不再靠 `Arc<dyn Any>` + 运行期下转型。
-    ///
-    /// # Panics
-    ///
-    /// 同一域重复装配 panic 并点名（装配期编程错误）。旧实现是「后写覆盖」，
-    /// 依赖「装配点只有一个」的注释约定；多上下文 / 双装配点场景下静默错绑比
-    /// 启动即炸难诊断得多。无头测试要在用例内换端口，先
-    /// [`wasmnest_host_kit::ports::DomainPortSlots::clear`]。
-    pub fn set_domain_ports<T>(&self, key: wasmnest_host_kit::ports::PortKey<T>, ports: Arc<T>)
-    where
-        T: ?Sized + Send + Sync + 'static,
-    {
-        self.domain_ports.install(key, ports);
-    }
-
-    /// 装配传输端点使用面（宿主在启动链路装配期写入；重复写入覆盖）
-    ///
-    /// 桌面宿主由 HTTP 域 installer 在 [`crate::host_api::install_capability_domain_ports`]
-    /// 遍历时写入（早于任何插件激活）；移动无传输面时保持缺省 false。
-    pub fn set_transport_endpoint_usage(&self, usage: Arc<dyn TransportEndpointUsage>) {
-        *self
-            .transport_endpoint_usage
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = usage;
-    }
-
     /// 读取传输端点使用面（核心生命周期唯一取用点）
     pub fn transport_endpoint_usage(&self) -> Arc<dyn TransportEndpointUsage> {
         self.transport_endpoint_usage
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-    }
-
-    /// 插件私有库根目录覆盖：生产为 `None`（走 `app_handle` 的
-    /// `app_data_dir()/plugins/<plugin_id>`）；无头/集成测试无 AppHandle
-    /// （tao 事件循环不允许测试线程建 AppHandle），激活会话中心等插件前经此
-    /// 注入临时根目录以获得真实私有库——认证记录下沉（v24）后配对/历史真源
-    /// 在插件私有库，无私有库的无头上下文无法驱动认证链路。
-    pub fn set_plugin_db_root(&self, root: Option<PathBuf>) {
-        *self
-            .plugin_db_root
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = root;
     }
 
     /// 为插件授予权限（宿主激活路径入口；与桌面 `PluginHost::activate_plugin`
@@ -932,21 +476,9 @@ impl WasmHostContext {
             .clone()
     }
 
-    /// 装配期注入宿主平台选择器（桌面端；移动经 `new_with_ports` 自动派生）
-    ///
-    /// 与 [`Self::set_host_facts`] 同款两阶段注入：`PluginHost::new` 在实例化 /
-    /// 激活**之前**写入——插件激活期的选择器调用（如果有）也必须拿到宿主实现，
-    /// 不能只在运行期可用。宿主实现住 `plugin/platform_picker.rs`。
-    pub fn set_platform_picker(&self, picker: Arc<dyn PlatformPickerPort>) {
-        *self
-            .platform_picker
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = picker;
-    }
-
     /// 取插件安装包读取/展开端口（安装入口唯一取用点）
     ///
-    /// 缺省 [`UnimplementedPluginArchiveReader`]：未装配时安装 / 预读入口显性
+    /// 缺省 [`wasmnest_host_api_core::plugin_archive::UnimplementedPluginArchiveReader`]：未装配时安装 / 预读入口显性
     /// 失败，不静默当作空包。返回 clone 的 `Arc`（槽位见字段注释）。
     pub fn archive_reader(&self) -> Arc<dyn PluginArchiveReader> {
         self.archive_reader
@@ -955,29 +487,7 @@ impl WasmHostContext {
             .clone()
     }
 
-    /// 装配插件安装包读取/展开端口（宿主启动期注入）
-    ///
-    /// 与 [`Self::set_platform_picker`] 同款两阶段注入：宿主在创建 `PluginHost`
-    /// 后、处理任何安装命令前写入。重复写入覆盖（测试上下文可换实现）。
-    pub fn set_archive_reader(&self, reader: Arc<dyn PluginArchiveReader>) {
-        *self
-            .archive_reader
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = reader;
-    }
-
-    /// 装配期注入宿主端事实（平台标识 / 入站服务器端口）
-    ///
-    /// **必须在任何插件 `activate()` 之前调用**（与 [`Self::set_metrics_snapshot_source`]
-    /// 同款两阶段注入）：共享产物（file-transfer 单产物）在激活期经
-    /// `host-platform.platform()` 探测端值，漏注入 = 激活失败（fail-visible，
-    /// 不静默降级成某一端）。端实现住各端宿主（桌面
-    /// `plugin/host_facts.rs` / 移动 `plugin/host_ports.rs`），内核零端名。
-    pub fn set_host_facts(&self, facts: Arc<dyn HostFactsPort>) {
-        *self.host_facts.write().unwrap_or_else(|e| e.into_inner()) = facts;
-    }
-
-    /// 取宿主端事实（缺省 [`UnimplementedHostFacts`]；热路径只 clone 一个 Arc）
+    /// 取宿主端事实（缺省 [`crate::host_api::ports::UnimplementedHostFacts`]；热路径只 clone 一个 Arc）
     pub fn host_facts(&self) -> Arc<dyn HostFactsPort> {
         self.host_facts
             .read()
@@ -985,21 +495,7 @@ impl WasmHostContext {
             .clone()
     }
 
-    /// 装配期注入运行时指标快照源（`WasmRuntime::monitor()`）
-    ///
-    /// 与 [`Self::set_host_facts`] 同款两阶段注入：必须在任何插件能调用
-    /// `host-metrics.snapshot` 之前写入。桌面 / 移动装配点各一次。
-    pub fn set_metrics_snapshot_source(
-        &self,
-        source: Arc<dyn crate::monitor::MetricsSnapshotSource>,
-    ) {
-        *self
-            .metrics_snapshot
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = source;
-    }
-
-    /// 取指标快照源（缺省 [`UnimplementedMetricsSnapshot`]，命中即 fail-visible）
+    /// 取指标快照源（缺省是未注入即 fail-visible 的占位，命中即报错）
     pub fn metrics_snapshot(&self) -> Arc<dyn crate::monitor::MetricsSnapshotSource> {
         self.metrics_snapshot
             .read()
@@ -1011,13 +507,6 @@ impl WasmHostContext {
         &self.process_registry
     }
 
-    /// 两阶段初始化：PluginHost 构造完成后注入宿主服务
-    ///
-    /// 必须在 PluginHost::new() 返回后、任何插件 activate 之前调用
-    pub async fn set_services(&self, services: Arc<dyn PluginServices>) {
-        *self.plugin_services.write().await = Some(services);
-    }
-
     /// 获取宿主服务引用
     ///
     /// 在两阶段初始化完成前返回 None
@@ -1025,32 +514,13 @@ impl WasmHostContext {
         self.plugin_services.read().await.clone()
     }
 
-    /// 两阶段初始化：PluginHost 构造完成后注入 host-task 执行引擎（core-task）
-    ///
-    /// 与 [`Self::set_services`] 同构：必须在任何插件 activate 之前调用，
-    /// 否则 `host-task` 入口报「engine not available」fail-visible
-    pub async fn set_task_engine(&self, engine: Arc<dyn TaskEngine>) {
-        *self.task_engine.write().await = Some(engine);
-    }
-
     /// 获取 host-task 执行引擎引用（注入完成前返回 None）
     pub async fn task_engine(&self) -> Option<Arc<dyn TaskEngine>> {
         self.task_engine.read().await.clone()
     }
 
-    /// 两阶段初始化：注入 worker 调度器（`WasmRuntime` 构造完成后由装配点调用）
-    ///
-    /// 必须在任何插件激活之前完成，否则 `host-worker.submit` / `cancel` 报
-    /// 「调度器未装配」fail-visible。
-    pub fn set_worker_scheduler(&self, scheduler: Arc<crate::exec::worker::WorkerScheduler>) {
-        *self
-            .worker_scheduler
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scheduler);
-    }
-
-    /// worker 调度器引用（注入完成前返回 None）
-    pub(crate) fn worker_scheduler(&self) -> Option<Arc<crate::exec::worker::WorkerScheduler>> {
+    /// worker 调度器端口引用（注入完成前返回 None）
+    pub(crate) fn worker_scheduler(&self) -> Option<Arc<dyn WorkerSchedulerPort>> {
         self.worker_scheduler
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1060,21 +530,6 @@ impl WasmHostContext {
     /// 获取消息总线引用
     pub fn message_bus(&self) -> &Arc<crate::bus::MessageBus> {
         &self.message_bus
-    }
-
-    /// 注入应用作用域共享服务注册表
-    ///
-    /// 生产路径经 `PluginHost::new` 构造参数在**任何激活之前**写入（L1/L2 角色组件
-    /// 可能在构造内激活并注册端点）；无头 / 测试不注入 → 内核在停用 / 激活失败 /
-    /// Error 三条路径上的释放为 no-op。也可在宿主装配后覆盖（幂等）。
-    pub fn set_service_registry(
-        &self,
-        registry: Option<Arc<wasmnest_base::service::ServiceRegistry>>,
-    ) {
-        *self
-            .service_registry
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = registry;
     }
 
     /// 取应用作用域共享服务注册表（注入完成前返回 None）
@@ -1174,17 +629,6 @@ impl WasmHostContext {
         tracing::debug!(plugin_id = %plugin_id, "Plugin database connection dropped");
     }
 
-    /// 注入插件私有库工厂（宿主装配期；`None` 保留默认 SQLite 实现）
-    ///
-    /// 用于宿主自带布局 / 内存替身：五原语只认端口，不认具体SQLite。
-    pub fn set_plugin_db_factory(&self, factory: Arc<dyn PluginDbFactory>) {
-        // 字段是不可变 `Arc`：替换需内部可变，见 `plugin_db_factory_slot`
-        *self
-            .plugin_db_factory_slot
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = factory;
-    }
-
     /// 解析私有库根目录（宿主装配时注入；无头上下文同样须显式给）
     ///
     /// 根目录是**装配输入**，不再从 `app_handle` 派生——路径事实归宿主
@@ -1198,7 +642,7 @@ impl WasmHostContext {
     }
 
     /// 取插件私有库窄句柄（五原语唯一入口）：布局 / 打开 / 加固 / 缓存在工厂内
-    pub async fn get_or_create_plugin_db_handle(
+    pub(crate) async fn get_or_create_plugin_db_handle(
         &self,
         plugin_id: &str,
     ) -> crate::Result<Arc<dyn PluginDbHandle>> {
@@ -1208,292 +652,5 @@ impl WasmHostContext {
             .unwrap_or_else(|e| e.into_inner())
             .open(plugin_id, &root)
             .map_err(crate::AppError::Plugin)
-    }
-}
-
-// ==================== 角色接口（接口隔离） ====================
-// 域函数签名只收自己消费的窄角色视图（`&dyn XxxScope`），不再人手一个
-// `&WasmHostContext` 上帝对象；`WasmHostContext` 实现全部角色接口，调用点
-// `ctx.as_ref()`（&WasmHostContext）自动 unsize coerce 到任一 `&dyn` 角色。
-// trait upcasting（1.86+）下域内互调满足被调者 scope 需求即可。
-
-/// 权限仲裁视图（`check_permission` 经此取 PermissionManager）
-pub trait PermissionScope: Send + Sync {
-    /// 权限管理器（SDK VALID_PERMISSIONS 授权面）
-    fn permission(&self) -> &Arc<crate::permission::PermissionManager>;
-}
-
-/// 插件存储视图（StorageScope，中立层）
-pub trait StorageScope: Send + Sync {
-    /// 插件持久化存储（SQLite plugin_storage 表）
-    fn storage(&self) -> &Arc<crate::storage::PluginStorage>;
-}
-
-/// 设置项视图（核心只读设置项，不持主库）
-pub trait SettingsScope: Send + Sync {
-    /// 设置项只读口（`settings` 表）
-    fn settings(&self) -> &Arc<dyn wasmnest_host_api_core::settings::SettingsStore>;
-}
-
-/// 文件系统访问校验视图
-pub trait FsAuthScope: Send + Sync {
-    /// 三层 fs 校验器（已授权路径判据，绝不从池线程触发弹窗）
-    fn fs_auth(&self) -> &Arc<FsAuthChecker>;
-
-    /// 取具体闸门实例（机制方法消费面用）
-    ///
-    /// 默认实现克隆 `fs_auth()`——槽已收敛为单一具体类型，无下转型可言；本方法
-    /// 让**窄接口消费方**（只拿得到 `&dyn FsAuthScope` 的域函数与宿主 adapter）
-    /// 也能触达机制方法，而不必把整个上下文类型拖进签名。
-    fn fs_auth_checker(&self) -> Arc<FsAuthChecker> {
-        self.fs_auth().clone()
-    }
-}
-
-/// 网络出站授权视图（`host-http.fetch` 的出站判定面）
-pub trait NetworkAuthScope: Send + Sync {
-    /// 出站授权校验器（`authorize_outbound` 弹窗面 / `is_granted` 无询问面）
-    fn net_auth(&self) -> &Arc<crate::security::network_auth::NetworkAuthChecker>;
-}
-
-/// 消息总线视图
-pub trait BusScope: Send + Sync {
-    /// 内核消息总线（发布/订阅/事件广播）
-    fn message_bus(&self) -> &Arc<crate::bus::MessageBus>;
-}
-
-/// 本上下文是机制内核的宿主能力端口实现（wasm-core 拆 lib 时）
-///
-/// `WasmPluginState` 住在 `wasmnest-host-kit`，它的 `host` 字段是
-/// `Arc<dyn HostPorts>`——kit 不能认识本类型，否则整个宿主（tauri / 数据库 /
-/// 授权闸门）会被拖进机制内核。双向各走一条路：
-///
-/// - **kit → 宿主**：下面这个 impl（能力 crate 经 `Arc<dyn HostPorts>` 拿到的就是本类型）
-/// - **宿主 → 具体类型**：[`HostCtxOf`] 扩展 trait 的向下转型
-///
-/// 新增能力域时**不要**在这里堆方法——迁出的能力域按 `wasmnest-base::ports`
-/// 先例自声明窄端口 trait，宿主在 adapter 层实现它们。
-impl wasmnest_host_kit::ports::HostPorts for WasmHostContext {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    /// 实例级能力域端口下发（擦除视图；未装配该域 ⇒ `None`，由能力域按自己的兜底口径处理）
-    ///
-    /// 能力域**不直接**用它：一律走 [`wasmnest_host_kit::ports::domain_ports`] +
-    /// 本域的 `PortKey`（强类型）。本方法只做擦除视图，供 kit 的
-    /// 类型化还原与诊断使用。
-    fn domain_ports(&self, domain: &str) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        self.domain_ports.raw(domain)
-    }
-}
-
-/// 从插件实例状态取回宿主上下文（core 域接口的向下转型出口）
-///
-/// 只给**留在宿主的** `impl … Host for WasmPluginState` 用（它们本来就住在
-/// 宿主 crate 内，能直接指名 `WasmHostContext`）；迁出的能力域不碰本 trait，
-/// 它们消费的是各自 crate 声明的窄端口。类型不符时 panic 并带出期望/实际类型名
-/// （fail-visible：装配期编程错误，不静默降级为「拿不到宿主能力」）。
-pub(crate) trait HostCtxOf {
-    /// 宿主上下文引用
-    fn host_ctx(&self) -> &WasmHostContext;
-}
-
-impl HostCtxOf for WasmPluginState {
-    fn host_ctx(&self) -> &WasmHostContext {
-        wasmnest_host_kit::ports::downcast_host(&*self.host)
-    }
-}
-
-/// 插件宿主服务视图（两阶段注入的 PluginServices trait 对象）
-pub trait ServicesScope: Send + Sync {
-    /// 宿主服务引用（两阶段初始化完成前返回 None；async：内部 async RwLock；
-    /// Pin<Box<dyn Future>> 返回保持 dyn 兼容）
-    fn services<'a>(
-        &'a self,
-    ) -> Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Option<Arc<dyn crate::host_api::context::PluginServices>>,
-                > + Send
-                + 'a,
-        >,
-    >;
-}
-
-/// 进程注册表视图（host-process，v8）
-pub trait ProcessScope: Send + Sync {
-    /// 运行中进程注册表（run_id → 进程句柄）
-    fn process_registry(&self) -> &Arc<crate::host_api::context::ProcessRegistry>;
-}
-
-/// 插件互调 api 注册表视图（互调门禁）
-pub trait ApiRegistryScope: Send + Sync {
-    /// 激活登记 / 停用注销的 api 注册表
-    fn api_registry(&self) -> &Arc<crate::security::api_registry::ApiRegistry>;
-}
-
-/// 统一授权框架视图（core-security 三段决策管线）
-pub trait SecurityScope: Send + Sync {
-    /// 授权框架（authorize 决策 + 仲裁器注册表 + monitor 埋点）
-    fn security(&self) -> &crate::security::SecurityFramework;
-}
-
-/// 能力路由视图（trait 化端口，host_api 只经 &dyn 消费）
-pub trait CapabilityScope: Send + Sync {
-    /// 能力查询/路由端口
-    fn capabilities(&self) -> &Arc<dyn CapabilityProvider>;
-}
-
-/// 密钥托管读缓存视图（v15 host-auth；set/delete 失效对应键）
-pub trait SecretsScope: Send + Sync {
-    /// read-through 缓存（真源为主库 plugin_secrets 表）
-    fn secrets_cache(
-        &self,
-    ) -> &Arc<std::sync::RwLock<std::collections::HashMap<(String, String), String>>>;
-
-    /// 属主密钥存储（窄端口；宿主域函数不摸主库连接）
-    fn secrets_store(&self) -> &Arc<dyn SecretsStore>;
-}
-
-// ==================== WasmHostContext 角色接口实现 ====================
-
-impl PermissionScope for WasmHostContext {
-    fn permission(&self) -> &Arc<crate::permission::PermissionManager> {
-        self.permission()
-    }
-}
-
-impl StorageScope for WasmHostContext {
-    fn storage(&self) -> &Arc<crate::storage::PluginStorage> {
-        &self.storage
-    }
-}
-
-impl SettingsScope for WasmHostContext {
-    fn settings(&self) -> &Arc<dyn wasmnest_host_api_core::settings::SettingsStore> {
-        &self.settings
-    }
-}
-
-impl FsAuthScope for WasmHostContext {
-    fn fs_auth(&self) -> &Arc<FsAuthChecker> {
-        &self.fs_auth
-    }
-}
-
-impl NetworkAuthScope for WasmHostContext {
-    fn net_auth(&self) -> &Arc<crate::security::network_auth::NetworkAuthChecker> {
-        self.net_auth()
-    }
-}
-
-impl BusScope for WasmHostContext {
-    fn message_bus(&self) -> &Arc<crate::bus::MessageBus> {
-        self.message_bus()
-    }
-}
-
-impl ServicesScope for WasmHostContext {
-    fn services<'a>(
-        &'a self,
-    ) -> Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Option<Arc<dyn crate::host_api::context::PluginServices>>,
-                > + Send
-                + 'a,
-        >,
-    > {
-        Box::pin(self.services())
-    }
-}
-
-impl ProcessScope for WasmHostContext {
-    fn process_registry(&self) -> &Arc<crate::host_api::context::ProcessRegistry> {
-        self.process_registry()
-    }
-}
-
-impl ApiRegistryScope for WasmHostContext {
-    fn api_registry(&self) -> &Arc<crate::security::api_registry::ApiRegistry> {
-        self.api_registry()
-    }
-}
-
-impl SecurityScope for WasmHostContext {
-    fn security(&self) -> &crate::security::SecurityFramework {
-        self.security()
-    }
-}
-
-impl CapabilityScope for WasmHostContext {
-    fn capabilities(&self) -> &Arc<dyn CapabilityProvider> {
-        self.capabilities()
-    }
-}
-
-impl SecretsScope for WasmHostContext {
-    fn secrets_cache(
-        &self,
-    ) -> &Arc<std::sync::RwLock<std::collections::HashMap<(String, String), String>>> {
-        &self.secrets_cache
-    }
-
-    fn secrets_store(&self) -> &Arc<dyn SecretsStore> {
-        &self.secrets
-    }
-}
-
-/// 指标快照源缺失占位（无头 / 测试 / 装配漏接）
-///
-/// **fail-visible**：返回 `Err` 而不是 `{}`——空快照会让监控应用把「宿主没接上」
-/// 显示成「没有插件在跑」，正好掩盖故障。
-struct UnimplementedMetricsSnapshot;
-
-impl crate::monitor::MetricsSnapshotSource for UnimplementedMetricsSnapshot {
-    fn snapshot_json(&self) -> Result<String, String> {
-        Err("metrics snapshot unavailable: host runtime not wired".to_string())
-    }
-}
-
-/// 能力注册表缺失占位（移动 `new_with_ports` 缺省注入）——所有路由方法
-/// fail-visible 拒绝（移动形态无能力路由消费方；若新增消费点须停下评估归属）。
-/// 空能力提供者（无头装配 / 测试：任何能力查询都视为「无提供者」）
-///
-/// 与 `UnimplementedPorts` 同向：缺席不 panic，由调用点按 fail-visible 处理。
-pub struct NoopCapabilityProvider;
-
-impl CapabilityProvider for NoopCapabilityProvider {
-    fn is_available(&self, _name: &str) -> bool {
-        false
-    }
-    fn missing(&self, dependencies: &[String]) -> Vec<String> {
-        dependencies.to_vec()
-    }
-    fn register_system_component(
-        &self,
-        _name: &str,
-        _plugin_id: &str,
-        _target: Arc<dyn CapabilityTarget>,
-    ) -> crate::Result<()> {
-        Err(crate::AppError::Internal(
-            "capability registry not wired in mobile headless context".to_string(),
-        ))
-    }
-    fn revert_to_host(&self, _name: &str, _plugin_id: &str) {}
-    fn revert_all_from(&self, _plugin_id: &str) {}
-    fn system_component_instance(
-        &self,
-        _name: &str,
-        _caller_plugin_id: &str,
-    ) -> Option<(String, Arc<dyn CapabilityTarget>)> {
-        None
-    }
-    fn provider_kind(&self, _name: &str) -> String {
-        "noop".to_string()
     }
 }

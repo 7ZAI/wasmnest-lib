@@ -76,7 +76,7 @@ const ROUTED_CAPABILITY_PORT_SOURCES: &[(&str, &str)] = &[
 fn capability_target_methods(ctx_src: &str) -> Vec<String> {
     let start = ctx_src
         .find("pub trait CapabilityTarget")
-        .expect("CapabilityTarget trait must exist in context.rs");
+        .expect("CapabilityTarget trait must exist in context/ports.rs");
     let block = &ctx_src[start..];
     let end = block
         .find("\n}\n")
@@ -173,8 +173,9 @@ fn routable_capabilities_and_forward_methods_stay_in_sync() {
     }
 
     // 3. 提供者窄端口的方法族与表**逐项对应**（不多不少）
+    // 端口 trait 住 `host_api/context/ports.rs`（上下文拆成 结构+访问器 / 端口 / 装配 三文件）
     let ctx_path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/host_api/context.rs");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/host_api/context/ports.rs");
     let ctx_src = std::fs::read_to_string(&ctx_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", ctx_path.display()));
     let methods = capability_target_methods(&ctx_src);

@@ -257,13 +257,13 @@ struct JobStats {
 /// 调度器运行所需的引擎句柄（运行时壳构造时交入）
 pub(crate) struct WorkerRuntimeHandles {
     /// 与主插件共用的 Engine：worker 的栈上限 / 内存预留 / 燃料开关随同一份引擎配置
-    pub engine: Engine,
+    pub(crate) engine: Engine,
     /// 只注册了 WASI 的 linker
-    pub linker: Linker<WorkerState>,
+    pub(crate) linker: Linker<WorkerState>,
     /// 组件 AOT 缓存目录（无头上下文为 `None`，退化为纯编译）
-    pub aot_cache_dir: Option<PathBuf>,
+    pub(crate) aot_cache_dir: Option<PathBuf>,
     /// 与运行时壳共享的内核配置：Store 上限每次建 Store 时读快照
-    pub config: Arc<RwLock<CoreConfig>>,
+    pub(crate) config: Arc<RwLock<CoreConfig>>,
 }
 
 impl Clone for WorkerRuntimeHandles {
@@ -575,6 +575,35 @@ impl WorkerScheduler {
     }
 }
 
+/// 调度器对 `host-worker` 入口的端口实现
+///
+/// `host_api` 侧只认 [`crate::host_api::context::WorkerSchedulerPort`]，不认本类型；受理
+/// 与取消的机制本体仍是上面两个固有方法（`WorkerScheduler::submit` /
+/// `WorkerScheduler::cancel`），本 impl 只做参数形状转换。
+impl crate::host_api::context::WorkerSchedulerPort for WorkerScheduler {
+    fn submit(
+        &self,
+        plugin_id: &str,
+        worker: &str,
+        input: String,
+        host: Arc<dyn HostPorts>,
+    ) -> Result<String, String> {
+        WorkerScheduler::submit(
+            self,
+            WorkerRequest {
+                plugin_id,
+                worker,
+                input,
+                host,
+            },
+        )
+    }
+
+    fn cancel(&self, plugin_id: &str, job_id: &str) -> Result<(), String> {
+        WorkerScheduler::cancel(self, plugin_id, job_id)
+    }
+}
+
 /// 调度器计数快照
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkerStats {
@@ -587,24 +616,24 @@ pub struct WorkerStats {
     /// 以 `canceled` 收场的 job 数（含因声明撤销而撤销的）
     pub canceled: u64,
     /// 提交时因在途 job 数达队列上限被同步拒绝的次数
-    pub rejected_queue_full: u64,
+    pub(crate) rejected_queue_full: u64,
     /// 因线程启动失败而以 `failed` 收场的 job 数
-    pub spawn_failed: u64,
+    pub(crate) spawn_failed: u64,
     /// 终态未投递的 job 数（声明插件被替换 / 撤销、宿主没有可用的投递出口，
     /// 或投递到 guest 失败）
-    pub events_dropped: u64,
+    pub(crate) events_dropped: u64,
     /// 全部已结束 job 的 `run` 燃料消耗之和（指令数）
     pub fuel_consumed_total: u64,
     /// 全部已结束 job 的 `run` 墙钟耗时之和（微秒）
     pub duration_us_total: u64,
     /// 单个 job 线性内存峰值的最大值
-    pub memory_peak_bytes_max: u64,
+    pub(crate) memory_peak_bytes_max: u64,
     /// 当前等待并发位的 job 数
     pub waiting: u64,
     /// 当前正在运行的 job 数
     pub running: u64,
     /// 已结束、等待投递线程消费的 job 数
-    pub delivering: u64,
+    pub(crate) delivering: u64,
 }
 
 impl SchedulerInner {

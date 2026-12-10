@@ -691,9 +691,11 @@ fn kernel_lifecycle_owns_no_peer_owner_hooks() {
         );
     }
 
+    // 上下文拆成 结构+访问器 / 端口 / 装配 三文件后，注入 setter 与读取面分住两处
     let context = include_str!("../../../../host_api/context.rs");
+    let context_build = include_str!("../../../../host_api/context/build.rs");
     assert!(
-        context.contains("set_service_registry"),
+        context_build.contains("set_service_registry"),
         "WasmHostContext 必须提供注册表晚绑注入"
     );
     assert!(
