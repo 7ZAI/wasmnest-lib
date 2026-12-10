@@ -853,3 +853,155 @@ cargo test --manifest-path wasmnest-wasm-core/Cargo.toml --offline
 - 平台 `capability_crates_unit_tests_only` 仍红：wasm-core dev-dependency
   `wasmnest-host-sqlite`（T09 引入；真实 SQL 用例仍住核心测试面）。平台锁要求
   「跨 crate 组合测试迁宿主 src-tauri/tests/」，属后续票据，不在本票静默豁免。
+
+### 2026-12-10 · wasm-core 治理四票（#43 / #46 / #38 / #45）
+
+**#43 `host_api/context` 拆分 + WorkerScheduler 端口化**：`context.rs` 1499 → 656 行（结构 + 访问器），新增 `context/ports.rs`（17 个端口/角色 trait + 对 `WasmHostContext` 的实现 + `HostCtxOf` + `NoopCapabilityProvider`）与 `context/build.rs`（3 个构造器 + 15 个两阶段注入 setter）；新端口 `WorkerSchedulerPort` 由 `exec::worker::WorkerScheduler` 实现，`host-worker.submit` 改经端口调用。`host_api/context*` 不再命名任何 manager / exec 具体类型。跨仓零改动：`set_worker_scheduler` 在平台仓 / 测试仓零调用点，且 `Arc<WorkerScheduler>` 经 unsize coerce 仍可传入。
+
+**#46 测试基建收口到 `test-support`**：`test_support` / `storage::memory` / `PluginStorage::test_storage` / `host_api::grant_permissions` / `auth_center::{reset, REGISTRY_GATE, registry_gate, hold_registry_desk}` / `WasmRuntime::engine()` 统一门控 `cfg(any(test, feature = "test-support"))`，不再随 `desktop-assembly` 进生产编译面；连带 `log::capture` / `raw_store` / `owner_cleanup_skipped` 按「非测试面」豁免。平台仓核对（只读 grep）：双端宿主 `src/` 下 73 处代码行命中全部在 `#[cfg(test)]` 模块内，唯一例外是移动 `manager/lifecycle.rs` 的生产方法 `ctx.grant_permissions`（不在门控范围）。桌面宿主 `[dev-dependencies]` 加 `wasmnest-wasm-core = { features = ["test-support"] }`（移动已有）。
+
+**#38 应用更新与 AppConfig 下沉**：新建 `wasmnest-app-update`（零内部依赖：`serde` / `serde_json` / `semver` / `thiserror`；自带 `AppUpdateError`，消费方在边界映射回各自信封，分类与文案不变）；`DEFAULT_UPDATE_REPO` 随之迁出内核；内核只留 manifest `update` 段类型与装载期两条判定。`SPLIT_CRATES` / 平台 `ALLOWED_DOWNWARD_EDGES` / `SCANNED_CRATES` / 双端宿主清单同步登记。`AppConfig`（`system/config.rs`）实测只有桌面宿主消费（移动宿主自持 JSON 形态的另一份），按归属三问②下沉到桌面宿主 `src/system/config.rs`（含单测），内核 `test_support` 与 `manager::host` 测试里的 AppConfig 初始化随之移除。
+
+**#45 生产 API 面收口**：公开模块链上 856 个 `pub` 项；按标识符名扫描平台仓（桌面 / 移动 `src` + `tests` + `packages`）、测试仓、应用仓的 `.rs` / `.toml`（保守口径：同名即算引用）→ 683 项有命中、37 项被 `pub use` 再导出、136 项零命中候选。136 项中 **78 项降级为 `pub(crate)`**（其中 `interface_path_in` 本轮随 `interface_path` 一并删除，现存 77 项），58 项保留：8 项是 facade 再导出目标、17 项出现在公开签名里（降级触发 `private_interfaces`）、17 项只在 `--no-default-features` 形态无消费方（桌面装配面生产代码在用，不是死代码）、1 项（`PluginDownloader::install_from_file_with_archive`）删除会连带摘掉 `InstallMode::RejectExisting` 这一 fail-closed 分支，待确认。原「降级即 dead_code」的 33 项中，**15 项已按「删死代码」处理**：4 项全仓零引用直接删（`from_sdk_json` / `WasmRuntime::with_config` / `ApiRegistry::list_apis` / `NetworkAuthChecker::with_ledger_and_prompts`），11 项仅本 crate 测试消费 → 生产面删除、测试面本地实现或改用既有 API（`MessageBus::subscriber_count` / `interface_path` / `ApiRegistry::owner_of` / `NetworkAuthChecker::with_ledger_emitter` / `PIPELINE_STAGES` / `PluginRegistry` 六条读模型）。另删 `FsGrantLayer::as_str`（类型降级后暴露的全仓零引用死代码）。
+
+逐项清单（零命中候选 136 项；「已降级」= 本轮改为 `pub(crate)`）：
+
+| 类型 | 模块 | 项 | 位置 | 处置 | 理由 |
+|---|---|---|---|---|---|
+| enum | `crate::bus` | `BusSubscriber` | `src/bus.rs:106` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::bus` | `MessageBus::subscribe_wasm_binary` | `src/bus.rs:421` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| enum | `crate::bus` | `PayloadFormat` | `src/bus.rs:28` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| enum | `crate::config` | `BacktraceDetails` | `src/config.rs:206` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::config` | `CoreConfig::load_from` | `src/config.rs:504` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineConfig::compile_cache` | `src/config.rs:195` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineConfig::memory_reservation_bytes` | `src/config.rs:193` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::backtrace_details` | `src/config.rs:265` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::component_model_async` | `src/config.rs:263` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::component_model_error_context` | `src/config.rs:284` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::debug_info` | `src/config.rs:271` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::memory_may_move` | `src/config.rs:268` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::native_unwind_info` | `src/config.rs:273` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::opt_level` | `src/config.rs:277` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::profiling` | `src/config.rs:279` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::wasm_bulk_memory` | `src/config.rs:290` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::wasm_memory64` | `src/config.rs:298` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::wasm_multi_memory` | `src/config.rs:292` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::wasm_reference_types` | `src/config.rs:296` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::wasm_simd` | `src/config.rs:288` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::wasm_tail_call` | `src/config.rs:294` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::config` | `EngineTuning::wasm_threads` | `src/config.rs:286` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| enum | `crate::config` | `OptLevel` | `src/config.rs:220` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| enum | `crate::config` | `Profiling` | `src/config.rs:232` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::contract` | `export_item_in` | `src/contract.rs:93` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::contract` | `interface_path_in` | `src/contract.rs:112` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::exec::worker` | `WorkerStats::delivering` | `src/exec/worker.rs:636` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::exec::worker` | `WorkerStats::events_dropped` | `src/exec/worker.rs:624` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::exec::worker` | `WorkerStats::memory_peak_bytes_max` | `src/exec/worker.rs:630` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::exec::worker` | `WorkerStats::rejected_queue_full` | `src/exec/worker.rs:619` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::exec::worker` | `WorkerStats::spawn_failed` | `src/exec/worker.rs:621` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::host_api::auth_center` | `unregister_inner` | `src/host_api/auth_center.rs:87` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::host_api::context` | `WasmHostContext::get_or_create_plugin_db_handle` | `src/host_api/context.rs:645` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| struct | `crate::host_api::ports` | `UnimplementedPlatformPicker` | `src/host_api/ports.rs:317` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| struct | `crate::host_api::ports` | `UnimplementedTransportEndpointUsage` | `src/host_api/ports.rs:384` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::host_api::unit_executor` | `validate_collected_unit_executors` | `src/host_api/unit_executor.rs:109` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::host_api::unit_executor` | `validate_unit_executor_entries` | `src/host_api/unit_executor.rs:91` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| const | `crate::intercall` | `AUTH_CENTER_TIMEOUT_MS` | `src/intercall.rs:28` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| const | `crate::intercall` | `INTERCALL_TIMEOUT_MS` | `src/intercall.rs:25` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::intercall` | `next_host_request_id` | `src/intercall.rs:37` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::manager::host` | `WasmInstanceEntry::call_guest_waiting` | `src/manager/host.rs:139` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::manager::registry` | `FileHandlerEntry::handler_id` | `src/manager/registry.rs:49` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::manager::registry` | `ViewEntry::view_id` | `src/manager/registry.rs:29` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| const | `crate::manager::validation` | `PLUGIN_ID_MAX_LEN` | `src/manager/validation.rs:441` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `parse_manifest_json` | `src/manager/validation.rs:319` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `reject_policy_declaration` | `src/manager/validation.rs:368` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `validate_background_transport` | `src/manager/validation.rs:128` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `validate_lifecycle` | `src/manager/validation.rs:184` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `validate_manifest_required` | `src/manager/validation.rs:49` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `validate_preopen_category` | `src/manager/validation.rs:207` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `validate_worker_declarations` | `src/manager/validation.rs:234` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::manager::validation` | `validate_worker_files` | `src/manager/validation.rs:298` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::manifest` | `PluginManifest::check_global_entry_permission` | `src/manifest.rs:1084` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::manifest` | `WasiPreopenDir::is_readonly` | `src/manifest.rs:496` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| field | `crate::runtime` | `EngineSetup::customizer` | `src/runtime.rs:274` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::runtime` | `EngineSetup::with_first_party_dirs` | `src/runtime.rs:304` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::runtime` | `panic_payload_to_string` | `src/runtime.rs:185` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| const | `crate::security::auth_policy` | `AUTH_RECORDS_CAP` | `src/security/auth_policy.rs:44` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::security::auth_policy` | `AuthPolicyStore::records_for_match` | `src/security/auth_policy.rs:365` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::security::auth_policy` | `AuthPolicyStore::set_monitor` | `src/security/auth_policy.rs:273` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| struct | `crate::security::auth_policy` | `AuthRecordMatch` | `src/security/auth_policy.rs:173` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| struct | `crate::security::framework` | `ApiCallAuthorizer` | `src/security/framework.rs:270` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| struct | `crate::security::framework` | `FsAuthorizer` | `src/security/framework.rs:187` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::security::framework` | `SecurityFramework::resolve_store_limits` | `src/security/framework.rs:316` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| enum | `crate::security::fs_auth` | `AuthOrigin` | `src/security/fs_auth.rs:277` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::security::fs_auth` | `FsAuthChecker::resolve_for_io` | `src/security/fs_auth.rs:1464` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::security::fs_auth` | `FsDecision::is_allow` | `src/security/fs_auth.rs:334` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| enum | `crate::security::fs_auth` | `FsGrantLayer` | `src/security/fs_auth.rs:91` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::security::fs_auth` | `FsOps::as_wire_str` | `src/security/fs_auth.rs:241` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::security::fs_auth` | `FsOps::to_wire` | `src/security/fs_auth.rs:214` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| enum | `crate::security::fs_auth` | `GrantScope` | `src/security/fs_auth.rs:259` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| type | `crate::security::fs_auth` | `PromptEmitter` | `src/security/fs_auth.rs:345` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::security::fs_auth` | `is_content_uri` | `src/security/fs_auth.rs:1490` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| const | `crate::security::network_auth` | `NETWORK_AUTH_BATCH_REQUEST_EVENT` | `src/security/network_auth.rs:84` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| const | `crate::security::network_auth` | `NETWORK_AUTH_REQUEST_EVENT` | `src/security/network_auth.rs:78` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| struct | `crate::security::network_auth` | `NormalizedTarget` | `src/security/network_auth.rs:96` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::security::network_auth` | `normalize_target` | `src/security/network_auth.rs:113` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| fn | `crate::security::network_auth` | `record_covers` | `src/security/network_auth.rs:148` | 已降级 | 三仓按名零引用、非 facade 再导出、不在公开签名、降级后无死代码 |
+| method | `crate::bus` | `MessageBus::set_monitor` | `src/bus.rs:353` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::bus` | `MessageBus::subscriber_count` | `src/bus.rs:530` | 已删除 | 生产面零消费方；实现随测试面本地保留（`src/tests/bus/tests.rs`） |
+| struct | `crate::config` | `EngineConfig` | `src/config.rs:186` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| struct | `crate::config` | `EngineTuning` | `src/config.rs:260` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| const | `crate::contract` | `MDNS_PACKAGE` | `src/contract.rs:76` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| fn | `crate::contract` | `interface_path` | `src/contract.rs:107` | 已删除 | 生产面零消费方；连同零调用的 `interface_path_in` 一并删除，测试改用字面量实例键 |
+| struct | `crate::exec::worker` | `WorkerScheduler` | `src/exec/worker.rs:303` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| struct | `crate::exec::worker` | `WorkerSet` | `src/exec/worker.rs:115` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| const | `crate::host_api::api` | `HOST_API_CALLER_ID` | `src/host_api/api.rs:50` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::host_api::context` | `WasmHostContext::archive_reader` | `src/host_api/context.rs:483` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::host_api::context` | `WasmHostContext::drop_plugin_db` | `src/host_api/context.rs:624` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| trait | `crate::host_api::ports` | `FsAuthGate` | `src/host_api/ports.rs:120` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/host_api.rs |
+| enum | `crate::host_api::ports` | `FsAuthOp` | `src/host_api/ports.rs:100` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/host_api.rs |
+| struct | `crate::host_api::ports` | `UnimplementedPorts` | `src/host_api/ports.rs:398` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/host_api.rs |
+| struct | `crate::host_api::unit_executor` | `UnitExecutorEntry` | `src/host_api/unit_executor.rs:52` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| fn | `crate::host_api::unit_executor` | `register_collected_unit_executors_with` | `src/host_api/unit_executor.rs:118` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| enum | `crate::manager::downloader` | `InstallDataPolicy` | `src/manager/downloader.rs:39` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| method | `crate::manager::downloader` | `PluginDownloader::install_from_file_replacing_residue_with_archive` | `src/manager/downloader.rs:120` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::manager::downloader` | `PluginDownloader::install_from_file_with_archive` | `src/manager/downloader.rs:95` | 保留 | 删除会连带摘掉 `InstallMode::RejectExisting`（「默认拒绝覆盖有效安装」fail-closed 分支）及其 2 条测试，需确认 |
+| method | `crate::manager::downloader` | `PluginDownloader::upgrade_from_file_with_archive` | `src/manager/downloader.rs:143` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| struct | `crate::manager::host` | `WasmInstanceEntry` | `src/manager/host.rs:64` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| struct | `crate::manager::registry` | `CommandEntry` | `src/manager/registry.rs:17` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| struct | `crate::manager::registry` | `FileHandlerEntry` | `src/manager/registry.rs:47` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| struct | `crate::manager::registry` | `PluginRegistry` | `src/manager/registry.rs:56` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| method | `crate::manager::registry` | `PluginRegistry::find_file_handler` | `src/manager/registry.rs:190` | 已删除 | 生产面零消费方（宿主只写不读）；读模型随测试面本地保留（`src/tests/manager/registry/tests.rs`） |
+| method | `crate::manager::registry` | `PluginRegistry::get_plugin_commands` | `src/manager/registry.rs:95` | 已删除 | 生产面零消费方（宿主只写不读）；读模型随测试面本地保留（`src/tests/manager/registry/tests.rs`） |
+| method | `crate::manager::registry` | `PluginRegistry::get_views_by_type` | `src/manager/registry.rs:123` | 已删除 | 生产面零消费方（宿主只写不读）；读模型随测试面本地保留（`src/tests/manager/registry/tests.rs`） |
+| method | `crate::manager::registry` | `PluginRegistry::list_commands` | `src/manager/registry.rs:90` | 已删除 | 生产面零消费方（宿主只写不读）；读模型随测试面本地保留（`src/tests/manager/registry/tests.rs`） |
+| method | `crate::manager::registry` | `PluginRegistry::list_file_handlers` | `src/manager/registry.rs:201` | 已删除 | 生产面零消费方（宿主只写不读）；读模型随测试面本地保留（`src/tests/manager/registry/tests.rs`） |
+| method | `crate::manager::registry` | `PluginRegistry::list_terminal_handlers` | `src/manager/registry.rs:159` | 已删除 | 生产面零消费方（宿主只写不读）；读模型随测试面本地保留（`src/tests/manager/registry/tests.rs`） |
+| method | `crate::manager::registry` | `PluginRegistry::register_file_handlers` | `src/manager/registry.rs:171` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::manager::registry` | `PluginRegistry::register_terminal_handlers` | `src/manager/registry.rs:141` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::manager::registry` | `PluginRegistry::register_views` | `src/manager/registry.rs:108` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::manager::registry` | `PluginRegistry::unregister_plugin` | `src/manager/registry.rs:208` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| struct | `crate::manager::registry` | `TerminalHandlers` | `src/manager/registry.rs:38` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| struct | `crate::manager::registry` | `ViewEntry` | `src/manager/registry.rs:27` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| fn | `crate::manifest` | `from_sdk_json` | `src/manifest.rs:25` | 已删除 | 全仓零引用（静态 Rust 插件面退役后无消费方） |
+| trait | `crate::monitor` | `MetricsSnapshotSource` | `src/monitor.rs:43` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| method | `crate::runtime` | `WasmRuntime::with_config` | `src/runtime.rs:384` | 已删除 | 全仓零引用（测试改用 `with_setup`） |
+| mod | `crate::security` | `framework` | `src/security.rs:19` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/security.rs |
+| method | `crate::security::api_registry` | `ApiRegistry::list_apis` | `src/security/api_registry.rs:100` | 已删除 | 全仓零引用 |
+| method | `crate::security::api_registry` | `ApiRegistry::owner_of` | `src/security/api_registry.rs:84` | 已删除 | `gate` 单锁同语义，测试改用 `gate` |
+| fn | `crate::security::approval` | `known_permissions` | `src/security/approval.rs:288` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| enum | `crate::security::auth_policy` | `GrantOutcome` | `src/security/auth_policy.rs:48` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| struct | `crate::security::auth_policy` | `ResourceStrategy` | `src/security/auth_policy.rs:212` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| enum | `crate::security::framework` | `AuthDecision` | `src/security/framework.rs:63` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/security.rs |
+| trait | `crate::security::framework` | `ResourceAuthorizer` | `src/security/framework.rs:85` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/security.rs |
+| enum | `crate::security::framework` | `ResourceKind` | `src/security/framework.rs:38` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/security.rs |
+| struct | `crate::security::framework` | `SecurityFramework` | `src/security/framework.rs:104` | 保留 | 被 `pub use` 再导出（facade），不可降级：src/security.rs |
+| method | `crate::security::framework` | `SecurityFramework::set_monitor` | `src/security/framework.rs:118` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| struct | `crate::security::fs_auth` | `FirstPartyDirEntry` | `src/security/fs_auth.rs:140` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| method | `crate::security::fs_auth` | `FsAuthChecker::grant_service_paths` | `src/security/fs_auth.rs:854` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::security::fs_auth` | `FsAuthChecker::set_monitor` | `src/security/fs_auth.rs:483` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| enum | `crate::security::fs_auth` | `FsOp` | `src/security/fs_auth.rs:151` | 保留 | 出现在公开签名里（降级触发 private_interfaces） |
+| method | `crate::security::network_auth` | `NetworkAuthChecker::set_monitor` | `src/security/network_auth.rs:408` | 保留 | 降级后生产构建 dead_code（--no-default-features） |
+| method | `crate::security::network_auth` | `NetworkAuthChecker::with_ledger_and_prompts` | `src/security/network_auth.rs:375` | 已删除 | 与 `with_ledger` 逐字重复且零引用 |
+| method | `crate::security::network_auth` | `NetworkAuthChecker::with_ledger_emitter` | `src/security/network_auth.rs:388` | 已删除 | 测试注入点；构造器随测试面本地保留（`src/tests/security/network_auth/tests/scaffold.rs`） |
+| const | `crate::security::strategy` | `PIPELINE_STAGES` | `src/security/strategy.rs:139` | 已删除 | 文档化镜像（生产按代码顺序调用各阶段）；顺序说明并入模块头注，自检用例随之删除 |
+
