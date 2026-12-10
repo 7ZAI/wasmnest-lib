@@ -84,7 +84,10 @@ pub fn register_inner(
 
 /// 注销核心：仅属主本人可注销；非属主 → err；无中心在册 → 幂等成功
 /// （停用路径先跑 guest deactivate 再跑宿主 purge，两者都不该被「无中心」卡住）。
-pub fn unregister_inner(state: &mut Option<AuthCenterEntry>, owner: &str) -> Result<(), String> {
+pub(crate) fn unregister_inner(
+    state: &mut Option<AuthCenterEntry>,
+    owner: &str,
+) -> Result<(), String> {
     match state.as_ref() {
         Some(entry) if entry.owner == owner => {
             *state = None;
@@ -180,9 +183,10 @@ pub fn purge_for_plugin(plugin_id: &str) {
 
 /// 测试闸门：清空注册表（重置单中心 desk，闭环用例互斥清台用）。
 ///
-/// **常编译 pub**（纯净性收口时上提）：lib 集成测试
-/// （session_e2e / system_component_test）与 wasm-core 内部测试都经
-/// `crate::test_support::reset` 消费（test_support re-export）。
+/// **测试面门控**：`cfg(any(test, feature = "test-support"))`——宿主集成测试
+/// （session_e2e / system_component_test）与本 crate 内部测试都经
+/// `crate::test_support::reset` 消费（test_support re-export）；生产编译面不带。
+#[cfg(any(test, feature = "test-support"))]
 pub fn reset() {
     *registry()
         .lock()
@@ -202,16 +206,15 @@ pub fn reset() {
 /// `a03_p1b` / `ws_e2e` ×3 / `perf_ws_terminal_output_throughput` 的 deactivate 曾把
 /// 多候选锁的裁决打成 `no_center`，而它们自己全绿）。
 ///
-/// **常编译 pub**（收口时上提）：经 `crate::test_support` re-export 统一入口。
-#[cfg_attr(
-    not(any(feature = "desktop-assembly", feature = "test-support")),
-    expect(dead_code, reason = "唯一消费方是 test_support 的认证中心闸门转发面")
-)]
+/// **测试面门控**：`cfg(any(test, feature = "test-support"))`——经
+/// `crate::test_support` re-export 统一入口；生产编译面不带。
+#[cfg(any(test, feature = "test-support"))]
 static REGISTRY_GATE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
 
 /// 测试闸门入口：获取全局单中心 desk 的信号量（`REGISTRY_GATE`，见上）
 ///
-/// **常编译 pub**（收口时上提）：经 `crate::test_support` re-export 统一入口。
+/// **测试面门控**：同 `REGISTRY_GATE`；经 `crate::test_support` re-export 统一入口。
+#[cfg(any(test, feature = "test-support"))]
 pub fn registry_gate() -> &'static tokio::sync::Semaphore {
     REGISTRY_GATE.get_or_init(|| tokio::sync::Semaphore::new(1))
 }
@@ -219,7 +222,8 @@ pub fn registry_gate() -> &'static tokio::sync::Semaphore {
 /// 异步用例取闸门 permit（**持到变量 drop**）：只包住写表的那几行，别包整个测试
 /// 体——`perf_ws_terminal_output_throughput` 这类用例长达一分钟，包住会把其它用例排队。
 ///
-/// **常编译 pub**（收口时上提）：经 `crate::test_support` re-export 统一入口。
+/// **测试面门控**：同 `REGISTRY_GATE`；经 `crate::test_support` re-export 统一入口。
+#[cfg(any(test, feature = "test-support"))]
 pub async fn hold_registry_desk() -> tokio::sync::SemaphorePermit<'static> {
     registry_gate()
         .acquire()

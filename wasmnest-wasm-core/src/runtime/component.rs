@@ -1005,11 +1005,11 @@ impl LoadedWasmPlugin {
 
     /// 测试访问器：直接获取 Store/Instance（燃料断言与耗尽 trap 测试用）
     ///
-    /// 非 `#[cfg(test)]` 门控的原因：宿主集成测试链的是**不带 cfg(test)** 的
-    /// 本 crate——燃料 / limiter 记账断言随用例迁宿主机后经
-    /// `crate::test_support::plugin_raw_store` 转发消费（该模块是宿主测试的
-    /// 唯一转发面，生产跨 crate 仍不可达：pub(crate)）。
-    #[cfg_attr(not(feature = "desktop-assembly"), allow(dead_code))]
+    /// 门控说明：宿主集成测试链的是**不带 cfg(test)** 的本 crate——燃料 / limiter
+    /// 记账断言随用例迁宿主机后经 `crate::test_support::plugin_raw_store` 转发消费
+    /// （该模块是宿主测试的唯一转发面，生产跨 crate 仍不可达：pub(crate)）；
+    /// 生产编译面无调用方，故按「非测试面」豁免。
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub(crate) fn raw_store(&mut self) -> (&mut Store<WasmPluginState>, &Instance) {
         (&mut self.store, &self.instance)
     }

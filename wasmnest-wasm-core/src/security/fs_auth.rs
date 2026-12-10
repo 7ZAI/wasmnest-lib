@@ -86,9 +86,9 @@ use tokio::sync::{oneshot, Mutex};
 /// 否则「超时不落账」这条契约要等 30 秒才验得到。
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 命中的授权层（日志与拒绝文案用它说明判据来源）
+/// 命中的授权层（判定链按层区分来源）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FsGrantLayer {
+pub(crate) enum FsGrantLayer {
     /// 第一方集成目录预授权（按插件 id 归属）
     FirstPartyDir,
     /// 「始终允许」档的免询问放行（记录已按 `source='always_allow'` 落账）
@@ -97,17 +97,6 @@ pub enum FsGrantLayer {
     RecordGrant,
     /// 旧版扁平前缀回退（`fs_granted_paths`，只读；视作读写都授权）
     LegacyGrant,
-}
-
-impl FsGrantLayer {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::FirstPartyDir => "first-party-dir",
-            Self::AlwaysAllow => "always-allow",
-            Self::RecordGrant => "record-grant",
-            Self::LegacyGrant => "legacy-grant",
-        }
-    }
 }
 
 /// 第一方免弹窗目录的形态
@@ -211,7 +200,7 @@ impl FsOps {
     }
 
     /// 落库形态（`plugin_auth_records.ops` 的 JSON 数组元素，顺序固定 read → write）
-    pub fn to_wire(self) -> Vec<String> {
+    pub(crate) fn to_wire(self) -> Vec<String> {
         let mut out = Vec::new();
         if self.contains(FsOp::Read) {
             out.push(FsOp::Read.as_str().to_string());
@@ -238,7 +227,7 @@ impl FsOps {
     }
 
     /// 日志 / 弹窗 payload 用的展示值：`read` / `write` / `read+write`
-    pub fn as_wire_str(self) -> &'static str {
+    pub(crate) fn as_wire_str(self) -> &'static str {
         match self.0 {
             0b01 => "read",
             0b10 => "write",
@@ -256,7 +245,7 @@ impl FsOps {
 ///   的 `pick-*`）——用户表达的是「这个目录里的东西可以用」；若只落账到单个文件，
 ///   同目录下换个文件再选就会重新弹框（一次选 N 个文件 → N 次弹窗）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrantScope {
+pub(crate) enum GrantScope {
     /// 精确：目录 → 目录本身；文件 → 文件本身（`save_granted_path` 的既有规则）
     Exact,
     /// 目录：目录 → 自身；文件 → 所在父目录
@@ -274,7 +263,7 @@ impl GrantScope {
 
 /// 弹窗请求的来源（弹窗文案用它说清「谁在要这个目录」）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthOrigin {
+pub(crate) enum AuthOrigin {
     /// 插件直接请求文件访问（既有全部调用方）
     Fs,
     /// 用户刚在**系统文件选择器**里选中这些路径（`host-platform.pick-*`）
@@ -331,7 +320,7 @@ impl FsDecision {
     }
 
     /// 本次是否放行（落账细节在 [`FsAuthChecker::respond`]，与放行方向无关）
-    pub const fn is_allow(self) -> bool {
+    pub(crate) const fn is_allow(self) -> bool {
         matches!(self, Self::AllowOnce | Self::AllowRemember)
     }
 }
@@ -342,7 +331,8 @@ impl FsDecision {
 /// `AppHandle`，而「弹窗按弹出时档位渲染 / 应答落账 / 超时不落账」这些契约必须
 /// 在**真实判定链**上验证（只测纯函数的教训：落账粒度一类的契约必须在同一条链上验）。
 /// `None` = 无头上下文 ⇒ 询问层不可用 ⇒ 拒绝。
-pub type PromptEmitter = Arc<dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub(crate) type PromptEmitter =
+    Arc<dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 /// 待处理的授权请求
 struct PendingRequest {
@@ -1461,7 +1451,7 @@ impl FsAuthChecker {
     /// 「校验一份、落盘另一份」本身就是洞的温床：只要两侧对 `..` / 符号链接的解释
     /// 有任何一处不同，校验通过的路径就会写去别处（2026-11-02 审查修复建议 2）。
     /// `host_api::fs` 的读 / 写 / 复制 / 删除都在授权后按本函数的返回值落盘。
-    pub fn resolve_for_io(path: &str) -> Option<PathBuf> {
+    pub(crate) fn resolve_for_io(path: &str) -> Option<PathBuf> {
         Self::canonicalize_path(path)
     }
 }
@@ -1487,7 +1477,7 @@ impl FsAuthChecker {
 ///   `ContentResolver` 报错，不在这里二次猜测。
 /// - 仅 `content://` 开这一道：`file://` / `http://` / `data:` 等其它 scheme 仍按
 ///   普通路径走进规范化（并失败），不得借这条分支绕开路径授权。
-pub fn is_content_uri(path: &str) -> bool {
+pub(crate) fn is_content_uri(path: &str) -> bool {
     path.starts_with("content://")
 }
 

@@ -56,7 +56,7 @@ fn flat_names_are_not_the_lookup_form() {
         .expect("平名语法合法");
     assert_ne!(
         bare.instance_name().as_deref(),
-        Some(interface_path("events")),
+        Some(format!("wasmnest:plugin/events@{PACKAGE_VERSION}").as_str()),
         "平名 events 不得解析成版本化实例键"
     );
 
@@ -123,8 +123,7 @@ fn package_constants_are_self_consistent() {
 /// ② world `worker-guest` **零宿主 import**（WASI 内建由装配面注入，不进 world
 /// 声明；world 名带 `-guest` 后缀是因为 WIT 同 package 内 interface 与 world
 /// 共享名字空间，导出接口名必须保有契约名 `worker`）；
-/// ③ 唯一导出 = `worker` 接口的 `run`（接口名与 [`WORKER_INTERFACE`] 一致，
-/// worker 组件的导出键 = `interface_path(WORKER_INTERFACE)`）。
+/// ③ 唯一导出 = `worker` 接口的 `run`（接口名与 [`WORKER_INTERFACE`] 一致）。
 #[test]
 fn worker_world_shape_is_contract_aligned() {
     use wasmtime::component::wit_parser::{Resolve, WorldItem, WorldKey};
@@ -168,7 +167,7 @@ fn worker_world_shape_is_contract_aligned() {
         .expect("导出必须是接口形态");
     assert_eq!(
         exported_iface, WORKER_INTERFACE,
-        "导出接口名必须与契约常量一致（T2 经 interface_path 派生导出键）"
+        "导出接口名必须与契约常量一致"
     );
     let funcs: Vec<&str> = resolve.interfaces[exported_iface_id]
         .functions

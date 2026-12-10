@@ -3,6 +3,65 @@
 //! 模块路径与内联形态等价（`manager::registry::tests`），私有项可见性不变。
 use super::*;
 
+/// 注册表读模型（测试侧本地实现）
+///
+/// 生产面无消费方（宿主只写不读）：读模型随测试面本地保留——字段是
+/// `manager::registry` 的私有项，本模块是其子模块。
+impl PluginRegistry {
+    /// 获取所有已注册的命令
+    pub(crate) async fn list_commands(&self) -> Vec<CommandEntry> {
+        self.commands.read().await.values().cloned().collect()
+    }
+
+    /// 获取指定插件的命令
+    pub(crate) async fn get_plugin_commands(&self, plugin_id: &str) -> Vec<CommandEntry> {
+        self.commands
+            .read()
+            .await
+            .values()
+            .filter(|e| e.plugin_id == plugin_id)
+            .cloned()
+            .collect()
+    }
+
+    /// 获取指定类型的视图（sidebar/toolbox/statusbar）
+    pub(crate) async fn get_views_by_type(&self, view_type: &str) -> Vec<ViewEntry> {
+        self.views
+            .read()
+            .await
+            .values()
+            .filter(|e| e.view_type == view_type)
+            .cloned()
+            .collect()
+    }
+
+    /// 获取所有终端处理器
+    pub(crate) async fn list_terminal_handlers(&self) -> Vec<TerminalHandlers> {
+        self.terminal_handlers
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// 根据文件扩展名查找匹配的处理器
+    pub(crate) async fn find_file_handler(&self, extension: &str) -> Option<FileHandlerEntry> {
+        let map = self.file_handlers.read().await;
+        for entry in map.values() {
+            if entry.extensions.iter().any(|e| e == extension) {
+                return Some(entry.clone());
+            }
+        }
+        None
+    }
+
+    /// 获取所有已注册的文件处理器
+    pub(crate) async fn list_file_handlers(&self) -> Vec<FileHandlerEntry> {
+        self.file_handlers.read().await.values().cloned().collect()
+    }
+}
+
 fn cmd(id: &str, title: &str, icon: Option<&str>) -> CommandContribution {
     CommandContribution {
         id: id.to_string(),

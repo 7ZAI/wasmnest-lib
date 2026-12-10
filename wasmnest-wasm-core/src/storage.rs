@@ -19,9 +19,9 @@ use std::sync::Arc;
 use wasmnest_host_api_core::auth::AuthLedger;
 use wasmnest_host_api_core::kv::PluginKvRepository;
 
-#[cfg(any(test, feature = "test-support", feature = "desktop-assembly"))]
+#[cfg(any(test, feature = "test-support"))]
 mod memory;
-#[cfg(any(test, feature = "test-support", feature = "desktop-assembly"))]
+#[cfg(any(test, feature = "test-support"))]
 pub use memory::{MemoryAuthLedger, MemoryKvRepository};
 
 /// 系统级 plugin_id，用于存储非插件私有的全局数据
@@ -58,7 +58,7 @@ impl PluginStorage {
     /// 不再开真实 SQLite：核心测试面与移动宿主 `test-support` 消费面
     /// 都不再需要 SQLite 驱动。需要真实 SQL 语义的用例随实现住
     /// `wasmnest-host-sqlite`，不在这里复制。
-    #[cfg(any(test, feature = "test-support", feature = "desktop-assembly"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn test_storage() -> Arc<PluginStorage> {
         Arc::new(PluginStorage::from_ports(
             Arc::new(MemoryKvRepository::default()),

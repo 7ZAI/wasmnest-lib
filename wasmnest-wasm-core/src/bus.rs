@@ -25,7 +25,7 @@ use wasmnest_base::ports::EndpointFrameSink;
 
 /// 消息载荷格式（v11）：订阅方声明偏好，格式不匹配的投递被拒绝
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PayloadFormat {
+pub(crate) enum PayloadFormat {
     /// JSON 文本（现状，默认；`publish` 载荷）
     Json,
     /// 二进制字节列（零 JSON 编解码，可传非 UTF-8 与大载荷；`publish-binary` 载荷）
@@ -103,7 +103,7 @@ pub trait BusMessageHandler: Send + Sync + 'static {
 // ==================== BusSubscriber ====================
 
 /// 订阅者
-pub enum BusSubscriber {
+pub(crate) enum BusSubscriber {
     /// WASM 插件订阅者 — 通过 MessageDispatcher 投递
     Wasm {
         plugin_id: String,
@@ -418,7 +418,7 @@ impl MessageBus {
 
     /// 以二进制格式偏好订阅 topic（v11）：只接收 `publish-binary` 投递，
     /// JSON 消息对其按格式不匹配拒绝（宿主按订阅者声明的格式过滤）
-    pub async fn subscribe_wasm_binary(&self, plugin_id: &str, topic: &str) {
+    pub(crate) async fn subscribe_wasm_binary(&self, plugin_id: &str, topic: &str) {
         self.subscribe_wasm_with_format(plugin_id, topic, PayloadFormat::Binary)
             .await;
     }
@@ -524,16 +524,6 @@ impl MessageBus {
                 tracing::info!(plugin_id = %plugin_id, topic = %topic, "MessageBus: plugin unsubscribed");
             }
         }
-    }
-
-    /// 某 topic 当前订阅者条数（诊断用：回复道/定向 topic 的订阅泄漏与收敛核对）
-    pub async fn subscriber_count(&self, topic: &str) -> usize {
-        self.subscribers
-            .read()
-            .await
-            .get(topic)
-            .map(|subs| subs.len())
-            .unwrap_or(0)
     }
 
     /// 移除插件的所有订阅（停用时调用）

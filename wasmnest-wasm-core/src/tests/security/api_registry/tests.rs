@@ -59,7 +59,7 @@ fn register_idempotent_and_rejects_cross_plugin_conflict() {
     );
     assert!(reg.contains("a.x"));
     assert_eq!(
-        reg.owner_of("a.x").as_deref(),
+        reg.gate("a.x").as_deref(),
         Some("p1"),
         "原属主登记不得被覆盖"
     );
@@ -68,11 +68,10 @@ fn register_idempotent_and_rejects_cross_plugin_conflict() {
     assert!(!reg.contains("a.x"));
     // p1 注销后 p2 才可声明（无冲突 → 正常登记）
     reg.register("p2", &["a.x".to_string()]).unwrap();
-    assert_eq!(reg.owner_of("a.x").as_deref(), Some("p2"));
+    assert_eq!(reg.gate("a.x").as_deref(), Some("p2"));
 }
 
-/// 门禁 + 属主解析单锁合一：`gate` 与 `owner_of` 同表同语义，
-/// 未命中返回 None（门禁拒绝与属主取不到不会漂移）
+/// 门禁 + 属主解析单锁合一：未命中返回 None（门禁拒绝与属主取不到不会漂移）
 #[test]
 fn gate_combines_existence_and_owner_in_one_read() {
     let reg = ApiRegistry::new();
@@ -81,8 +80,7 @@ fn gate_combines_existence_and_owner_in_one_read() {
     assert_eq!(reg.gate("a.x").as_deref(), Some("p1"));
     reg.unregister("p1");
     assert_eq!(reg.gate("a.x"), None, "注销后两者同时失效");
-    // 与 owner_of / contains 完全同源
-    assert_eq!(reg.gate("a.x"), reg.owner_of("a.x"));
+    // 与 contains 完全同源
     assert_eq!(reg.gate("a.x").is_some(), reg.contains("a.x"));
 }
 
@@ -95,10 +93,10 @@ fn empty_register_and_unknown_unregister_noop() {
     assert_eq!(reg.len(), 0);
 }
 
-/// `owner_of` 与 `contains` 同表同语义：命中返回声明方，未命中返回 None
+/// `gate` 与 `contains` 同表同语义：命中返回声明方，未命中返回 None
 /// （回复道 sender 校验依据——门禁放行与属主解析不得漂移）
 #[test]
-fn owner_of_matches_contains_semantics() {
+fn gate_matches_contains_semantics() {
     let reg = ApiRegistry::new();
     reg.register(
         "com.wasmnest.bedcode",
@@ -106,19 +104,19 @@ fn owner_of_matches_contains_semantics() {
     )
     .unwrap();
     assert_eq!(
-        reg.owner_of("com.wasmnest.bedcode.pair").as_deref(),
+        reg.gate("com.wasmnest.bedcode.pair").as_deref(),
         Some("com.wasmnest.bedcode")
     );
-    assert_eq!(reg.owner_of("com.wasmnest.bedcode.nope"), None);
+    assert_eq!(reg.gate("com.wasmnest.bedcode.nope"), None);
     // 注销后两者同时失效
     reg.unregister("com.wasmnest.bedcode");
-    assert_eq!(reg.owner_of("com.wasmnest.bedcode.pair"), None);
+    assert_eq!(reg.gate("com.wasmnest.bedcode.pair"), None);
     assert!(!reg.contains("com.wasmnest.bedcode.pair"));
 }
 
 /// 同名 api 被**拒绝**抢占：属主解析保持首个声明方（fail-closed）
 #[test]
-fn owner_of_keeps_first_declarer_when_conflict_rejected() {
+fn gate_keeps_first_declarer_when_conflict_rejected() {
     let reg = ApiRegistry::new();
     reg.register("p1", &["shared.api".to_string()]).unwrap();
     assert!(
@@ -126,7 +124,7 @@ fn owner_of_keeps_first_declarer_when_conflict_rejected() {
         "冲突登记必须失败"
     );
     assert_eq!(
-        reg.owner_of("shared.api").as_deref(),
+        reg.gate("shared.api").as_deref(),
         Some("p1"),
         "属主必须是首个声明方"
     );

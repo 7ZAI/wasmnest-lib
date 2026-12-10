@@ -184,7 +184,7 @@ impl Default for SecurityFramework {
 /// - 阶段 2：免弹窗判定——硬拒绝记录 / 第一方目录 / 授权记录（含操作集）/ 旧记录
 ///   （`FsAuthChecker::is_granted`，操作拆分后带所需能力集）
 /// - 阶段 3：完整判定（命中放行，未命中弹窗，`FsAuthChecker::check`）
-pub struct FsAuthorizer {
+pub(crate) struct FsAuthorizer {
     permission: Arc<PermissionManager>,
     fs_auth: Arc<FsAuthChecker>,
 }
@@ -267,7 +267,7 @@ impl ResourceAuthorizer for FsAuthorizer {
 ///
 /// 阶段 1 恒放行：互调无调用方声明段——目标方 manifest `api` 声明
 /// 已由注册表承载（激活登记/停用注销）；阶段 3 即注册表命中判定。
-pub struct ApiCallAuthorizer {
+pub(crate) struct ApiCallAuthorizer {
     registry: Arc<ApiRegistry>,
 }
 
@@ -313,7 +313,7 @@ impl SecurityFramework {
     ///
     /// 仲裁点在安全模块而非配置模块：资源上限属于安全边界，与授权决策同源
     /// （配置模块既定决策：per-plugin 覆盖由安全模块钳制在安全上限内）。
-    pub fn resolve_store_limits(
+    pub(crate) fn resolve_store_limits(
         &self,
         plugin_id: &str,
         config: &StoreLimits,

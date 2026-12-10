@@ -149,7 +149,7 @@ pub(crate) mod sqlite_scaffold;
 // `test_seed_plugin_secret` 再导出已随 host-auth 域迁宿主退役：
 // 种子函数与 `test_tokens` 夹具现住宿主 `src-tauri/src/{plugin/auth.rs, utils/auth/}`。
 
-// 顶层 `grant_permissions`（常编译 pub）签名需要 WasmHostContext——
+// 顶层 `grant_permissions`（测试面 pub）签名需要 WasmHostContext——
 // 统一上下文经 `pub use context::WasmHostContext` 常编译再导出（见文件头），
 // 本函数签名直接用该名，无需再 import。双端同源（2026-10-14 移动权限面收口）：
 // 桌面与移动的判定都走本守卫 → `WasmHostContext::has_permission` → 内核
@@ -247,13 +247,12 @@ pub(crate) fn install_capability_domain_ports(
 
 /// 为插件授予权限（manifest 授权路径的测试等价物）
 ///
-/// **常编译 pub（wasm-core 纯净性收口后）**：原在 `#[cfg(test)] mod tests`
-/// （wasm-core 内部测试可见）；lib 集成测试（task_e2e 等，独立测试二进制）
-/// 看不到 cfg(test) 项，提为常编译 pub 供 `wasmnest_desktop_lib::wasm_core::
-/// host_api::grant_permissions` 消费（调用点形态与原名一致，零逻辑改动）。
-// 常编译（与消费它的测试代码一致）：本函数是 manifest 授权路径的测试等价物，
-// 桌面宿主测试（独立 crate 的测试二进制，不参与本 crate 的 cfg(test)）经
-// `wasmnest_wasm_core::host_api::grant_permissions` 消费。
+/// **测试面门控**：`cfg(any(test, feature = "test-support"))`——本 crate 自己的
+/// 测试构建可见；宿主测试（独立 crate 的测试二进制，不参与本 crate 的 cfg(test)）
+/// 经 `wasmnest_wasm_core::host_api::grant_permissions` 消费，靠宿主 `[dev-dependencies]`
+/// 打开的 `test-support` 带入（测试构建里 cargo 合并 dev 依赖的 feature）。生产编译面
+/// 不带本函数。
+#[cfg(any(test, feature = "test-support"))]
 pub fn grant_permissions(ctx: &WasmHostContext, plugin_id: &str, perms: &[&str]) {
     let requested: Vec<String> = perms.iter().map(|s| s.to_string()).collect();
     ctx.permission.grant_permissions(plugin_id, &requested);

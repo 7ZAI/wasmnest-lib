@@ -90,30 +90,11 @@ pub fn export_item(interface: &str, func: &str) -> &'static str {
 /// 导出项名（指定包）：`<package>/<interface>.<func>@<version>`
 ///
 /// `package` 是含版本的包全名（`ns:pkg@version`，如 [`MDNS_PACKAGE`]）。
-pub fn export_item_in(package: &str, interface: &str, func: &str) -> &'static str {
+pub(crate) fn export_item_in(package: &str, interface: &str, func: &str) -> &'static str {
     let key = format!("{package}/{interface}.{func}");
     derive(key, || {
         format!(
             "{}/{interface}.{func}@{}",
-            package_name(package),
-            package_version(package)
-        )
-    })
-}
-
-/// 接口全名（`ns:pkg/<interface>@<version>`）——组件**导出实例**的键形态
-///
-/// 用于按接口整体探测（而非逐函数）；与 [`export_item`] 同池，重复派生返回同一指针。
-pub fn interface_path(interface: &str) -> &'static str {
-    interface_path_in(PACKAGE, interface)
-}
-
-/// 接口全名（指定包）：`<package 的 ns:pkg>/<interface>@<version>`
-pub fn interface_path_in(package: &str, interface: &str) -> &'static str {
-    let key = format!("iface:{package}/{interface}");
-    derive(key, || {
-        format!(
-            "{}/{interface}@{}",
             package_name(package),
             package_version(package)
         )

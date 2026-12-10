@@ -22,10 +22,10 @@ use crate::host_api::context::WasmHostContext;
 use crate::{AppError, Result};
 
 /// 宿主→插件互调默认超时（毫秒）：单次操作远快于此，超时视为故障走拒绝（fail-closed）
-pub const INTERCALL_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const INTERCALL_TIMEOUT_MS: u64 = 5_000;
 
 /// 认证中心调用超时（毫秒）——沿用互调默认档，单独具名以便审计
-pub const AUTH_CENTER_TIMEOUT_MS: u64 = INTERCALL_TIMEOUT_MS;
+pub(crate) const AUTH_CENTER_TIMEOUT_MS: u64 = INTERCALL_TIMEOUT_MS;
 
 /// 宿主互调请求 id 计数器（全局单调）
 ///
@@ -34,7 +34,7 @@ pub const AUTH_CENTER_TIMEOUT_MS: u64 = INTERCALL_TIMEOUT_MS;
 static HOST_REQUEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 取下一个全局唯一的宿主请求 id
-pub fn next_host_request_id() -> String {
+pub(crate) fn next_host_request_id() -> String {
     let n = HOST_REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
     format!("host-req-{n}")
 }

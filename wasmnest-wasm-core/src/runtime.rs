@@ -182,7 +182,7 @@ impl Default for AbiPolicy {
 pub const FORM_COMPONENT: u32 = 1;
 
 /// 从 catch_unwind 的 panic 载荷提取人类可读消息（统一 panic 诊断文案）
-pub fn panic_payload_to_string(panic: &Box<dyn std::any::Any + Send>) -> String {
+pub(crate) fn panic_payload_to_string(panic: &Box<dyn std::any::Any + Send>) -> String {
     panic
         .downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -220,7 +220,8 @@ pub struct WasmRuntime {
     /// （`Component::deserialize` 是 unsafe，假定数据可信）。
     /// 无 app_handle 时（无头/测试）为 None，禁用文件级 AOT 缓存。
     /// pub(crate)：`crate::test_support` 的无头装配注入临时目录；
-    /// 生产面经 `with_config` 构造时设置，无其它写者。
+    /// 生产面经 [`WasmRuntime::with_setup`] 构造时设置（取 `HostPaths::cache_dir()`），
+    /// 无其它写者。
     pub(crate) aot_cache_dir: Option<PathBuf>,
     /// 内核配置（core-config）：Engine 参数构建期固化，Store 上限每次实例化读快照
     /// （运行时覆盖只影响新建立的 Store）
@@ -264,14 +265,14 @@ pub type EngineCustomizer = Arc<dyn Fn(&mut wasmtime::Config) -> crate::Result<(
 ///
 /// 为什么成结构体而不是继续加位置参数：钩子 + 内核配置 + 免弹窗清单 + ABI 规格
 /// 同属「宿主装配期的引擎输入」，位置参数超过三个后调用点不可读
-/// （`with_config` 的位置参数已经足够难核对）。
+/// （`new` 的位置参数已经足够难核对）。
 pub struct EngineSetup {
     /// 内核配置（Engine 参数在构建期固化；`store` 部分仍可运行时覆盖）
     pub config: CoreConfig,
     /// 第一方免弹窗归属清单（空表 = 无免弹窗项）
     pub first_party_dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
     /// 引擎定制钩子（可选，见 [`EngineCustomizer`]）
-    pub customizer: Option<EngineCustomizer>,
+    pub(crate) customizer: Option<EngineCustomizer>,
     /// ABI 规格（默认 [`AbiPolicy::UNCONSTRAINED`]——测试/无头装配用；
     /// **生产宿主必须经 [`Self::with_abi`] 显式注入真实规格**）
     pub abi: AbiPolicy,
@@ -301,7 +302,7 @@ impl EngineSetup {
     }
 
     /// 追加第一方免弹窗归属清单（构建器方法）
-    pub fn with_first_party_dirs(
+    pub(crate) fn with_first_party_dirs(
         mut self,
         dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
     ) -> Self {
@@ -380,24 +381,7 @@ impl WasmRuntime {
         )
     }
 
-    /// 以指定内核配置构建（测试与运行时覆盖路径；配置须先通过 [`CoreConfig::validate`]）
-    pub fn with_config(
-        storage: Arc<PluginStorage>,
-        paths: Arc<dyn crate::host_api::ports::HostPaths>,
-        prompts: Option<Arc<dyn crate::host_api::ports::PromptSink>>,
-        core_config: CoreConfig,
-        first_party_dirs: Vec<(&'static str, Vec<crate::security::fs_auth::TrustedDir>)>,
-    ) -> crate::Result<Self> {
-        Self::with_setup(
-            storage,
-            EngineSetup::new(core_config)
-                .with_first_party_dirs(first_party_dirs)
-                .with_paths(paths)
-                .with_prompts(prompts),
-        )
-    }
-
-    /// 以完整引擎装配输入构建（A+B 面 + ABI 规格入口；`new` / `with_config` 均经此委托）
+    /// 以完整引擎装配输入构建（A+B 面 + ABI 规格入口；`new` 经此委托）
     ///
     /// 引擎参数优先级链（高者胜，但锁定项除外）：
     /// `编译期默认 < wasm-core.json（Engine 参数构建期固化，重启生效） < 本次传入的
@@ -687,14 +671,11 @@ impl WasmRuntime {
     /// 逃生舱的行为契约只能经构建出来的 Engine 观测；生产不开放该面，
     /// 避免宿主绕过实例化路径直接用 Engine 编译产物）
     ///
-    /// 非 `#[cfg(test)]` 门控的原因：宿主集成测试链的是**不带 cfg(test)** 的
-    /// 本 crate，而引擎生效配置断言（逃生舱覆盖项）恰是迁宿主用例的组成部分——
-    /// 经 `crate::test_support::runtime_engine` 转发消费（该模块是宿主测试的
-    /// 唯一转发面，生产跨 crate 仍不可达：pub(crate)）。
-    ///
-    /// 移动形态（default-features=false）不编译 test_support 面故无消费；
-    /// 单形态共享故保留 + 按形态豁免（测试形态仍经转发面消费）
-    #[cfg_attr(not(feature = "desktop-assembly"), allow(dead_code))]
+    /// 门控 `cfg(any(test, feature = "test-support"))`：本 crate 自己的测试直接读；
+    /// 宿主集成测试链的是**不带 cfg(test)** 的本 crate，经
+    /// `crate::test_support::runtime_engine` 转发消费（宿主 dev 依赖开
+    /// `test-support`）。生产编译面不带本方法。
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
     }

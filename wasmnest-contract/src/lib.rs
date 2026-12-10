@@ -63,8 +63,9 @@ pub const PACKAGE: &str = "wasmnest:plugin@0.1.0";
 ///
 /// worker 与主插件不同 world（零宿主 import，仅 WASI 内建；world 本体在
 /// `wasmnest-wasm-core/wit/worker.wit`，双端同源）。消费方经
-/// `wasmnest-wasm-core::contract::export_item(WORKER_INTERFACE, func)` /
-/// `interface_path(WORKER_INTERFACE)` 拼导出键——版本由派生机制注入，本常量只持接口名。
+/// `wasmnest-wasm-core::contract::export_item(WORKER_INTERFACE, func)` 拼导出键
+/// （接口全名按 `wasmnest:plugin/<interface>@<version>` 派生）——版本由派生机制
+/// 注入，本常量只持接口名。
 pub const WORKER_INTERFACE: &str = "worker";
 
 // ==================== 跨层共享词汇（零依赖护栏常量） ====================

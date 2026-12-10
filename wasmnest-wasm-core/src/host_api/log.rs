@@ -11,7 +11,8 @@
 
 pub use wasmnest_host_api_core::log::{log_debug, log_error, log_info, log_warn};
 // `plugin_log_metadata` / `LOG_TARGET` 无任何消费者（含宿主），不再 re-export
-// `capture` 单独拆行：只被桌面装配面（`test_support/common.rs` re-export 与
-// engine_config / engine_limits 用例）引用——按装配面门控，其余形态零 unused。
-#[cfg(feature = "desktop-assembly")]
+// `capture` 单独拆行：只被桌面测试面（`test_support/common.rs` re-export 与
+// engine_config / engine_limits 用例）引用——按「桌面装配面 + 测试面」门控，
+// 生产编译面与其余形态零 unused。
+#[cfg(all(feature = "desktop-assembly", any(test, feature = "test-support")))]
 pub use wasmnest_host_api_core::log::capture;

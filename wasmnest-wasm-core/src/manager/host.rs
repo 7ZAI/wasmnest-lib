@@ -136,7 +136,7 @@ impl WasmInstanceEntry {
     ///
     /// 给不允许丢的投递用（worker 终态事件）。`mutex` 模型本来就等实例锁，与
     /// [`Self::call_guest`] 同一条路径。
-    pub async fn call_guest_waiting(
+    pub(crate) async fn call_guest_waiting(
         &self,
         op: GuestOp,
     ) -> std::result::Result<GuestReply, GuestCallFailure> {
@@ -899,9 +899,10 @@ impl PluginHost {
     /// 「停用即丢 store ⇒ guest 清理被跳过」这条语义差异唯一的可断言面
     /// （既定的证据）；写入点见 `deactivate_plugin_inner`。
     ///
-    /// 读取方只在 `test_support`（桌面装配面）的转发函数里，其余形态无调用方。
+    /// 读取方只在 `test_support`（桌面装配面）的转发函数里：生产编译面（既非本
+    /// crate 测试构建、宿主也没开 `test-support`）无调用方。
     #[cfg_attr(
-        not(feature = "desktop-assembly"),
+        not(any(test, feature = "test-support")),
         expect(dead_code, reason = "读取方只在 test_support 转发面")
     )]
     pub(crate) fn owner_cleanup_skipped(&self) -> u64 {

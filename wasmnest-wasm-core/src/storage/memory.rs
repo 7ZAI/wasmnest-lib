@@ -5,14 +5,13 @@
 //! `wasmnest_host_api_core::{kv,auth}` 的端口契约——行为差异由两侧契约测试钉住，
 //! 不在本模块复制业务规则（容量 / 来源优先 / deny 优先仍只在核心）。
 //!
-//! 门控：`cfg(any(test, feature = "test-support", feature = "desktop-assembly"))`。
+//! 门控：`cfg(any(test, feature = "test-support"))`——本 crate 自己的测试构建与
+//! 宿主测试面（宿主 dev 依赖开 `test-support`）才编译，生产编译面不带。
 //!
-//! 后两者不是「生产要走内存库」，而是测试基建的编译前提：`test_support` 的
-//! 两个消费面（桌面 `common` / 移动 `bare`）都按对应 feature 编译，而它们构造
-//! 无头上下文时要用 [`MemoryKvRepository`] / [`MemoryAuthLedger`]。因此默认形态
-//! （`desktop-assembly`）里本模块**会**被编进来，但没有生产源码引用它——
-//! 真实持久化只经宿主注入的 SQLite 实现。若要收窄成纯测试面，必须同步收窄
-//! `test_support` 的 feature 面，不能只改这里。
+//! 内存替身不是「生产要走内存库」，而是测试基建的编译前提：`test_support` 的
+//! 两个消费面（桌面 `common` / 移动 `bare`）构造无头上下文时要用
+//! [`MemoryKvRepository`] / [`MemoryAuthLedger`]；真实持久化只经宿主注入的 SQLite
+//! 实现。本模块与 `test_support` 必须同门控（只改一处会让某一侧测试面断链）。
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;

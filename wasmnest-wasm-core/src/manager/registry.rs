@@ -26,7 +26,7 @@ pub struct CommandEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ViewEntry {
     pub plugin_id: String,
-    pub view_id: String,
+    pub(crate) view_id: String,
     pub view_type: String,
     pub title: String,
     pub component: String,
@@ -46,7 +46,7 @@ pub struct TerminalHandlers {
 #[serde(rename_all = "camelCase")]
 pub struct FileHandlerEntry {
     pub plugin_id: String,
-    pub handler_id: String,
+    pub(crate) handler_id: String,
     pub extensions: Vec<String>,
     pub viewer: String,
     pub icon: Option<String>,
@@ -86,22 +86,6 @@ impl PluginRegistry {
         }
     }
 
-    /// 获取所有已注册的命令
-    pub async fn list_commands(&self) -> Vec<CommandEntry> {
-        self.commands.read().await.values().cloned().collect()
-    }
-
-    /// 获取指定插件的命令
-    pub async fn get_plugin_commands(&self, plugin_id: &str) -> Vec<CommandEntry> {
-        self.commands
-            .read()
-            .await
-            .values()
-            .filter(|e| e.plugin_id == plugin_id)
-            .cloned()
-            .collect()
-    }
-
     // ==================== Views ====================
 
     /// 注册视图（从 manifest contributes.views 批量注册）
@@ -117,17 +101,6 @@ impl PluginRegistry {
             };
             map.insert(view.id.clone(), entry);
         }
-    }
-
-    /// 获取指定类型的视图（sidebar/toolbox/statusbar）
-    pub async fn get_views_by_type(&self, view_type: &str) -> Vec<ViewEntry> {
-        self.views
-            .read()
-            .await
-            .values()
-            .filter(|e| e.view_type == view_type)
-            .cloned()
-            .collect()
     }
 
     /// 获取所有已注册的视图
@@ -155,16 +128,6 @@ impl PluginRegistry {
         );
     }
 
-    /// 获取所有终端处理器
-    pub async fn list_terminal_handlers(&self) -> Vec<TerminalHandlers> {
-        self.terminal_handlers
-            .read()
-            .await
-            .values()
-            .cloned()
-            .collect()
-    }
-
     // ==================== File Handlers ====================
 
     /// 注册文件处理器（从 manifest contributes.fileHandlers 批量注册）
@@ -184,22 +147,6 @@ impl PluginRegistry {
             };
             map.insert(handler.id.clone(), entry);
         }
-    }
-
-    /// 根据文件扩展名查找匹配的处理器
-    pub async fn find_file_handler(&self, extension: &str) -> Option<FileHandlerEntry> {
-        let map = self.file_handlers.read().await;
-        for entry in map.values() {
-            if entry.extensions.iter().any(|e| e == extension) {
-                return Some(entry.clone());
-            }
-        }
-        None
-    }
-
-    /// 获取所有已注册的文件处理器
-    pub async fn list_file_handlers(&self) -> Vec<FileHandlerEntry> {
-        self.file_handlers.read().await.values().cloned().collect()
     }
 
     // ==================== Cleanup ====================

@@ -5,11 +5,10 @@
 //! `wasmnest.api.*` 请求 topic 做目标校验：api 名必须命中注册表，
 //! 否则拒绝 —— 「注册即声明，未声明不可调」由宿主强制。
 //!
-//! 注册表同时是「api → 声明属主」的解析入口（[`ApiRegistry::owner_of`]）：
-//! 互调回复道据此校验回复 `sender`，与门禁判定读同一张表，
-//! 不存在「门禁放行但属主解析不一致」的漂移。**属主解析统一走
-//! [`ApiRegistry::gate`]**（单读锁内同时返回存在性与属主），避免
-//! contains→owner_of 两次独立加锁间被 register/unregister 插缝。
+//! 注册表同时是「api → 声明属主」的解析入口：互调回复道据此校验回复 `sender`，
+//! 与门禁判定读同一张表，不存在「门禁放行但属主解析不一致」的漂移。**属主解析
+//! 统一走 [`ApiRegistry::gate`]**（单读锁内同时返回存在性与属主），避免
+//! contains → 属主解析两次独立加锁间被 register/unregister 插缝。
 //!
 //! 注册表只存「目标 api 是否存在」（层 1），不校验调用方身份、不做
 //! 版本化已定；激活态插件的 api 才在表中，因此「已注册」
@@ -78,28 +77,14 @@ impl ApiRegistry {
         map.contains_key(api)
     }
 
-    /// 声明该 api 的插件 ID（回复道 sender 校验依据）
-    ///
-    /// 与 [`Self::contains`] 同表同语义：未登记（未声明 / 已停用注销）→ `None`。
-    pub fn owner_of(&self, api: &str) -> Option<String> {
-        let map = self.apis.read().unwrap_or_else(recover_poison);
-        map.get(api).cloned()
-    }
-
     /// 单读锁内返回「api 是否存在 + 声明属主」——门禁与属主解析不跨锁漂移
     ///
-    /// `None` = 未登记（门禁拒绝）或原属主已注销。调用方一次取回判定与属主，
-    /// 替代「[`Self::contains`] → [`Self::owner_of`]」两次独立加锁（两次加锁间
+    /// `None` = 未登记（门禁拒绝）或原属主已注销。调用方一次取回判定与属主
+    /// （回复道 sender 校验依据），不把存在性与属主拆成两次独立加锁（两次加锁间
     /// register/unregister 可插缝 → 门禁放行但属主解析不一致）。
     pub fn gate(&self, api: &str) -> Option<String> {
         let map = self.apis.read().unwrap_or_else(recover_poison);
         map.get(api).cloned()
-    }
-
-    /// 已登记的 api 清单（诊断/测试用）
-    pub fn list_apis(&self) -> Vec<String> {
-        let map = self.apis.read().unwrap_or_else(recover_poison);
-        map.keys().cloned().collect()
     }
 
     /// 登记项数（诊断/测试用）

@@ -250,7 +250,7 @@ impl MetricsSource for TaskMetricsSource {
 }
 
 /// 向 core-monitor 注册 `task` 段快照源（幂等：同名重复注册覆盖不叠加）。
-/// 注册点 = runtime 初始化 `with_config`——晚于 monitor 创建、早于任何
+/// 注册点 = runtime 初始化（`WasmRuntime::new` / `with_setup`）——晚于 monitor 创建、早于任何
 /// 快照消费方，无「未注册段降级」时序窗口
 pub(crate) fn register_task_metrics_source(registry: &MetricsRegistry) {
     registry.register_source("task", Box::new(TaskMetricsSource));

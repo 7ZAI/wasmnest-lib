@@ -1,4 +1,4 @@
-//! 测试基建（常编译公开，lib / 宿主测试消费）。
+//! 测试基建（本 crate 测试与宿主 test-support 消费面；生产编译面不包含）。
 //!
 //! ## 两个消费面（**测试面**分叉，不是运行时形态）
 //!
@@ -21,14 +21,14 @@
 //! 本模块与两个子模块都是**测试基建**：生产源码零消费者（唯一引用点是
 //! `host_api::install_capability_domain_ports` 的 `#[cfg(test)]` 分支）。
 //!
-//! 实际门控是 `cfg(any(feature = "desktop-assembly", feature = "test-support"))`
-//! （见 `lib.rs`）：默认形态带 `desktop-assembly`，所以**本模块会进生产编译面**
-//! 并导出全部 `pub` 符号；宿主侧靠依赖上的 feature 带入，`--no-default-features`
-//! 与 `--no-default-features --features test-support` 两种形态的测试二进制同样可编译。
+//! 门控是 `cfg(any(test, feature = "test-support"))`（见 `lib.rs`）：本 crate 自己的
+//! 测试构建（`cfg(test)`）与宿主测试面（宿主在 `[dev-dependencies]` 打开
+//! `test-support`，测试构建里 cargo 合并 dev 依赖的 feature）才编译它；默认形态
+//! （`desktop-assembly`）的**生产编译面不带测试基建**。子模块仍按消费面分侧：
+//! `common` 要 `desktop-assembly`，`bare` / `bare_runtime` 要 `test-support`。
 //!
-//! 若要收窄成纯测试面（不进生产编译面），必须把本模块与 `storage::memory` 一并
-//! 门控到 `test-support`，并先确认两个宿主的非测试代码不引用这里的符号——只改
-//! 一处会让移动宿主的测试面断链。
+//! `storage::memory` 与本模块同门控（两侧必须一起收窄，只改一处会让某一侧测试面
+//! 断链）；两个宿主的非测试代码不引用这里的符号（收窄前已逐侧核对）。
 //!
 //! ## 运行时夹具的三种供给
 //!

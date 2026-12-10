@@ -190,9 +190,9 @@ pub struct EngineConfig {
     pub wasm_backtrace_max_frames: u32,
     /// 线性内存预留量（字节）——估算的最大线性内存，须 >= store.max_memory_bytes
     /// （见 [`defaults::MAX_PLUGIN_MEMORY_BYTES`] 双重身份说明）
-    pub memory_reservation_bytes: u64,
+    pub(crate) memory_reservation_bytes: u64,
     /// 编译缓存开关：跨进程复用已编译产物（初始化失败降级为不缓存，不阻断运行时）
-    pub compile_cache: bool,
+    pub(crate) compile_cache: bool,
     /// wasmtime 定制项：此前写死或走默认的引擎参数（[`EngineTuning`]）
     pub tuning: EngineTuning,
 }
@@ -203,7 +203,7 @@ pub struct EngineConfig {
 /// 就要在本面自建词汇（取值 kebab-case，与 `call_model` 同风格）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum BacktraceDetails {
+pub(crate) enum BacktraceDetails {
     /// 无条件解析调试信息（不依赖环境变量）
     Enable,
     /// 关闭细节解析：trap 错误串只剩函数名栈
@@ -217,7 +217,7 @@ pub enum BacktraceDetails {
 /// Cranelift 代码生成优化等级（wasmtime `OptLevel` 的配置面镜像）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum OptLevel {
+pub(crate) enum OptLevel {
     /// 不优化：编译最快、运行最慢（调试插件 / CI 冷编译场景）
     None,
     /// 优化速度（wasmtime 默认）
@@ -229,7 +229,7 @@ pub enum OptLevel {
 /// 引擎级性能剖析器（wasmtime `ProfilingStrategy` 的配置面镜像）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Profiling {
+pub(crate) enum Profiling {
     /// 不开剖析器（默认）
     None,
     /// perf-map 文件格式（Linux `perf`）
@@ -260,42 +260,42 @@ pub enum Profiling {
 pub struct EngineTuning {
     /// 组件模型异步支持（wasip3 插件基线；关掉会让随包插件全部实例化失败，
     /// 故 [`CoreConfig::validate`] 硬拒 false）
-    pub component_model_async: bool,
+    pub(crate) component_model_async: bool,
     /// trap 错误串的调试信息细节级别
-    pub backtrace_details: BacktraceDetails,
+    pub(crate) backtrace_details: BacktraceDetails,
     /// 线性内存是否允许搬移（`true` = 放弃「预留即硬顶、基址恒定」的优化，
     /// 增长退化为搬移路径）
-    pub memory_may_move: bool,
+    pub(crate) memory_may_move: bool,
 
     /// 为 JIT 产物生成 DWARF 调试信息（`None` = 不调用，跟随 wasmtime 默认 false）
-    pub debug_info: Option<bool>,
+    pub(crate) debug_info: Option<bool>,
     /// 生成原生栈展开信息（宿主栈回溯；`None` = 跟随 wasmtime 默认）
-    pub native_unwind_info: Option<bool>,
+    pub(crate) native_unwind_info: Option<bool>,
     /// 多线程编译（`None` = 跟随 wasmtime 默认开启）
     pub parallel_compilation: Option<bool>,
     /// 代码生成优化等级（`None` = 跟随 wasmtime 默认 `speed`）
-    pub opt_level: Option<OptLevel>,
+    pub(crate) opt_level: Option<OptLevel>,
     /// 引擎级剖析器（`None` = 不开）
-    pub profiling: Option<Profiling>,
+    pub(crate) profiling: Option<Profiling>,
     /// 引擎级 epoch 墙钟中断（`None` = 跟随 wasmtime 默认关闭；**注意内核看门狗
     /// 用 fuel**：开了也没人 `set_epoch_deadline`，不产生任何墙钟效果，构建期 warn）
     pub epoch_interruption: Option<bool>,
     /// 组件模型的 error-context 扩展（`None` = 跟随 wasmtime 默认）
-    pub component_model_error_context: Option<bool>,
+    pub(crate) component_model_error_context: Option<bool>,
     /// Wasm 线程提案（`None` = 跟随 wasmtime 默认）
-    pub wasm_threads: Option<bool>,
+    pub(crate) wasm_threads: Option<bool>,
     /// Wasm SIMD 提案（`None` = 跟随 wasmtime 默认）
-    pub wasm_simd: Option<bool>,
+    pub(crate) wasm_simd: Option<bool>,
     /// Wasm bulk-memory 提案（`None` = 跟随 wasmtime 默认）
-    pub wasm_bulk_memory: Option<bool>,
+    pub(crate) wasm_bulk_memory: Option<bool>,
     /// Wasm 多线性内存提案（`None` = 跟随 wasmtime 默认）
-    pub wasm_multi_memory: Option<bool>,
+    pub(crate) wasm_multi_memory: Option<bool>,
     /// Wasm tail-call 提案（`None` = 跟随 wasmtime 默认）
-    pub wasm_tail_call: Option<bool>,
+    pub(crate) wasm_tail_call: Option<bool>,
     /// Wasm 引用类型提案（`None` = 跟随 wasmtime 默认）
-    pub wasm_reference_types: Option<bool>,
+    pub(crate) wasm_reference_types: Option<bool>,
     /// Wasm 64 位线性内存提案（`None` = 跟随 wasmtime 默认）
-    pub wasm_memory64: Option<bool>,
+    pub(crate) wasm_memory64: Option<bool>,
     /// 是否启用「信号式 trap」（`Config::signals_based_traps`；`None` = 跟随 wasmtime 默认开）
     ///
     /// `false` = 所有 wasm trap（`unreachable`/panic、边界检查、栈溢出、燃料耗尽……）
@@ -501,7 +501,7 @@ impl CoreConfig {
     ///
     /// 解析失败/校验失败返回带操作上下文的错误（调用方决定降级策略——
     /// 生产启动路径记录 warn 并回落默认，见 `WasmRuntime::new`）
-    pub fn load_from(path: &Path) -> crate::Result<Self> {
+    pub(crate) fn load_from(path: &Path) -> crate::Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
         }

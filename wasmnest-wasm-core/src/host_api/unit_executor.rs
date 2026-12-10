@@ -88,7 +88,7 @@ pub fn collected_unit_executors() -> impl Iterator<Item = &'static UnitExecutorE
 ///
 /// 工厂类型不同但 name 相同的条目同样判重：去重按 `type_id` 只能挡住「同一
 /// 执行器被注册两次」，挡不住两个不同实现抢同一个名字。
-pub fn validate_unit_executor_entries<'a>(
+pub(crate) fn validate_unit_executor_entries<'a>(
     entries: impl IntoIterator<Item = &'a UnitExecutorEntry>,
 ) -> std::result::Result<(), String> {
     let mut seen: Vec<&'static str> = Vec::new();
@@ -106,7 +106,7 @@ pub fn validate_unit_executor_entries<'a>(
 }
 
 /// 校验当前二进制里全部自报执行器的名称唯一性
-pub fn validate_collected_unit_executors() -> std::result::Result<(), String> {
+pub(crate) fn validate_collected_unit_executors() -> std::result::Result<(), String> {
     validate_unit_executor_entries(collected_unit_executors())
 }
 

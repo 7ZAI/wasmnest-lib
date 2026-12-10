@@ -22,7 +22,7 @@
 //!   订阅门禁）—— 回复订阅本就由宿主在此静态注册。此前任意插件可订阅他人
 //!   回复道，而 correlation id 是可猜的单调计数器（SDK `req-1`、`req-2`…）。
 //! - **抢答**：[`ReplyHandler`] 校验 `msg.sender` == 该 api 的声明属主
-//!   （`ApiRegistry::owner_of`）。`sender` 由宿主按 Caller state 落章，
+//!   （`ApiRegistry::gate`）。`sender` 由宿主按 Caller state 落章，
 //!   guest 无法自报，故非属主投递被丢弃 + `warn`，调用方按超时收敛。
 //!
 //! ## 为什么回复订阅是宿主侧静态订阅

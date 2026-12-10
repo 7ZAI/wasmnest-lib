@@ -1163,7 +1163,7 @@ fn find_duplicate_id_claim(
 ///
 /// 双投窗口语义：改名插件激活时除现名 api 外，还把旧名 api 一并登记到
 /// `ApiRegistry`（属主仍是本插件）——未更新的旧调用方按旧名互调（`wasmnest.api
-/// .com.wasmnest.session.*`）时照常可达；`owner_of` 解旧名时也落到本插件，
+/// .com.wasmnest.session.*`）时照常可达；属主解析（`gate`）解旧名时也落到本插件，
 /// 回复道 sender 校验口径一致。与 HTTP 前缀别名（`legacy_http_alias`）同一决策；
 /// 窗口关闭（全量更新后）时删除本条即可。
 const LEGACY_API_PLUGIN_ALIASES: &[(&str, &str)] =

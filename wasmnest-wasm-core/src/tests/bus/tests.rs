@@ -5,6 +5,21 @@
 use super::*;
 use std::sync::mpsc::{Receiver, Sender};
 
+/// 某 topic 当前订阅者条数（测试侧诊断：回复道 / 定向 topic 的订阅泄漏与收敛核对）
+///
+/// 生产面无消费方：实现随测试面本地保留（`subscribers` 是 `bus` 的私有字段，
+/// 本模块是其子模块）。
+impl MessageBus {
+    pub(crate) async fn subscriber_count(&self, topic: &str) -> usize {
+        self.subscribers
+            .read()
+            .await
+            .get(topic)
+            .map(|subs| subs.len())
+            .unwrap_or(0)
+    }
+}
+
 /// 测试用端点帧出口工厂：内核侧窄出口（绑定传入的总线、不做权限判定）
 ///
 /// 生产路径这份由宿主 adapter 喂入（能力域 `endpoint_frame_sink` 包装）；

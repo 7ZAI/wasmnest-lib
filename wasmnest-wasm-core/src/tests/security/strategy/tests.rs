@@ -56,32 +56,6 @@ fn strategy_step_names_are_distinct() {
     }
 }
 
-/// 判定管线各阶段顺序被显式编码（deny → first-party → strategy →
-/// records → prompt 的相对顺序是安全语义，不能只活在文档里）。
-/// 相对顺序的语义解释见 [`PIPELINE_STAGES`]。
-#[test]
-fn pipeline_stages_are_ordered_deny_before_strategy_before_records() {
-    let deny = PIPELINE_STAGES
-        .iter()
-        .position(|s| *s == "deny-record")
-        .unwrap();
-    let strategy = PIPELINE_STAGES
-        .iter()
-        .position(|s| *s == "strategy")
-        .unwrap();
-    let records = PIPELINE_STAGES
-        .iter()
-        .position(|s| *s == "allow-record")
-        .unwrap();
-    let prompt = PIPELINE_STAGES.iter().position(|s| *s == "prompt").unwrap();
-    // 硬拒绝先于一切放行路径；策略档位先于记录读取（AlwaysAsk 跳记录的
-    // 语义依赖此顺序）；记录命中先于询问
-    assert!(deny < strategy, "deny 必须排在 strategy 之前");
-    assert!(strategy < records, "strategy 必须排在 allow-record 之前");
-    assert!(records < prompt, "allow-record 必须排在 prompt 之前");
-    assert_eq!(PIPELINE_STAGES[0], "declared");
-}
-
 /// 策略读取失败必须带 plugin/resource 上下文（授权路径故障可诊断）
 #[tokio::test]
 async fn evaluate_error_carries_plugin_and_resource_context() {

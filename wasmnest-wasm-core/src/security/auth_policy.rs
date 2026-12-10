@@ -41,7 +41,7 @@ use wasmnest_host_api_core::auth::{AuthLedger, EditOutcome, LedgerError, LedgerR
 /// 数量天然有限，但共用同一条上限）。超出即**丢弃新记录**并在 core-monitor 计数——
 /// 丢弃只影响「留痕」，放行判定仍然照常（`always_allow` 的语义是「不问」，不是
 /// 「留不下痕就不放行」）。
-pub const AUTH_RECORDS_CAP: usize = 500;
+pub(crate) const AUTH_RECORDS_CAP: usize = 500;
 
 /// 落账结果（`grant` 的返回；调用方按它决定要不要留痕）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,7 +170,7 @@ pub const AUTH_EFFECT_DENY: &str = "deny";
 /// 前缀 / 段边界匹配留在调用侧做——SQL 里做不了 `Path` 组件语义（`.wasmnest` 与
 /// `.wasmnest-other` 必须分开），且 fs 侧同一形状将来网络侧要按 origin 段边界复用。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthRecordMatch {
+pub(crate) struct AuthRecordMatch {
     /// 记录目标（fs: 规范路径；network: 归一化 origin，可带 path 前缀）
     pub target: String,
     /// `allow` | `deny`
@@ -270,7 +270,7 @@ impl AuthPolicyStore {
     }
 
     /// 注入 core-monitor 句柄（两阶段初始化；重复注入覆盖）
-    pub fn set_monitor(&self, monitor: Arc<MetricsRegistry>) {
+    pub(crate) fn set_monitor(&self, monitor: Arc<MetricsRegistry>) {
         *self
             .monitor
             .write()
@@ -362,7 +362,7 @@ impl AuthPolicyStore {
     ///
     /// 判定链每次判定实时读取、不缓存（缓存会让「已改成总是询问却仍在放行」
     /// 这类漂移无法解释）。每 (应用, 资源) 记录数有上限，单次加载是小的。
-    pub async fn records_for_match(
+    pub(crate) async fn records_for_match(
         &self,
         plugin_id: &str,
         resource: AuthResource,
