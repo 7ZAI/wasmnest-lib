@@ -1,17 +1,17 @@
-//! 宿主引擎端口（批次 2）——插件机制面与宿主引擎的唯一桥
+//! 宿主引擎端口——插件机制面与宿主引擎的唯一桥
 //!
 //! 运行时与 16 域迁入本 crate 后，所有「离宿主无法实现」的引擎调用不再直引
 //! 宿主符号（`crate::state::get_auth_manager` / `crate::peer_net::*` /
 //! `crate::egress::policy` / android_plugins 桥……），一律经本端口注入。
 //!
-//! **自 B5 起常编译（双端共享）**：统一 `WasmHostContext` 把 `ports` 槽并入
+//! **自 起常编译（双端共享）**：统一 `WasmHostContext` 把 `ports` 槽并入
 //! 超集后，本模块不再是移动 adapter 专属——桌面形态也编译（其上下文给
 //! `UnimplementedPorts` 占位，桌面引擎调用不经过端口）。`FsAuthGate` 的
 //! `Any` 超 trait 是下转型访问器（`WasmHostContext::fs_auth_checker`）的类型
 //! 凭据：桌面把具体 `FsAuthChecker` 注入为 trait 对象后，具体方法消费面经
 //! downcast 取回同一实例（移动宿主注入自己的闸门实现，无此需求）。
 //!
-//! - **引擎资产留宿主**：auth 引擎（C4 凭据）、egress 安全闸门（D5）、连接
+//! - **引擎资产留宿主**：auth 引擎（凭据）、egress 安全闸门、连接
 //!   管理器、peer 四模块、mDNS 共享守护、WS 重连状态机、Android 平台桥
 //!   （android_plugins / SAF）——端口只声明调用形状，实现由宿主装配
 //!   （宿主 `plugin/host_ports.rs`）。
@@ -33,11 +33,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::error::Result;
+use crate::Result;
 
 // ==================== 子 trait：引擎对象面 ====================
 
-/// 设备入场认证引擎面（C4：密码学与凭据留宿主，域内只投影调用结果）
+/// 设备入场认证引擎面（密码学与凭据留宿主，域内只投影调用结果）
 ///
 /// 形状对齐宿主 `auth::manager::AuthManager` 的插件消费面五方法；
 /// `get_credentials` 只投影存在性（凭据零过境）。
@@ -179,13 +179,13 @@ impl HostFactsPort for UnimplementedHostFacts {
 /// 宿主引擎端口（`WasmHostContext.ports` 注入；域函数唯一宿主调用面）
 #[async_trait]
 pub trait HostEnginePorts: Send + Sync {
-    // ==================== egress（D5：授权策略整体留宿主） ====================
+    // ==================== egress（授权策略整体留宿主） ====================
 
     /// 外网出口三层判定 + 需授权时弹窗回执，一次完成（decide + consent 编排
     /// 是宿主安全闸门的内聚实现，crate 侧只见「放行 / 拒绝（含错误码文本）」）
     async fn egress_check(&self, url: &str, source: &str) -> std::result::Result<(), String>;
 
-    // ==================== auth / token（C4） ====================
+    // ==================== auth / token ====================
 
     /// 认证引擎（None = 无头 / 未装配；域内 fail-visible 拒绝）
     fn auth_engine(&self) -> Option<Arc<dyn AuthEnginePort>>;
@@ -491,8 +491,8 @@ impl HostEnginePorts for UnimplementedPorts {
 /// 端口未装配统一错误文案（fail-visible：无头上下文命中引擎调用即此文本）
 pub const PORT_NOT_WIRED: &str = "host engine port not wired (headless/unimplemented)";
 
-fn port_err(method: &str) -> crate::error::AppError {
-    crate::error::AppError::Internal(format!("{PORT_NOT_WIRED}: {method}"))
+fn port_err(method: &str) -> crate::AppError {
+    crate::AppError::Internal(format!("{PORT_NOT_WIRED}: {method}"))
 }
 
 /// [`UnimplementedPorts`] 伴随的连接引擎占位
@@ -524,31 +524,8 @@ impl WsReconnectPolicyPort for UnimplementedReconnectPolicy {
 // ==================== 测试 ====================
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 无头端口占位面 fail-visible：无 app 参数的方法逐一断言（显性错误 / 空值）。
-    ///
-    /// 平台句柄参数已全部移除：宿主实现在装配期捕获本端句柄，
-    /// 在进端口前已被 `require_app` 拦截（"headless context"），占位实现运行时
-    /// 不可达；真 app 路径由宿主集成测试覆盖。新增「无 app 参数」端口方法必须
-    /// 在此同步补断言（防「占位实现静默成功」漂移）。
-    #[tokio::test]
-    async fn unimplemented_ports_fail_visibly() {
-        let ports = UnimplementedPorts;
-        assert!(ports.auth_engine().is_none());
-        assert!(ports.global_token().is_empty());
-        let (min_ms, max_ms) = ports.reconnect_bounds();
-        assert!(min_ms > 0 && max_ms >= min_ms);
-        assert!(ports.platform_pick_shared_directory().await.is_err());
-        assert!(ports.notify_show("t", "a", "b", true, true).await.is_err());
-        // ABI v18：notify 域 4 个新增无 app 参数方法同属 fail-visible 断言面
-        assert!(ports.notify_check_permission().await.is_err());
-        assert!(ports.notify_request_permission().await.is_err());
-        assert!(ports.notify_vibrate(100).await.is_err());
-        assert!(ports.notify_play_sound().await.is_err());
-    }
-}
+#[path = "../tests/host_api/ports/tests.rs"]
+mod tests;
 
 // ==================== 路径 / 事件 / 授权询问窄口 ====================
 

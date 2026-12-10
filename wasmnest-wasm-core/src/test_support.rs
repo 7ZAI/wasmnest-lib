@@ -19,10 +19,16 @@
 //! ## 编译面
 //!
 //! 本模块与两个子模块都是**测试基建**：生产源码零消费者（唯一引用点是
-//! `host_api::install_capability_domain_ports` 的 `#[cfg(test)]` 分支），故整模块
-//! 只在 `cfg(test)` 下编译；宿主侧靠 dev-dependency 的 `test-support` /
-//! `desktop-assembly` feature 带入。这样才能让 `--no-default-features` 与
-//! `--no-default-features --features test-support` 两种形态的测试二进制可编译。
+//! `host_api::install_capability_domain_ports` 的 `#[cfg(test)]` 分支）。
+//!
+//! 实际门控是 `cfg(any(feature = "desktop-assembly", feature = "test-support"))`
+//! （见 `lib.rs`）：默认形态带 `desktop-assembly`，所以**本模块会进生产编译面**
+//! 并导出全部 `pub` 符号；宿主侧靠依赖上的 feature 带入，`--no-default-features`
+//! 与 `--no-default-features --features test-support` 两种形态的测试二进制同样可编译。
+//!
+//! 若要收窄成纯测试面（不进生产编译面），必须把本模块与 `storage::memory` 一并
+//! 门控到 `test-support`，并先确认两个宿主的非测试代码不引用这里的符号——只改
+//! 一处会让移动宿主的测试面断链。
 //!
 //! ## 运行时夹具的三种供给
 //!
@@ -37,20 +43,38 @@ mod common;
 // 桌面面的通用符号（`setup_wasm_runtime` 一族 / `TestInstanceDispatcher` / 属主转发面 /
 // 认证中心闸门…）
 #[cfg(feature = "desktop-assembly")]
-pub use common::*;
+pub use common::{
+    aot_cache_key, capture, hold_registry_desk, host_owner_cleanup_skipped, instance_call_model,
+    instance_shutdown, lock_auth_center_desk, owner_queue_cap, plugin_db_root, registry_gate,
+    reset, session_plugin_db_guard, setup_wasm_runtime, setup_wasm_runtime_with_config,
+    setup_wasm_runtime_with_parts, setup_wasm_runtime_with_setup, spawn_test_owner,
+    AuthCenterCaptureHandler, OwnerFailureSink, OwnerStatsSnapshot, ShutdownReport,
+    TestInstanceDispatcher, TestOwnerHandle,
+};
+
+// 内核测试二进制的域端口替身（crate 内可见；`common` 模块本身私有）
+#[cfg(all(test, feature = "desktop-assembly"))]
+pub(crate) use common::kernel_test_domain_ports;
 
 // 纯移动面：仅在桌面装配缺席时补运行时夹具
 #[cfg(all(feature = "test-support", not(feature = "desktop-assembly")))]
 mod bare_runtime;
 
 #[cfg(all(feature = "test-support", not(feature = "desktop-assembly")))]
-pub use bare_runtime::*;
+pub use bare_runtime::{
+    setup_wasm_runtime, setup_wasm_runtime_with_config, setup_wasm_runtime_with_setup,
+};
 
 #[cfg(feature = "test-support")]
 pub mod bare;
 
 #[cfg(feature = "test-support")]
-pub use bare::*;
+pub use bare::{
+    build_component_linker, build_component_state, build_component_state_with_ctx, build_host_ctx,
+    build_host_ctx_with, mock_plugin_ws, probe_wasi_p2_reregistration, setup_headless_runtime,
+    setup_headless_runtime_with_abi, setup_headless_runtime_with_config, test_engine, MockPorts,
+    SYSTEM_PLUGIN_ID,
+};
 
 // ==================== 两消费面共享符号（单点定义） ====================
 

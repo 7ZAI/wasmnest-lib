@@ -2,12 +2,12 @@
 //!
 //! 认证中心 ≡ 微服务架构的 auth server，但**没有也不需要服务发现**——
 //! 注册表就是宿主进程内的发现协议
-//! ——插件在 activate 期调 [`register`]（K1），宿主只做唯一性仲裁（K4 单中心：
+//! ——插件在 activate 期调 [`register`]，宿主只做唯一性仲裁（单中心：
 //! 第二个注册者显式拒绝并点名在册属主）+ 句柄登记（`authc-<uuid>`）+ 停用回收
 //! （[`purge_for_plugin`]，只碰本人）。
 //!
 //! **组合式认证原语（[`invoke_auth_method`]）——纯净性收口时并入**：
-//! 原住 `utils/auth/auth_center.rs`（K6 零解析窄转发，host-auth WIT 原语
+//! 原住 `utils/auth/auth_center.rs`（零解析窄转发，host-auth WIT 原语
 //! `auth-method-invoke` 的实现链，被 `host_api/auth.rs:329` 生产调用）。
 //! 收口时把 `session_active` / `enforce_connection_policy`（宿主薄壳）回迁 lib；本函数
 //! 随 WIT 绑定面留在 wasm-core（机制），并入本模块保持「注册表 + 认证调用面
@@ -16,9 +16,9 @@
 //!
 //! 边界归属：
 //! - **通用注册表与寻址**（宿主允许的四类薄壳之一）：methods 是**声明式列表**，
-//!   宿主不解释每个 method 的业务语义（B1 不命中）；认证记录真源在中心私有库
-//!   （host-auth 只管密钥托管 / 验签执行，B3 不命中）
-//! - **安全闸门**：无中心 / 调用失败一律拒绝（K3 fail-closed），唯一性仲裁（K4）
+//!   宿主不解释每个 method 的业务语义；认证记录真源在中心私有库
+//!   （host-auth 只管密钥托管 / 验签执行）
+//! - **安全闸门**：无中心 / 调用失败一律拒绝（fail-closed），唯一性仲裁
 //! - 宿主**只转发不解释**（零解析红线）：`auth-method-invoke` 零解析
 //!   窄转发到中心的 `auth-grant` 互调 api，返回值原样透回
 //!
@@ -33,7 +33,7 @@
 //! - 宿主侧 auth 域（`src-tauri/src/plugin/auth.rs`）：4 个 WIT 函数的权限门 +
 //!   分派（`auth-center-register` 等）
 //! - lib 侧 `utils/auth/auth_center.rs`：裁决面（`enforce_connection_policy`）与桥接门
-//!   （`session_active`）改查本注册表（K7：退役 api_registry 锚点，不留第二套发现机制）
+//!   （`session_active`）改查本注册表（退役 api_registry 锚点，不留第二套发现机制）
 
 use std::sync::{Mutex, OnceLock};
 
@@ -107,7 +107,7 @@ pub fn purge_inner(state: &mut Option<AuthCenterEntry>, plugin_id: &str) {
 
 // ==================== 全局注册表（进程级单例） ====================
 
-/// 单中心注册表（D2）：`None` = 无中心在册
+/// 单中心注册表：`None` = 无中心在册
 static CENTER: OnceLock<Mutex<Option<AuthCenterEntry>>> = OnceLock::new();
 
 fn registry() -> &'static Mutex<Option<AuthCenterEntry>> {
@@ -152,7 +152,7 @@ pub fn center() -> Option<AuthCenterEntry> {
     lock().ok().and_then(|g| g.clone())
 }
 
-/// 是否有认证中心在册（K7 桥接门判据，替代退役的 api_registry 锚点）
+/// 是否有认证中心在册（桥接门判据，替代退役的 api_registry 锚点）
 pub fn is_registered() -> bool {
     lock().map(|g| g.is_some()).unwrap_or(false)
 }
@@ -203,7 +203,10 @@ pub fn reset() {
 /// 多候选锁的裁决打成 `no_center`，而它们自己全绿）。
 ///
 /// **常编译 pub**（收口时上提）：经 `crate::test_support` re-export 统一入口。
-#[allow(dead_code)]
+#[cfg_attr(
+    not(any(feature = "desktop-assembly", feature = "test-support")),
+    expect(dead_code, reason = "唯一消费方是 test_support 的认证中心闸门转发面")
+)]
 static REGISTRY_GATE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
 
 /// 测试闸门入口：获取全局单中心 desk 的信号量（`REGISTRY_GATE`，见上）
@@ -226,9 +229,9 @@ pub async fn hold_registry_desk() -> tokio::sync::SemaphorePermit<'static> {
 
 // ==================== 组合式认证原语：从 utils/auth/ 并入 ====================
 
-/// 经认证中心执行一次认证方式调用（K6 零解析窄转发）
+/// 经认证中心执行一次认证方式调用（零解析窄转发）
 ///
-/// 宿主不拆 `params`、不解释 `method` 的业务语义（B1 不命中），只校验「method 在
+/// 宿主不拆 `params`、不解释 `method` 的业务语义，只校验「method 在
 /// 注册表内」（安全闸门判据）后把调用转发到中心 `auth-grant` 互调 api
 /// JSON-RPC 2.0 over host-bus），并把 result 序列化回串原样透回。
 ///
@@ -242,7 +245,7 @@ pub async fn hold_registry_desk() -> tokio::sync::SemaphorePermit<'static> {
 /// 测试夹具（`src-tauri/src/utils/auth/test_tokens.rs`）经
 /// `wasmnest_wasm_core::host_api::auth_center::invoke_auth_method` 消费。
 pub fn invoke_auth_method(
-    host_ctx: &crate::manager::runtime::WasmHostContext,
+    host_ctx: &crate::host_api::context::WasmHostContext,
     method: &str,
     params: &str,
 ) -> std::result::Result<String, String> {
@@ -302,117 +305,5 @@ pub fn invoke_auth_method(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 构造本地 desk 状态（单测不碰全局静态——并行测试互不清台）
-    fn local_state() -> Option<AuthCenterEntry> {
-        None
-    }
-
-    fn methods4() -> Vec<String> {
-        ["pairing_code", "qr", "biometric", "jwt"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
-    }
-
-    #[test]
-    fn test_register_success_and_shape() {
-        let mut state = local_state();
-        let id = register_inner(&mut state, "com.wasmnest.bedcode", methods4()).unwrap();
-        assert!(id.starts_with("authc-"), "句柄形态 authc-<uuid>: {id}");
-        assert_eq!(state.as_ref().unwrap().owner, "com.wasmnest.bedcode");
-        assert_eq!(state.as_ref().unwrap().center_id, id);
-    }
-
-    #[test]
-    fn test_methods_deduped_and_sorted() {
-        let mut state = local_state();
-        register_inner(
-            &mut state,
-            "com.wasmnest.bedcode",
-            ["qr", "biometric", "qr", "jwt"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-        )
-        .unwrap();
-        assert_eq!(
-            state.as_ref().unwrap().methods,
-            vec!["biometric", "jwt", "qr"]
-        );
-    }
-
-    /// K4 单中心：重复注册显式拒绝且点名在册属主（不猜、不覆盖、不回退）
-    #[test]
-    fn test_duplicate_register_rejected_with_owner_named() {
-        let mut state = local_state();
-        register_inner(&mut state, "com.wasmnest.bedcode", methods4()).unwrap();
-        let err = register_inner(
-            &mut state,
-            "com.wasmnest.agent-hub",
-            vec!["jwt".to_string()],
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("com.wasmnest.bedcode"),
-            "重复注册必须点名在册属主, got: {err}"
-        );
-        assert!(
-            err.contains("authc-"),
-            "重复注册必须点名在册句柄, got: {err}"
-        );
-        // 原中心不受影响
-        assert_eq!(state.as_ref().unwrap().owner, "com.wasmnest.bedcode");
-    }
-
-    /// 空 methods 拒绝（半就绪中心是静默不可用源）
-    #[test]
-    fn test_empty_methods_rejected() {
-        let mut state = local_state();
-        let err = register_inner(&mut state, "com.wasmnest.bedcode", vec![]).unwrap_err();
-        assert!(err.contains("at least one method"), "got: {err}");
-        assert!(state.is_none());
-    }
-
-    /// 属主注销：本人成功并清空；非属主显式拒绝
-    #[test]
-    fn test_unregister_owner_checked() {
-        let mut state = local_state();
-        register_inner(&mut state, "com.wasmnest.bedcode", methods4()).unwrap();
-        // 非属主拒绝
-        let err = unregister_inner(&mut state, "com.wasmnest.agent-hub").unwrap_err();
-        assert!(err.contains("not owner"), "got: {err}");
-        assert!(state.is_some(), "非属主注销不影响在册中心");
-        // 属主成功
-        unregister_inner(&mut state, "com.wasmnest.bedcode").unwrap();
-        assert!(state.is_none());
-        // 无中心 + 任意属主 → 幂等成功（停用路径不卡）
-        unregister_inner(&mut state, "com.wasmnest.agent-hub").unwrap();
-    }
-
-    /// 停用回收：只碰本人，他人中心不受影响
-    #[test]
-    fn test_purge_for_plugin_only_touches_owner() {
-        let mut state = local_state();
-        register_inner(&mut state, "com.wasmnest.bedcode", methods4()).unwrap();
-        // 非属主 purge：不回收（只碰本人）
-        purge_inner(&mut state, "com.wasmnest.agent-hub");
-        assert_eq!(state.as_ref().unwrap().owner, "com.wasmnest.bedcode");
-        // 属主 purge：回收
-        purge_inner(&mut state, "com.wasmnest.bedcode");
-        assert!(state.is_none());
-        // 无中心时 purge 幂等
-        purge_inner(&mut state, "com.wasmnest.bedcode");
-        assert!(state.is_none());
-    }
-
-    /// K2/K3：裁决面在无中心时必须可判 fail-closed（`center()` 返回 None，
-    /// 由 `enforce_connection_policy` 转为 `no auth center registered` 拒绝）
-    #[test]
-    fn test_no_center_is_none() {
-        let state: Option<AuthCenterEntry> = None;
-        assert!(state.is_none(), "无中心 → center()=None → 裁决面据此拒绝");
-    }
-}
+#[path = "../tests/host_api/auth_center/tests.rs"]
+mod tests;

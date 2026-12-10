@@ -10,15 +10,12 @@
 
 pub mod config;
 pub mod opener;
-// `wsl` 已随 host-platform-desktop WIT impl 迁宿主（批次 06 / v36 交集切片）：
+// `wsl` 已随 host-platform-desktop WIT impl 迁宿主（v36 交集切片）：
 // WSL 发行版列举是桌面平台语义（host-platform.wsl-distros 的支撑），不属双端
 // 一致的核心机制面。宿主落点 = `src-tauri/src/system/wsl.rs`。
 
 pub use config::AppConfig;
 
-// 与 lib 侧 `system/{constants,error,error_boundary}.rs` 同源：真源在
-// wasmnest-base，本 crate 内部经 `crate::system::*` 引用（wasm_core 整核
-// 内大量 `crate::system::error::…` / `crate::system::constants::…`），故在此
-// 复导出**整个模块**保持路径逐字一致（`crate::system::error::X` 形态）。lib 侧
-// 同名模块是纯 `pub use` 垫片。
-pub use wasmnest_base::{constants, error, error_boundary};
+// `constants` / `error` / `error_boundary` 的真源是 `wasmnest-base`，本 crate
+// 内部与宿主一律直引 `wasmnest_base::{constants,error,error_boundary}`——不再经
+// `crate::system::*` 做路径兼容再导出（同一类型只保留一条路径）。
