@@ -21,7 +21,9 @@ package wasmnest:clipboard@0.0.1;
 //
 // - 桌面：`clipboard:read` / `clipboard:write`（fail-closed，未声明即拒——
 //   剪贴板是用户隐私面，跨应用数据泄露风险高）；
-// - 移动：同桌面（双端同一口径，与 `host-clipboard` 共享契约对齐）。
+// - 移动：**不支持本域**（移动是客户端形态，没有 clipboard cap）。共享产物
+//   若引用 `host-clipboard`，由移动 `desktop-compat` 桩闭合 import；桩是
+//   fail-visible 的（真实调用点名 `unsupported on mobile`），不是移动端实现。
 //
 // 门在各端函数实现内（正确性由 Rust 端仲裁），契约面只描述签名。
 // ======================================================================

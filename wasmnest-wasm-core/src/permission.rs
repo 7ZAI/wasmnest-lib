@@ -47,6 +47,15 @@ pub const PERMISSION_UI_PAGE_TOOLBAR: &str = "ui:pageToolbar";
 /// 设置分组贡献（纯前端贡献面，无 WASM 宿主函数对应）：`ui.registerSettingsSection`
 pub const PERMISSION_UI_SETTINGS: &str = "ui:settings";
 pub const PERMISSION_UI_INPUT: &str = "ui:input";
+/// 移动端动态路由：注册 / 跳转插件路由页（移动宿主 `addRoute` / `removeRoute`）
+///
+/// **移动端专属词汇**：桌面宿主没有对应 API，本常量进入词汇真源只为双端并集
+/// 与端 SDK 一致的约束；`PERMISSION_API_MAP` 不登记（无核心 WIT API）。
+pub const PERMISSION_UI_ROUTE: &str = "ui:route";
+/// 移动端返回键接管（移动宿主 `ui.onBackPressed`）
+///
+/// **移动端专属词汇**：桌面无对应 API，同 [`PERMISSION_UI_ROUTE`] 口径。
+pub const PERMISSION_UI_BACK: &str = "ui:back";
 /// 文件处理器贡献（纯前端贡献面）：`ui.registerFileHandler`
 pub const PERMISSION_UI_FILE_HANDLER: &str = "ui:fileHandler";
 pub const PERMISSION_NETWORK_HTTP: &str = "network:http";
@@ -76,6 +85,13 @@ pub const PERMISSION_FS_WRITE: &str = "fs:write";
 /// 声明即信任「本插件会调起系统文件选择器」这一行为面；不代表任意路径读写
 /// （那仍是 `fs:read` / `fs:write` 的门）。
 pub const PERMISSION_FS_PICK: &str = "fs:pick";
+/// 用系统查看器打开本地文件 / 定位文件（移动宿主 `system.openFile` /
+/// `system.revealInDir`）
+///
+/// **移动端专属词汇**：桌面宿主没有对应 API（桌面侧打开本地文件走
+/// `fs:read` 域），本常量进入词汇真源只为双端并集约束；`PERMISSION_API_MAP`
+/// 不登记。
+pub const PERMISSION_SYSTEM_OPEN: &str = "system:open";
 pub const PERMISSION_BROADCAST: &str = "broadcast";
 /// 定时器：注册宿主周期回调（到点调用插件 command）
 pub const PERMISSION_TIMER: &str = "timer:schedule";
@@ -243,6 +259,8 @@ pub const PERMISSION_VOCABULARY: &[(&str, &str)] = &[
     ),
     (stringify!(PERMISSION_UI_SETTINGS), PERMISSION_UI_SETTINGS),
     (stringify!(PERMISSION_UI_INPUT), PERMISSION_UI_INPUT),
+    (stringify!(PERMISSION_UI_ROUTE), PERMISSION_UI_ROUTE),
+    (stringify!(PERMISSION_UI_BACK), PERMISSION_UI_BACK),
     (
         stringify!(PERMISSION_UI_FILE_HANDLER),
         PERMISSION_UI_FILE_HANDLER,
@@ -256,6 +274,7 @@ pub const PERMISSION_VOCABULARY: &[(&str, &str)] = &[
     (stringify!(PERMISSION_FS_READ), PERMISSION_FS_READ),
     (stringify!(PERMISSION_FS_WRITE), PERMISSION_FS_WRITE),
     (stringify!(PERMISSION_FS_PICK), PERMISSION_FS_PICK),
+    (stringify!(PERMISSION_SYSTEM_OPEN), PERMISSION_SYSTEM_OPEN),
     (stringify!(PERMISSION_BROADCAST), PERMISSION_BROADCAST),
     (stringify!(PERMISSION_TIMER), PERMISSION_TIMER),
     (stringify!(PERMISSION_PROCESS), PERMISSION_PROCESS),
@@ -318,6 +337,17 @@ const fn valid_permissions() -> [&'static str; PERMISSION_VOCABULARY.len()] {
 }
 
 pub static VALID_PERMISSIONS: &[&str] = &valid_permissions();
+
+/// 端专属权限登记表：`(权限串, 端标识)`
+///
+/// 与 [`VALID_PERMISSIONS`] 的并集口径配套：词汇真源是**双端并集**，端 SDK
+/// 只维护自己的端 API 映射；本表把「一端有、另一端无对应 API」的词汇显式
+/// 登记出来，供生成物注释与跨端锁区分，避免把端专属位误当交集能力。
+pub static END_SPECIFIC_PERMISSIONS: &[(&str, &str)] = &[
+    (PERMISSION_UI_ROUTE, "mobile"),
+    (PERMISSION_UI_BACK, "mobile"),
+    (PERMISSION_SYSTEM_OPEN, "mobile"),
+];
 
 /// 权限到 API 方法的映射
 ///
@@ -657,3 +687,26 @@ pub fn check_retired_permissions(plugin_id: &str, permissions: &[String]) -> Res
 #[cfg(test)]
 #[path = "tests/permission/retired_permissions_tests.rs"]
 mod retired_permissions_tests;
+#[cfg(test)]
+mod end_specific_permissions_tests {
+    use super::*;
+
+    /// 端专属表必须与词汇真源 / API map 口径自洽：每项已定义、端标识合法、
+    /// 不重复，且不冒充核心 WIT API（无 `PERMISSION_API_MAP` 条目）。
+    #[test]
+    fn entries_are_defined_and_end_scoped() {
+        let mut seen = std::collections::HashSet::new();
+        for &(permission, end) in END_SPECIFIC_PERMISSIONS {
+            assert!(
+                VALID_PERMISSIONS.contains(&permission),
+                "端专属表含未定义权限：{permission}"
+            );
+            assert!(matches!(end, "desktop" | "mobile"), "端标识非法：{end}");
+            assert!(seen.insert(permission), "端专属权限重复登记：{permission}");
+            assert!(
+                !PERMISSION_API_MAP.iter().any(|(p, _)| *p == permission),
+                "端专属权限不得映射核心 WIT API：{permission}"
+            );
+        }
+    }
+}
