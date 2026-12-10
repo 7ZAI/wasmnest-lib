@@ -89,8 +89,16 @@ const FORBIDDEN_DEPS: &[&str] = &[
     "inventory",
 ];
 
-/// 内部 crate 的命名前缀（生产与 dev 段都不得出现）
+/// 内部 crate 的命名前缀（生产与 dev 段都不得出现，共享基础层除外）
 const INTERNAL_CRATE_PREFIX: &str = "wasmnest";
+
+/// 允许出现在生产依赖里的内部 crate（**共享基础层叶子**）
+///
+/// `wasmnest-base` 只持错误信封 / 常量 / 中立端口 traits，自身零内部依赖——
+/// 依赖它不会把本 crate 绑到某宿主实现；WS 连接上限 / 超时 / 消息上限的真源
+/// 住在它的 `constants`，双端客户端必须读同一值。其余 `wasmnest*` crate
+/// （wasm-core / host-kit / 各宿主能力域）仍禁止。
+const ALLOWED_INTERNAL_DEPS: &[&str] = &["wasmnest-base"];
 
 /// crate 根下禁止存在的可编译对外测试面（cargo 自动发现即编译成独立测试二进制）
 const FORBIDDEN_CRATE_TEST_DIRS: &[&str] = &["tests", "benches", "examples"];
@@ -584,9 +592,11 @@ fn production_manifest_has_no_internal_or_platform_dependencies() {
 
     for dep in &prod_deps {
         assert!(
-            !dep.starts_with(INTERNAL_CRATE_PREFIX),
-            "生产依赖出现内部 crate `{dep}` —— 通用能力 crate 一旦依赖任何 `wasmnest*`，\
-             就退化成某宿主的实现（换宿主即编译失败）。内部 crate 只允许出现在**适配层**"
+            !dep.starts_with(INTERNAL_CRATE_PREFIX)
+                || ALLOWED_INTERNAL_DEPS.contains(&dep.as_str()),
+            "生产依赖出现内部 crate `{dep}` —— 通用能力 crate 一旦依赖宿主实现类内部 crate，\
+             就退化成某宿主的实现（换宿主即编译失败）。共享基础层 `wasmnest-base` 是唯一例外；\
+             其余内部 crate 只允许出现在**适配层**"
         );
         assert!(
             !FORBIDDEN_DEPS.contains(&dep.as_str()),

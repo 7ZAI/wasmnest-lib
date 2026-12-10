@@ -32,12 +32,12 @@
 //! 无 actix 的 engine 面拆分留待后续工作。副本与桌面 SDK 原版
 //! 逐字一致由测试仓漂移锁 `wasmnest-test/cross-end-tests/tests/wire_drift_locks.rs` 钉死（漂移即红）。
 //!
-//! **插件绑定层**：[`plugin_binding`] 是本 crate 的
-//! `host-websocket` 能力域——客户端域 WIT 接线（契约真源
-//! `wasmnest-ws-client-engine/wit/ws.wit`）＋服务端/客户端引擎域函数，
-//! 经 [`wasmnest_host_kit`] 的能力模块注册表自动装配（服务端 `host-websocket-server`
-//! 的声明与 Host impl 已归桌面宿主 `plugin/ws.rs`）。宿主侧只剩一个
-//! 端口 adapter 与一次开机装配调用，不再有该域的逐接口接线。
+//! **插件绑定层**：[`plugin_binding`] 只保留 `host-websocket` 服务端域引擎 API
+//! （端点注册 / 帧投递 / 属主回收）与桌面端口装配面（`ports_for` / 生命周期钩子）。
+//! 客户端域机制与 WIT `host-websocket` 接线已迁 `wasmnest-ws-client-engine` + 宿主
+//! 装配面：本 crate 不再 `bindgen!`、不再实现客户端 `Host` 或自报客户端模块，
+//! 宿主负责模块自报与 linker 注册。服务端 `host-websocket-server` 的声明与
+//! `Host` impl 仍归桌面宿主 `plugin/ws.rs`。
 
 pub mod channel;
 pub mod conn;

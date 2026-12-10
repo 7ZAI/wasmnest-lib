@@ -65,6 +65,19 @@ pub const WS_FRAME_HEADER_LEN: usize = 3;
 // 以上三个常量与移动 SDK `host/ws.rs` 同形（漂移锁行级比对；SDK 侧另有
 // `parse_ws_frame` / `WsIncomingFrame` 解析面——那是插件消费面，不随引擎抽根）。
 
+/// 构造宿主 → 插件的入站帧信封（`kind(1) + handle 长度 u16 BE(2) + handle + payload`）
+///
+/// 形状与移动 SDK `parse_ws_frame` 配对；端口默认投递（属主私有二进制 topic）
+/// 与插件消费面共用同一份字节布局，任一侧手拼即漂移。
+pub fn frame_envelope(kind: u8, handle: &str, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(WS_FRAME_HEADER_LEN + handle.len() + payload.len());
+    out.push(kind);
+    out.extend_from_slice(&(handle.len() as u16).to_be_bytes());
+    out.extend_from_slice(handle.as_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
 // ==================== 权限字面量 ====================
 
 /// 出站连接权限位（fail-closed：未在 manifest 声明即拒）

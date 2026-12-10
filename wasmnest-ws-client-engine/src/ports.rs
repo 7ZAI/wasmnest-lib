@@ -118,13 +118,46 @@ pub trait WsClientPorts: Send + Sync + 'static {
 
     /// 向**已拼好的完整 topic** 投递 JSON 状态事件
     ///
-    /// topic 由本 crate 用 [`crate::wire::ws_event_topic`] 拼好（属主私有命名空间：
-    /// `<plugin-id>:ws:<event>`）——那是纯字符串逻辑，留在能力域侧；宿主只负责
+    /// topic 由 [`Self::event_topic`] 拼好（属主私有命名空间）；宿主只负责
     /// 「往这个 topic 上发」并做总线的订阅方隔离。
     fn publish(&self, topic: &str, payload: serde_json::Value);
 
+    /// 生成属主私有状态事件 topic
+    ///
+    /// **默认 = 引擎自持 wire**（`<plugin-id>:ws:<event>`，移动 SDK 形状）。
+    /// 宿主的总线命名空间与 SDK 形状不一致时覆写（桌面 SDK 的私有命名空间是
+    /// `<owner>::ws:<event>`）——topic 形状是宿主总线契约，不是引擎机制。
+    fn event_topic(&self, plugin_id: &str, event: &str) -> String {
+        crate::wire::ws_event_topic(event, plugin_id)
+    }
+
+    /// 生成属主私有入站帧 topic
+    ///
+    /// 默认 = 引擎自持 wire；宿主总线命名空间不一致时覆写（与 [`Self::event_topic`] 同源）。
+    fn message_topic(&self, plugin_id: &str) -> String {
+        crate::wire::ws_message_topic(plugin_id)
+    }
+
     /// 向**已拼好的完整 topic** 投递二进制帧信封（零 JSON 编解码）
     fn publish_binary(&self, topic: &str, payload: Vec<u8>);
+
+    /// 投递一条入站帧（属主私有的**事件面**，不是总线 topic）
+    ///
+    /// 默认 = 总线二进制 topic + 帧信封（移动 SDK 的 `subscribe-binary` 消费面，
+    /// 含 [`crate::wire::frame_envelope`] 字节布局）。桌面 SDK 的消费面是
+    /// `events-ws` 导出回调（不经总线），宿主覆写本方法直接定向投递给插件实例；
+    /// 未导出时的降级语义（丢弃 + 计数）由宿主实现复用既有 dispatcher。
+    fn deliver_frame(&self, plugin_id: &str, handle: &str, kind: &str, payload: Vec<u8>) {
+        let kind = if kind == "binary" {
+            crate::wire::WS_FRAME_KIND_BINARY
+        } else {
+            crate::wire::WS_FRAME_KIND_TEXT
+        };
+        self.publish_binary(
+            &self.message_topic(plugin_id),
+            crate::wire::frame_envelope(kind, handle, &payload),
+        );
+    }
 
     /// 在**宿主运行时**上派生后台任务，返回可取消句柄
     ///

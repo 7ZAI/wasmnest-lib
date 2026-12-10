@@ -29,6 +29,10 @@ async fn health_check() -> HttpResponse {
     HttpResponse::Ok().json(json!({
         "status": "ok",
         "port": status_info.port,
+        // 运行态 WS 面端口（与 HTTP 面各自监听；局域网直连的客户端必须用本
+        // 字段建 WS 连接，不能假设与 HTTP 同端口）。隧道 `kind=http` 的单入口
+        // 场景由客户端按入口端口回退；本字段始终是桌面实际绑定的 WS 端口。
+        "wsPort": status_info.ws_port,
         "uptime_secs": status_info.uptime_secs,
         // 链路加密过滤器是否在链上（2026-11-04）：移动端据此决定是否为**应用发起**
         // 的 HTTP 加信封。对端全 off 时链上没有过滤器，加信封只会被 fail-visible

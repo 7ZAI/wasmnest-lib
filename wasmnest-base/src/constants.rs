@@ -87,6 +87,12 @@ pub const TXT_KEY_VERSION: &str = "version";
 /// 冲突改名与移动端发现缓存同名覆盖；设备显示名仍取 `device_name`，不受影响。
 pub const TXT_KEY_INSTANCE_ID: &str = "instance_id";
 
+/// TXT Record key：WS 面监听端口
+///
+/// 键名与 `/api/health` 的 `wsPort` 一致。桌面双端口形态下 WS 面端口与 HTTP
+/// 面不同，发现端据此建 WS 连接；旧对端不广播本键 = 未发现（不猜端口）。
+pub const TXT_KEY_WS_PORT: &str = "wsPort";
+
 /// 无法获取主机名时的默认值
 pub const DEFAULT_HOSTNAME: &str = "Desktop";
 

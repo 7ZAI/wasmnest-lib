@@ -2,6 +2,7 @@
 
 use super::scaffold::*;
 use super::*;
+use crate::plugin_binding::ports::FrameDispatch;
 use wasmnest_base::constants::PLUGIN_WS_MAX_ENDPOINTS_PER_PLUGIN;
 
 #[tokio::test]
@@ -468,4 +469,19 @@ async fn ws_upgrade_negotiates_session_and_roundtrips_frames() {
     let _ = server_thread.join();
     drop_endpoint(&endpoint.endpoint_id);
     link_crypto::remove_app_policy(&plugin);
+}
+/// 未导出 `events-ws` 的服务端入站帧走统一降级：丢弃 + 计数，且不发布状态事件。
+#[tokio::test]
+async fn endpoint_frame_without_export_is_dropped_and_counted() {
+    let plugin = test_plugin("ep-drop");
+    let fake = FakePorts::with(&[(&plugin, PERMISSION_WS_SERVER)]);
+    fake.set_dispatch_result(FrameDispatch::NotExported);
+    let ports: Arc<dyn WsPorts> = fake.clone();
+
+    wasmnest_base::ws_frame::clear(&plugin);
+    deliver_endpoint_frame(&ports, &plugin, "wse-drop", "client-1", "text", b"hello".to_vec()).await;
+
+    assert_eq!(dropped_frame_count(&plugin), 1, "未导出必须计数");
+    assert!(fake.published().is_empty(), "帧投递不得发布状态事件");
+    wasmnest_base::ws_frame::clear(&plugin);
 }

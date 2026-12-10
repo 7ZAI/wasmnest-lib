@@ -43,10 +43,7 @@ use tokio_tungstenite::tungstenite::protocol::{
 };
 
 use crate::ports::{WsClientPorts, WsFrameCrypto, WsTask};
-use crate::wire::{
-    ws_event_topic, ws_message_topic, WS_CLOSE, WS_ERROR, WS_FRAME_HEADER_LEN,
-    WS_FRAME_KIND_BINARY, WS_FRAME_KIND_TEXT, WS_OPEN, WS_RECONNECT_SCHEDULED,
-};
+use crate::wire::{WS_CLOSE, WS_ERROR, WS_OPEN, WS_RECONNECT_SCHEDULED};
 
 /// 握手请求类型别名（tungstenite 全路径太长，签名里用别名）
 type HandshakeRequest = tokio_tungstenite::tungstenite::handshake::client::Request;
@@ -61,6 +58,11 @@ type WsSource = futures_util::stream::SplitStream<WsStream>;
 
 // ==================== 常量（引擎参数，插件不可调） ====================
 
+use wasmnest_base::constants::{
+    PLUGIN_WS_CONNECT_TIMEOUT_SECS, PLUGIN_WS_MAX_CONNS_PER_PLUGIN, PLUGIN_WS_MAX_MESSAGE_BYTES,
+    PLUGIN_WS_SEND_QUEUE_CAPACITY,
+};
+
 /// 连接状态：open（握手完成且未关闭）
 const STATE_OPEN: u8 = 1;
 /// 连接状态：已关闭
@@ -68,19 +70,19 @@ const STATE_CLOSED: u8 = 2;
 
 /// 单插件并发连接数上限（超限时 [`connect`] 直接 `Err`，无任何副作用）
 ///
-/// **跨端已知差异（待裁决）**：桌面 `host-websocket` 客户端域消费
-/// `wasmnest_base::constants::PLUGIN_WS_MAX_CONNS_PER_PLUGIN = 32`，本引擎
-/// （移动端）/ 同一 `host-websocket` 契约取 8。两侧不是同一份实现，差异未在契约
-/// 层登记；收紧或对齐需产品裁决（见 2026-11-09 审核 ws-client #1）。
-const MAX_CONNS_PER_PLUGIN: usize = 8;
+/// 真源 = [`wasmnest_base::constants::PLUGIN_WS_MAX_CONNS_PER_PLUGIN`]：桌面与移动
+/// 读同一值（同一机制不再各持一份私有常量）。
+const MAX_CONNS_PER_PLUGIN: usize = PLUGIN_WS_MAX_CONNS_PER_PLUGIN;
 /// 单连接发送队列容量（满则 `send_*` 报 `ws send queue full`，不阻塞实例）
-const SEND_QUEUE_CAPACITY: usize = 64;
+const SEND_QUEUE_CAPACITY: usize = PLUGIN_WS_SEND_QUEUE_CAPACITY;
 /// 握手超时上限（秒）。**上限即默认值**：插件传更大的值被截断到此处——host fn 是
 /// 同步上下文，握手期阻塞整个插件实例，不允许长挂
-const CONNECT_TIMEOUT_SECS: u64 = 5;
-/// 单帧字节缺省上限（插件可经 `max-message-bytes` 调小）
-const MAX_MESSAGE_BYTES_DEFAULT: usize = 8 * 1024 * 1024;
-/// 单帧字节硬顶（插件不能把宿主内存上限当自己的帧上限用）
+const CONNECT_TIMEOUT_SECS: u64 = PLUGIN_WS_CONNECT_TIMEOUT_SECS;
+/// 单帧字节缺省上限（真源 = base；插件可经 `max-message-bytes` 调小或调大，
+/// 硬顶见 [`MAX_MESSAGE_BYTES_CAP`]）
+const MAX_MESSAGE_BYTES_DEFAULT: usize = PLUGIN_WS_MAX_MESSAGE_BYTES;
+/// 单帧字节硬顶（插件不能把宿主内存上限当自己的帧上限用；超过即配置错误，
+/// 握手前显性拒绝而不是静默截断）
 const MAX_MESSAGE_BYTES_CAP: usize = 16 * 1024 * 1024;
 /// 单帧字节下限：低于此值的配置会让所有帧被拒，属配置错误而非运行期流量
 const MAX_MESSAGE_BYTES_MIN: usize = 1024;
@@ -317,12 +319,19 @@ fn validate_config(config: &ConnectConfig) -> Result<(), String> {
     if url.is_empty() {
         return Err("ws connect: url must not be empty".to_string());
     }
-    // 移动端本期仅 ws://（端差异：桌面端在开启 client-wss 后支持 wss://）。
-    // 显式拒绝而非让握手失败掩盖真实原因；逻辑不变。
-    if !url.starts_with("ws://") {
+    // 默认形态（移动 / 无 TLS 宿主）只接受 ws://；桌面宿主显式开 `client-wss`
+    // 后接受 wss://（系统根证书）。显式拒绝而非让握手失败掩盖真实原因。
+    #[cfg(feature = "client-wss")]
+    let scheme_ok = url.starts_with("ws://") || url.starts_with("wss://");
+    #[cfg(not(feature = "client-wss"))]
+    let scheme_ok = url.starts_with("ws://");
+    if !scheme_ok {
+        #[cfg(feature = "client-wss")]
+        let hint = "expected ws:// or wss://";
+        #[cfg(not(feature = "client-wss"))]
+        let hint = "only ws:// is available on this host (wss:// requires the client-wss feature)";
         return Err(format!(
-            "ws connect: url scheme not supported ({url}); only ws:// is available on mobile \
-             (wss:// needs CA/custom-cert configuration, not implemented yet)"
+            "ws connect: url scheme not supported ({url}); {hint}"
         ));
     }
     if let Some(limit) = config.max_message_bytes {
@@ -332,8 +341,23 @@ fn validate_config(config: &ConnectConfig) -> Result<(), String> {
                  smaller limits would reject every frame"
             ));
         }
+        if limit > MAX_MESSAGE_BYTES_CAP {
+            return Err(format!(
+                "ws connect: max-message-bytes must be <= {MAX_MESSAGE_BYTES_CAP} (got {limit}); \
+                 the host hard cap cannot be raised per plugin"
+            ));
+        }
     }
     Ok(())
+}
+
+/// 单帧字节有效上限：缺省取 base 兜底值，插件可调小或调大，硬顶
+/// [`MAX_MESSAGE_BYTES_CAP`]
+fn message_limit(config: &ConnectConfig) -> usize {
+    config
+        .max_message_bytes
+        .unwrap_or(MAX_MESSAGE_BYTES_DEFAULT)
+        .clamp(MAX_MESSAGE_BYTES_MIN, MAX_MESSAGE_BYTES_CAP)
 }
 
 /// 建连执行体（握手 → 读写任务 → 条目登记 → open 事件）
@@ -376,9 +400,7 @@ fn spawn_connection(
             .connect_timeout_secs
             .unwrap_or(CONNECT_TIMEOUT_SECS)
             .clamp(1, CONNECT_TIMEOUT_SECS);
-        let limit = MAX_MESSAGE_BYTES_DEFAULT
-            .min(config.max_message_bytes.unwrap_or(usize::MAX))
-            .clamp(MAX_MESSAGE_BYTES_MIN, MAX_MESSAGE_BYTES_CAP);
+        let limit = message_limit(&config);
         let ws_config = WebSocketConfig {
             max_message_size: Some(limit),
             max_frame_size: Some(limit),
@@ -511,7 +533,7 @@ fn spawn_connection(
         if let Some(protocol) = protocol {
             payload["protocol"] = serde_json::Value::String(protocol);
         }
-        ports.publish(&ws_event_topic(WS_OPEN, owner), payload);
+        ports.publish(&ports.event_topic(owner, WS_OPEN), payload);
         tracing::info!(plugin_id = %owner, handle = %handle, "ws client connection opened");
         Ok(handle)
     })
@@ -941,13 +963,7 @@ async fn run_reader(
             Ok(Message::Text(text)) => {
                 last_activity_ms.store(now_millis(), Ordering::SeqCst);
                 match open_text(&crypto, text) {
-                    Ok(plain) => publish_frame(
-                        &ports,
-                        &owner,
-                        WS_FRAME_KIND_TEXT,
-                        &handle,
-                        plain.as_bytes(),
-                    ),
+                    Ok(plain) => publish_frame(&ports, &owner, "text", &handle, plain.as_bytes()),
                     Err(error) => {
                         tracing::warn!(
                             plugin_id = %owner,
@@ -956,7 +972,7 @@ async fn run_reader(
                             "ws inbound frame decryption failed, closing"
                         );
                         ports.publish(
-                            &ws_event_topic(WS_ERROR, &owner),
+                            &ports.event_topic(&owner, WS_ERROR),
                             serde_json::json!({
                                 "handle": handle.clone(),
                                 "message": format!("link crypto open failed: {error}"),
@@ -969,9 +985,7 @@ async fn run_reader(
             Ok(Message::Binary(payload)) => {
                 last_activity_ms.store(now_millis(), Ordering::SeqCst);
                 match open_binary(&crypto, payload) {
-                    Ok(plain) => {
-                        publish_frame(&ports, &owner, WS_FRAME_KIND_BINARY, &handle, &plain)
-                    }
+                    Ok(plain) => publish_frame(&ports, &owner, "binary", &handle, &plain),
                     Err(error) => {
                         tracing::warn!(
                             plugin_id = %owner,
@@ -980,7 +994,7 @@ async fn run_reader(
                             "ws inbound frame decryption failed, closing"
                         );
                         ports.publish(
-                            &ws_event_topic(WS_ERROR, &owner),
+                            &ports.event_topic(&owner, WS_ERROR),
                             serde_json::json!({
                                 "handle": handle.clone(),
                                 "message": format!("link crypto open failed: {error}"),
@@ -1015,7 +1029,7 @@ async fn run_reader(
             }
             Err(e) => {
                 ports.publish(
-                    &ws_event_topic(WS_ERROR, &owner),
+                    &ports.event_topic(&owner, WS_ERROR),
                     serde_json::json!({ "handle": handle, "message": e.to_string() }),
                 );
                 break;
@@ -1105,7 +1119,9 @@ async fn run_reconnect(session: Arc<ReconnectSession>) {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         session.ports.publish(
-            &ws_event_topic(WS_RECONNECT_SCHEDULED, &session.owner),
+            &session
+                .ports
+                .event_topic(&session.owner, WS_RECONNECT_SCHEDULED),
             serde_json::json!({
                 "handle": last_handle,
                 "retryInMs": u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
@@ -1180,7 +1196,7 @@ fn report_close(
     if !reason.is_empty() {
         payload["reason"] = serde_json::Value::String(reason.to_string());
     }
-    ports.publish(&ws_event_topic(WS_CLOSE, owner), payload);
+    ports.publish(&ports.event_topic(owner, WS_CLOSE), payload);
     tracing::info!(plugin_id = %owner, handle = %handle, was_clean, "ws client connection closed");
 }
 
@@ -1193,24 +1209,11 @@ fn report_close(
 fn publish_frame(
     ports: &Arc<dyn WsClientPorts>,
     owner: &str,
-    kind: u8,
+    kind: &str,
     handle: &str,
     payload: &[u8],
 ) {
-    ports.publish_binary(
-        &ws_message_topic(owner),
-        frame_envelope(kind, handle, payload),
-    );
-}
-
-/// 帧信封字节（与插件 SDK `parse_ws_frame` 配对，形状变更须两端同批）
-fn frame_envelope(kind: u8, handle: &str, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(WS_FRAME_HEADER_LEN + handle.len() + payload.len());
-    out.push(kind);
-    out.extend_from_slice(&(handle.len() as u16).to_be_bytes());
-    out.extend_from_slice(handle.as_bytes());
-    out.extend_from_slice(payload);
-    out
+    ports.deliver_frame(owner, handle, kind, payload.to_vec());
 }
 
 #[cfg(test)]
