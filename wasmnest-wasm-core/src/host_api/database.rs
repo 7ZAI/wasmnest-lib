@@ -1,4 +1,4 @@
-//! `host-plugin-database` 能力域 **adapter**（实现层在共享核，批次 3）
+//! `host-plugin-database` 能力域 **adapter**（实现层在共享核）
 //!
 //! **2026-10-09 双端机制决策（用户指令）**：主库由 wasm-core 管理，**不给任何
 //! wasm-app / 插件直接调用的方法**——`host-database`（主库）接口自双端 WIT 面
@@ -157,4 +157,5 @@ pub fn plugin_db_execute_batch(
 }
 
 #[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
+#[path = "../tests/host_api/database/tests.rs"]
 mod tests;

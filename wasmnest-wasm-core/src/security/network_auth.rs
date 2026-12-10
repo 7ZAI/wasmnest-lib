@@ -455,7 +455,7 @@ impl NetworkAuthChecker {
             // 记录粒度 = 本次归一化 origin（询问粒度就是 origin，落更细的 path
             // 等于替用户收紧/放大到另一套粒度上；整站记录与「允许本 origin」同形）
             Tier::AutoAllow => {
-                // 落账是档位的义务（S-11）：档位标志把义务钉在类型上，
+                // 落账是档位的义务：档位标志把义务钉在类型上，
                 // 删除落账会让此处断言（debug 测试构建）与行为测试同时转红
                 debug_assert!(
                     strategy.step.must_land_auto_allow(),
@@ -906,7 +906,7 @@ impl NetworkAuthChecker {
         // 策略层：与弹窗面同一个 `read_strategy`（档位语义不分面）
         let strategy = self.read_strategy(plugin_id).await;
         if matches!(strategy.step.tier(), Tier::AutoAllow) {
-            // 留痕与弹窗面同点：档位语义是「不问」，留痕是它的义务（S-11）
+            // 留痕与弹窗面同点：档位语义是「不问」，留痕是它的义务
             debug_assert!(
                 strategy.step.must_land_auto_allow(),
                 "AutoAllow 档位字段丢失审计义务（S-11）"
@@ -1199,14 +1199,14 @@ impl NetworkAuthChecker {
                     return NetworkDecision::Deny;
                 };
                 let payload = serde_json::json!({
-                    "requestId": request_id,
-                    "pluginId": plugin_id,
-                    "origin": target.origin,
-                    // 「允许」会不会落成授权记录（= 弹出时档位是否读记录）。
-                    // 前端据此换文案：说「以后不再询问」而在「总是询问」档下实际不记，
-                    // 就是在骗用户（弹窗解释与实际行为必须同源）
-                    "remembers": lands_allow_record,
-                });
+                                   "requestId": request_id,
+                                   "pluginId": plugin_id,
+                                   "origin": target.origin,
+                // 「允许」会不会落成授权记录（= 弹出时档位是否读记录）。
+                // 前端据此换文案：说「以后不再询问」而在「总是询问」档下实际不记，
+                // 就是在骗用户（弹窗解释与实际行为必须同源）
+                                   "remembers": lands_allow_record,
+                               });
                 if let Err(e) = emit(NETWORK_AUTH_REQUEST_EVENT, payload) {
                     // 事件未送达前端：请求永远不会被应答，整批按拒绝（不留悬空条目）
                     tracing::error!(
@@ -1289,16 +1289,5 @@ impl NetworkAuthChecker {
 // 用例按功能拆至 `network_auth/tests/`（本内联模块的子模块路径由 rustc
 // 自动解析到该目录；模块树 `wasm_core::security::network_auth::tests::<文件>` 与内联形态等价，私有项可见性不受影响）。
 #[cfg(test)]
-mod tests {
-    use super::*;
-    mod batch;
-    mod decision_chain;
-    mod general;
-    mod no_prompt_task;
-    mod policy_tiers;
-    mod policy_tiers_boundaries;
-    mod prompt_channel;
-    mod prompt_channel_failures;
-    mod record_match;
-    mod scaffold;
-}
+#[path = "../tests/security/network_auth/tests.rs"]
+mod tests;

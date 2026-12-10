@@ -18,8 +18,8 @@
 //! - 并发对同一 `(owner, key)` 的更新不丢更新（读到的必是最近提交值）。
 //!
 //! 公开的 `PluginStorage::update<F: FnOnce>` 由调用方包装成 `FnMut` 一次性适配
-//! （`port_probe::kv_tests` 已用真实 SQLite 证明该形状可对象安全地承载，且回调只
-//! 执行一次），端口本身只认 `FnMut`。
+//! （`wasm-core` 的 `storage::tests::kv_port_contract` 已用真实 SQLite 与内存替身
+//! 证明该形状可对象安全地承载，且回调只执行一次），端口本身只认 `FnMut`。
 //!
 //! ## 属主隔离
 //!

@@ -25,7 +25,7 @@
 //! （见本文 [`forward_mdns_browse`] 一族的再导出）。HTTP 任务执行器已迁宿主
 //! （`src-tauri/src/plugin/http.rs`），本目录不再有 `http.rs` 模块。
 //!
-//! **v36 交集接口切片（批次 06）+ 2026-10-13 通知功能统一**：host-fs /
+//! **v36 交集接口切片+ 2026-10-13 通知功能统一**：host-fs /
 //! host-platform / host-events 各拆出桌面独有函数为新 interface（host-fs-desktop /
 //! host-platform-desktop / abi-form），其 **WIT impl 落宿主**
 //! `src-tauri/src/plugin/{fs,platform}.rs`（路径 B；abi-form 是 guest 导出，
@@ -59,7 +59,7 @@
 // 桌面与移动两端绑定归位后，各域 interface 的 `Host` impl 由各自
 // 宿主的 bindgen 绑定调用——桌面 `src-tauri/src/plugin/*.rs`，移动
 // `移动宿主 src-tauri/src/plugin/host_domains/`（域逻辑与 `Host` impl 同处）。
-// 内核侧唯一的绑定是 core 交集（`manager::runtime::core_binding`），本目录不重复。
+// 内核侧唯一的绑定是 core 交集（`runtime::core_binding`），本目录不重复。
 // 移动适配面：`ports`（端口词汇，双端常编译）。`http_engine` / `sql_guard` /
 // `bare_context` 三个 fork 垫片均已退役（执行本体上移能力域 crate / 零消费者 / 上下文合一）。**既定裁决**：`context`（双端唯一宿主上下文，原
 // `bare_context` 已并入超集删除）与 `ports`（统一上下文 `ports`/`fs_auth` 槽的
@@ -119,7 +119,7 @@ pub mod ports;
 /// 纯数据 + 纯函数，自桌面 SDK 收口上提）
 pub mod topics;
 // `sql_guard` 垫片（原 `validate_sql_table_prefix` / `extract_table_names` 的落点）
-// 已随迁移（单形态收口，M6）删除：主库收归（2026-10-09）后它只剩
+// 已随迁移（单形态收口）删除：主库收归（2026-10-09）后它只剩
 // `column_to_json` 的一条 re-export，且**两侧均无消费者**（域实现直连共享核
 // `wasmnest-host-api-core::database`）——留作垫片只会让「符号面在场」被误读为能力面。
 // 统一宿主上下文再导出：fork 面路径 `crate::host_api::WasmHostContext` 零改动
@@ -143,6 +143,7 @@ pub use ports::{
 // 门控放宽到「test 构建 + 任一装配 feature」：`test-support` 单开时该模块同样参与
 // 编译（`storage::tests` 是能力域路由用例，不依赖桌面装配），零 feature 形态则不编译。
 #[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
+#[path = "tests/host_api/sqlite_scaffold.rs"]
 pub(crate) mod sqlite_scaffold;
 
 // `test_seed_plugin_secret` 再导出已随 host-auth 域迁宿主退役：
@@ -161,11 +162,11 @@ pub(crate) mod sqlite_scaffold;
 /// 替换原先约 30 处重复的 check/log 三连。
 /// 签名收 `&dyn PermissionScope`（接口隔离）：域函数不再依赖上帝对象。
 ///
-/// `#[must_use]`（R-01）：裸 bool 返回值若被调用方忽略（忘记把 false 转 Err 就
+/// `#[must_use]`：裸 bool 返回值若被调用方忽略（忘记把 false 转 Err 就
 /// 继续执行宿主操作）会产生编译警告——「宿主 API 入口必须消费权限判定结果」
 /// 由编译器强制，而非靠 review 记得。
 ///
-/// 拒绝日志用 `warn!`（R-08）：策略性拒绝是**预期结果**而非系统错误——不受信任
+/// 拒绝日志用 `warn!`：策略性拒绝是**预期结果**而非系统错误——不受信任
 /// 插件反复探测若每探一次 error!，日志会被无限冲刷（log-DoS）；warn! 仍默认可见，
 /// 但语义与「影响功能的失败」区分开。
 ///
@@ -259,108 +260,5 @@ pub fn grant_permissions(ctx: &WasmHostContext, plugin_id: &str, perms: &[&str])
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::bus::MessageBus;
-    use crate::host_api::context::HostStorageParts;
-    use crate::permission::PermissionManager;
-    use crate::security::fs_auth::FsAuthChecker;
-    use crate::storage::PluginStorage;
-    use std::sync::Arc;
-    use wasmnest_host_api_core::plugin_db::UnavailablePluginDbFactory;
-    use wasmnest_host_api_core::settings::MemorySettingsStore;
-
-    /// 无头持久化装配面：内存 KV / 账本 / 设置项 + fail-visible 私有库工厂
-    pub(crate) fn memory_parts() -> HostStorageParts {
-        HostStorageParts {
-            storage: PluginStorage::test_storage(),
-            settings: Arc::new(MemorySettingsStore::default()),
-            secrets: Arc::new(wasmnest_host_api_core::secrets::MemorySecretsStore::default()),
-            plugin_db_factory: Arc::new(UnavailablePluginDbFactory),
-            plugin_db_root: Some(std::env::temp_dir()),
-            events: None,
-            prompts: None,
-            paths: Arc::new(crate::host_api::ports::UnimplementedHostPaths),
-        }
-    }
-
-    /// 构造全内存、无头（AppHandle=None）的宿主上下文
-    ///
-    /// 与 `test_support::setup_wasm_runtime` 等价，但不创建 WasmRuntime：
-    /// 测试只验证宿主能力实现本身，不加载 wasm 组件（免 wasmtime 依赖）
-    pub(crate) fn build_host_ctx() -> Arc<WasmHostContext> {
-        let parts = memory_parts();
-        let storage = parts.storage.clone();
-        let permission = Arc::new(PermissionManager::new());
-        let fs_auth = Arc::new(FsAuthChecker::new(storage, None, Vec::new()));
-        let message_bus = Arc::new(MessageBus::new());
-        Arc::new(WasmHostContext::new(
-            parts,
-            permission,
-            fs_auth,
-            message_bus,
-            crate::manager::capability::test_registry(),
-        ))
-    }
-
-    /// 构造**端口装配面**（`new_headless` → `new_with_ports`）的全内存无头上下文——
-    /// 移动宿主的 `PluginManager` 与无头夹具都走这条构造链
-    ///
-    /// 与 [`build_host_ctx`]（桌面装配面 `WasmHostContext::new`）**成对存在**：
-    /// 两个构造器必须注册同一批安全仲裁器——真机实证（2026-08 起的 mobile
-    /// fs 恒拒、2026-10-15 ai-chatbox SIGILL 崩溃链）就是漏了 `new_with_ports`
-    /// 一侧的注册；缺本夹具时那条路径在 wasm-core 自身测试里无人看守。
-    pub(crate) fn build_ports_host_ctx() -> Arc<WasmHostContext> {
-        let parts = memory_parts();
-        let storage = parts.storage.clone();
-        let fs_auth = Arc::new(FsAuthChecker::new(storage, None, Vec::new()));
-        let message_bus = Arc::new(MessageBus::new());
-        let status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(|_, _| {});
-        Arc::new(WasmHostContext::new_headless(
-            parts,
-            fs_auth,
-            message_bus,
-            status_reporter,
-        ))
-    }
-
-    // 权限词汇的跨仓漂移锁（真源 ↔ SDK 生成物 ↔ 宿主门禁落点）已随三仓拆分
-    // 迁测试仓：`wasmnest-test/cross-end-tests/tests/permission_vocabulary_lock.rs`。
-    // 原 `generated_vocabulary_know` 的单点断言（读平台 SDK 生成物）由该锁的
-    // 「全集合相等」整体覆盖，能力仓不再读平台文件。
-
-    // ==================== check_permission ====================
-
-    /// 已授权插件：校验通过
-    #[test]
-    fn check_permission_granted_returns_true() {
-        let ctx = build_host_ctx();
-        grant_permissions(&ctx, "p1", &[crate::permission::PERMISSION_STORAGE]);
-        assert!(check_permission(ctx.as_ref(), "p1", "storage", "host_test"));
-    }
-
-    /// 从未授权的插件：一律拒绝（grant 前 storage 也拿不到）
-    #[test]
-    fn check_permission_ungranted_plugin_rejected() {
-        let ctx = build_host_ctx();
-        assert!(!check_permission(
-            ctx.as_ref(),
-            "p1",
-            "storage",
-            "host_test"
-        ));
-    }
-
-    /// 授权了 A 权限但请求 B 权限：拒绝（权限粒度隔离）
-    #[test]
-    fn check_permission_wrong_permission_rejected() {
-        let ctx = build_host_ctx();
-        grant_permissions(&ctx, "p1", &[crate::permission::PERMISSION_STORAGE]);
-        assert!(!check_permission(
-            ctx.as_ref(),
-            "p1",
-            "fs:read",
-            "host_test"
-        ));
-    }
-}
+#[path = "tests/host_api/tests.rs"]
+pub(crate) mod tests;

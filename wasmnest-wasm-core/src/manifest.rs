@@ -108,7 +108,7 @@ pub struct PluginManifest {
     /// 单插件 Store 资源覆盖请求（core-config × core-security 仲裁）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_overrides: Option<ResourceOverrides>,
-    /// 单插件在册 `host-pty` 句柄数上限声明（会话引擎下沉 P1 / H1）
+    /// 单插件在册 `host-pty` 句柄数上限声明
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pty_quota: Option<usize>,
     /// 内嵌 worker 声明（worker 机制）
@@ -213,7 +213,7 @@ pub struct WorkerDecl {
 
 // ==================== 枚举词汇 ====================
 
-/// 插件产物形态（语言无关三形态，2026-10-26 语义重定义，wasmnest-apps#21）
+/// 插件产物形态（语言无关三形态，2026-10-26 语义重定义）
 ///
 /// 词汇只表达**形态**（是否携带 wasm 后端 / 前端产物），不表达后端语言——
 /// 形态是宿主与装配真正消费的判据（是否实例化 wasm、是否有页面产物），语言
@@ -672,7 +672,7 @@ fn default_settings_panel_order() -> i32 {
 /// 全局入口声明（`contributes.globalEntries` 条目）
 ///
 /// 壳在工具栏尾部 / 胶囊菜单平台项之前渲染入口；点击经 `openApp` 进全屏。
-/// 宿主不知道入口指向的应用是什么，只渲染声明过的通用入口（宿主薄壳红线 B1–B6）。
+/// 宿主不知道入口指向的应用是什么，只渲染声明过的通用入口（宿主薄壳红线）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalEntryContribution {
@@ -695,7 +695,7 @@ fn default_global_entry_order() -> i32 {
 
 /// 助手能力风险等级（应用声明；助手策略只能升不能降）
 ///
-/// 纯通用「应用能力描述」词汇——不含任何 AI / 人格 / 会话 / 模型语义（宿主薄壳红线 B1）。
+/// 纯通用「应用能力描述」词汇——不含任何 AI / 人格 / 会话 / 模型语义（宿主薄壳红线）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AssistantToolRisk {
@@ -1035,255 +1035,12 @@ pub struct SettingsContribution {
 
 // ==================== 测试（serde 形状漂移锁） ====================
 
-#[cfg(test)]
-mod name_i18n_tests {
-    //! 本地化展示名：wire 形状（camelCase / 缺省省略）+ 语言回退顺序
-    use super::*;
-
-    #[test]
-    fn name_i18n_wire_shape_and_roundtrip() {
-        let bare = PluginManifest {
-            id: "com.wasmnest.demo".to_string(),
-            name: "Demo".to_string(),
-            version: "1.0.0".to_string(),
-            ..Default::default()
-        };
-        assert!(
-            serde_json::to_value(&bare)
-                .unwrap()
-                .get("nameI18n")
-                .is_none(),
-            "未声明本地化名不得出现在 wire 形状里（旧 manifest 零迁移）"
-        );
-
-        let manifest: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "nameI18n": { "zh-CN": "示例", "en": "Demo" }
-            }"#,
-        )
-        .expect("带 nameI18n 的清单应可解析");
-        assert_eq!(manifest.name_i18n.len(), 2);
-
-        let value = serde_json::to_value(&manifest).unwrap();
-        assert_eq!(value["nameI18n"]["zh-CN"], "示例");
-        let roundtrip: PluginManifest = serde_json::from_value(value).unwrap();
-        assert_eq!(roundtrip.name_i18n, manifest.name_i18n);
-    }
-
-    #[test]
-    fn display_name_prefers_exact_then_language_then_fallback_locale_then_name() {
-        let manifest: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "nameI18n": { "zh-CN": "示例", "zh": "示例（通用）", "en": "Demo EN", "fr": "Démo" }
-            }"#,
-        )
-        .unwrap();
-
-        // 精确匹配优先于主语言
-        assert_eq!(manifest.display_name("zh-CN", "en"), "示例");
-        // 只有主语言时退到主语言
-        assert_eq!(manifest.display_name("zh-TW", "en"), "示例（通用）");
-        // 本语言没有 → 缺省语言（fallbackLocale）
-        assert_eq!(manifest.display_name("ja", "en"), "Demo EN");
-        // 大小写不敏感
-        assert_eq!(manifest.display_name("ZH-cn", "en"), "示例");
-        // `_` 与 `-` 等价（zh_CN ≡ zh-CN）
-        let underscored: PluginManifest = serde_json::from_str(
-            r#"{"id":"com.wasmnest.demo","name":"Demo","version":"1.0.0","platform":"both","nameI18n":{"zh_CN":"下划线"}}"#,
-        )
-        .unwrap();
-        assert_eq!(underscored.display_name("zh-CN", "en"), "下划线");
-        // 全都不匹配 → name
-        let bare: PluginManifest = serde_json::from_str(
-            r#"{"id":"com.wasmnest.demo","name":"Demo","version":"1.0.0","platform":"both"}"#,
-        )
-        .unwrap();
-        assert_eq!(bare.display_name("zh-CN", "zh-CN"), "Demo");
-    }
-
-    #[test]
-    fn blank_name_i18n_value_is_treated_as_absent() {
-        let manifest: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "nameI18n": { "zh-CN": "   ", "en": "Demo EN" }
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(manifest.display_name("zh-CN", "en"), "Demo EN");
-    }
-}
-
-#[cfg(test)]
-mod wire_shape_lock {
-    use super::*;
-
-    /// plugin.json 的 **wire 形状锁**（无 SDK 对照版）
-    ///
-    /// 原判据是「中性 manifest 序列化 == 桌面 SDK manifest 序列化」（双侧同形）。
-    /// 静态 Rust 插件面退役后（2026-12-04，issue #16）内核不再依赖端 SDK，
-    /// 对照物因此改为**形状不变量本身**：
-    /// - 键名一律 camelCase，出现任何 `snake_case` 键即红（改名 = 破坏 guest 面契约）；
-    /// - 契约必填键必须在场；
-    /// - opt-in 字段（`backgroundTransport`）缺省不得出现在 wire 形状里。
-    ///
-    /// 这些不变量与 SDK 侧逐字一致的要求仍由测试仓 wire 漂移锁
-    /// （`wasmnest-test/cross-end-tests/tests/wire_drift_locks.rs`）对副本侧钉住。
-    #[test]
-    fn neutral_manifest_wire_shape_is_camel_case_and_opt_in_omits_defaults() {
-        let manifest = PluginManifest {
-            id: "com.wasmnest.drift".to_string(),
-            name: "Drift".to_string(),
-            version: "1.0.0".to_string(),
-            ..Default::default()
-        };
-        let json = serde_json::to_value(&manifest).unwrap();
-        let obj = json.as_object().expect("manifest 必须序列化为对象");
-
-        for key in ["id", "name", "version", "pluginType", "main", "permissions"] {
-            // 必填项 id / name / version 恒在场；其余由 #[serde(default)] 决定是否省略，
-            // 故只在场时校验大小写（键名规则本身由下一条断言统一钉）
-            if obj.contains_key(key) || matches!(key, "id" | "name" | "version") {
-                assert!(obj.contains_key(key), "wire 形状缺必填键 `{key}`");
-            }
-        }
-        assert!(
-            obj.keys().all(|k| !k.contains('_')),
-            "wire 形状出现 snake_case 键（guest 面契约破坏）：{:?}",
-            obj.keys().filter(|k| k.contains('_')).collect::<Vec<_>>()
-        );
-        assert!(
-            !obj.contains_key("backgroundTransport"),
-            "opt-in 字段缺省不得出现在 wire 形状里"
-        );
-
-        // opt-in 声明：写 true 后必须出现在 wire 形状（字段名仍是 camelCase）
-        let opted_in = PluginManifest {
-            background_transport: true,
-            ..manifest
-        };
-        let json = serde_json::to_value(&opted_in).unwrap();
-        assert_eq!(json["backgroundTransport"], serde_json::json!(true));
-    }
-}
-
-#[cfg(test)]
-mod cli_segment_tests {
-    //! `CommandContribution.cli` 段的兼容性面：旧 manifest 零回归 + opaque 透传 +
-    //! 序列化不产新 key（段的严格形状真源在能力仓 CLI 域 crate，这里只测内核职责）。
-    use super::CommandContribution;
-
-    /// 旧 manifest（无 cli 段）解析不受影响，字段为 None
-    #[test]
-    fn command_without_cli_segment_parses_as_none() {
-        let old: CommandContribution =
-            serde_json::from_str(r#"{ "id": "demo.run", "title": "跑一把" }"#).unwrap();
-        assert_eq!(old.id, "demo.run");
-        assert!(old.icon.is_none());
-        assert!(old.cli.is_none(), "无段 manifest 必须解析为 None");
-    }
-
-    /// 有段时 opaque 值原样保留（内核不做形状校验）
-    #[test]
-    fn cli_segment_value_passthrough() {
-        let segment = serde_json::json!({
-            "namespace": "overridden",
-            "args": [{ "name": "path", "type": "string", "required": true }]
-        });
-        let cmd: CommandContribution = serde_json::from_value(serde_json::json!({
-            "id": "demo.run",
-            "title": "跑一把",
-            "cli": segment.clone()
-        }))
-        .unwrap();
-        assert_eq!(cmd.cli.as_ref(), Some(&segment));
-    }
-
-    /// 序列化：无段不产 `cli` key（wire 形状与旧版逐字一致）
-    #[test]
-    fn serialization_omits_absent_cli_key() {
-        let cmd = CommandContribution {
-            id: "demo.run".to_string(),
-            title: "跑一把".to_string(),
-            icon: None,
-            cli: None,
-        };
-        let value = serde_json::to_value(&cmd).unwrap();
-        assert!(value.get("cli").is_none(), "无段不得产出 cli key");
-        assert_eq!(value.get("id"), Some(&serde_json::json!("demo.run")));
-    }
-}
-
-/// workers 块 wire 形状（worker 机制契约面，issue #10）
+/// workers 块 wire 形状（worker 机制契约面）
 ///
 /// 未声明 = 零迁移（wire 形状不出现 `workers` 键，与既有 manifest 逐字一致，
 /// 也保住上方漂移锁的双侧同形——桌面 SDK 类型尚无本字段，空值省略是两侧相等
 /// 的前提）；声明 = camelCase 字段名 + 可选字段（`wasmHash` 空串缺省、
 /// `resourceOverrides` 缺省省略）+ 反序列化回读等价。
-#[cfg(test)]
-mod workers_wire_shape {
-    use super::*;
-
-    #[test]
-    fn workers_block_uses_camel_case_and_skips_defaults() {
-        // 未声明：wire 形状零变化
-        let bare = PluginManifest {
-            id: "com.wasmnest.worker".to_string(),
-            name: "w".to_string(),
-            version: "1.0.0".to_string(),
-            ..Default::default()
-        };
-        assert!(
-            serde_json::to_value(&bare)
-                .unwrap()
-                .get("workers")
-                .is_none(),
-            "未声明 workers 不得出现在 wire 形状里（漂移锁双侧同形的前提）"
-        );
-
-        // 完整条目：camelCase 字段名 + 缺省省略
-        let declared = PluginManifest {
-            workers: vec![WorkerDecl {
-                name: "hasher".to_string(),
-                file: "hasher.wasm".to_string(),
-                wasm_hash: "deadbeef".to_string(),
-                resource_overrides: None,
-            }],
-            ..Default::default()
-        };
-        let value = serde_json::to_value(&declared).unwrap();
-        let entry = &value["workers"][0];
-        assert_eq!(entry["name"], "hasher");
-        assert_eq!(entry["file"], "hasher.wasm");
-        assert_eq!(entry["wasmHash"], "deadbeef");
-        assert!(
-            entry.get("resourceOverrides").is_none(),
-            "缺省资源覆盖不得出现在 wire 形状里"
-        );
-
-        // 反序列化回读等价（显式声明的字段保形）
-        let roundtrip: PluginManifest = serde_json::from_value(value).unwrap();
-        assert_eq!(roundtrip.workers, declared.workers);
-
-        // 最小条目：wasmHash 缺省空串（= 不校验，与主 wasmHash 同语义）、
-        // 资源覆盖缺省 None（继承缺省档）
-        let minimal: PluginManifest = serde_json::from_str(
-            r#"{"id":"com.wasmnest.worker","name":"w","version":"1.0.0","platform":"both",
-                "workers":[{"name":"n","file":"n.wasm"}]}"#,
-        )
-        .expect("最小 worker 条目应可解析");
-        assert_eq!(minimal.workers.len(), 1);
-        assert_eq!(minimal.workers[0].wasm_hash, "");
-        assert!(minimal.workers[0].resource_overrides.is_none());
-
-        // 空 wasmHash 在 wire 里显式为空串（与主 wasmHash 的既有行为一致——
-        // 2026-10-28 审核裁决保持该形状；T4 SDK 类型照此对齐）
-        let serialized = serde_json::to_value(&minimal).unwrap();
-        assert_eq!(serialized["workers"][0]["wasmHash"], "");
-    }
-}
 
 impl PluginManifest {
     /// 按语言标签解析展示名
@@ -1346,160 +1103,8 @@ impl PluginManifest {
     }
 }
 
-#[cfg(test)]
-mod global_entry_tests {
-    //! 全局入口贡献面：wire 形状 + 装载期权限一致性检查
-    use super::*;
-
-    /// `contributes.globalEntries` 的 camelCase wire 形状与缺省（order 缺省 100）
-    #[test]
-    fn global_entries_wire_shape_and_defaults() {
-        let manifest: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "contributes": {
-                    "globalEntries": [
-                        { "id": "nest", "title": "Nest" },
-                        { "id": "b", "title": "B", "order": 5 }
-                    ]
-                }
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(manifest.contributes.global_entries.len(), 2);
-        assert_eq!(
-            manifest.contributes.global_entries[0].order, 100,
-            "缺省 order = 100"
-        );
-        assert_eq!(manifest.contributes.global_entries[1].order, 5);
-        assert!(manifest.contributes.global_entries[0].icon.is_none());
-
-        // 序列化回读等价（camelCase key 保形）
-        let value = serde_json::to_value(&manifest).unwrap();
-        assert_eq!(value["contributes"]["globalEntries"][0]["id"], "nest");
-        assert_eq!(value["contributes"]["globalEntries"][0]["order"], 100);
-    }
-
-    /// 未声明全局入口：wire 形状不出现 `globalEntries` 键（旧 manifest 零迁移）
-    #[test]
-    fn empty_global_entries_omitted_from_wire() {
-        let manifest = PluginManifest::default();
-        let value = serde_json::to_value(&manifest).unwrap();
-        assert!(value["contributes"].get("globalEntries").is_none());
-    }
-
-    /// `contributes.globalOverlay` 的 camelCase wire 形状与缺省（order 缺省 100）
-    #[test]
-    fn global_overlay_wire_shape_and_defaults() {
-        let manifest: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "contributes": {
-                    "globalOverlay": {
-                        "id": "nest", "title": "Nest", "glyph": "sparkles", "ballSize": 52
-                    }
-                }
-            }"#,
-        )
-        .unwrap();
-        let overlay = manifest
-            .contributes
-            .global_overlay
-            .as_ref()
-            .expect("globalOverlay 应反序列化");
-        assert_eq!(overlay.id, "nest");
-        assert_eq!(overlay.title, "Nest");
-        assert_eq!(overlay.glyph.as_deref(), Some("sparkles"));
-        assert_eq!(overlay.order, 100, "缺省 order = 100");
-        assert_eq!(overlay.ball_size, Some(52.0));
-        assert!(overlay.icon.is_none());
-
-        let value = serde_json::to_value(&manifest).unwrap();
-        assert_eq!(value["contributes"]["globalOverlay"]["id"], "nest");
-        assert_eq!(value["contributes"]["globalOverlay"]["order"], 100);
-        assert_eq!(value["contributes"]["globalOverlay"]["ballSize"], 52.0);
-    }
-
-    /// 未声明浮层：wire 形状不出现 `globalOverlay` 键（旧 manifest 零迁移）
-    #[test]
-    fn absent_global_overlay_omitted_from_wire() {
-        let manifest = PluginManifest::default();
-        let value = serde_json::to_value(&manifest).unwrap();
-        assert!(value["contributes"].get("globalOverlay").is_none());
-    }
-
-    /// 权限一致性检查：声明入口但未持权 / 已持权两条路径都走通（warn 不阻断）
-    #[test]
-    fn check_global_entry_permission_both_paths() {
-        let without: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "contributes": { "globalEntries": [{ "id": "a", "title": "A" }] }
-            }"#,
-        )
-        .unwrap();
-        without.check_global_entry_permission(); // 未持权：warn 路径，不 panic
-
-        let with = PluginManifest {
-            permissions: vec![PERMISSION_UI_GLOBAL_ENTRY.to_string()],
-            ..without
-        };
-        with.check_global_entry_permission(); // 已持权：静默路径，不 panic
-    }
-
-    /// 浮层同样纳入权限一致性检查：未持权 warn、持权静默
-    #[test]
-    fn check_global_overlay_permission_both_paths() {
-        let without: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "contributes": { "globalOverlay": { "id": "nest", "title": "Nest" } }
-            }"#,
-        )
-        .unwrap();
-        without.check_global_entry_permission();
-
-        let with = PluginManifest {
-            permissions: vec![PERMISSION_UI_GLOBAL_ENTRY.to_string()],
-            ..without
-        };
-        with.check_global_entry_permission();
-    }
-}
+// ==================== 测试（serde 形状漂移锁） ====================
 
 #[cfg(test)]
-mod settings_panel_tests {
-    //! 应用设置面板贡献面：wire 形状与缺省
-    use super::*;
-
-    /// `contributes.settingsPanel` 的 camelCase wire 形状与缺省（order 缺省 100）
-    #[test]
-    fn settings_panel_wire_shape_and_defaults() {
-        let manifest: PluginManifest = serde_json::from_str(
-            r#"{
-                "id": "com.wasmnest.demo", "name": "Demo", "version": "1.0.0", "platform": "both",
-                "contributes": {
-                    "settingsPanel": { "id": "nest", "title": "Nest", "description": "模型与对话" }
-                }
-            }"#,
-        )
-        .unwrap();
-        let panel = manifest.contributes.settings_panel.as_ref().unwrap();
-        assert_eq!(panel.id, "nest");
-        assert_eq!(panel.title.as_deref(), Some("Nest"));
-        assert_eq!(panel.description.as_deref(), Some("模型与对话"));
-        assert_eq!(panel.order, 100, "缺省 order = 100");
-
-        let value = serde_json::to_value(&manifest).unwrap();
-        assert_eq!(value["contributes"]["settingsPanel"]["id"], "nest");
-        assert_eq!(value["contributes"]["settingsPanel"]["order"], 100);
-    }
-
-    /// 未声明设置面板：wire 形状不出现 `settingsPanel` 键（旧 manifest 零迁移）
-    #[test]
-    fn absent_settings_panel_omitted_from_wire() {
-        let manifest = PluginManifest::default();
-        let value = serde_json::to_value(&manifest).unwrap();
-        assert!(value["contributes"].get("settingsPanel").is_none());
-    }
-}
+#[path = "tests/manifest/tests.rs"]
+mod tests;

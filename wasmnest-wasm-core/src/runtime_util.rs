@@ -6,20 +6,20 @@
 //! 与 [`block_on_ambient`]）。
 //!
 //! **位置纪律（wasm_core 依赖单向化）**：这三个符号是应用无关的运行时
-//! 工具，原定义在 `crate::manager::runtime`，使得 `host_api` 与
-//! `security` 只为调桥就反向依赖 manager（见
-//! `.scratch/2026-09-24-wasm-core-decouple/spec.md` C2）。归位后本模块**不引用
+//! 工具，原定义在 `crate::runtime`，使得 `host_api` 与
+//! `security` 只为调桥就反向依赖 manager（运行时壳不该被工具层反向依赖）。
+//! 归位后本模块**不引用
 //! 任何 wasm_core 兄弟模块**，只能被依赖，不得反向依赖
 //! （`manager` / `host_api` / `security` 皆可引用本模块）。
 //!
-//! 语义、重入保护与 ambient runtime 行为逐字保留自 `manager::runtime`——这是
+//! 语义、重入保护与 ambient runtime 行为逐字保留自 `runtime`——这是
 //! CER（actix current_thread 互调自锁 / wasi ambient runtime 共存）的实证产物，
-//! 改动前先读下方注释与 `.scratch/2026-09-24-wasm-core-decouple/issues/01`。
+//! 改动前先读下方注释（重入保护与 panic 透传的坑都在下面）。
 
 // ==================== Async Blocking Helper ====================
 
 thread_local! {
-    /// 当前线程是否已处于 block_in_place 让出后的阻塞上下文
+ /// 当前线程是否已处于 block_in_place 让出后的阻塞上下文
     static IN_BLOCK_IN_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -56,8 +56,8 @@ impl Drop for BlockInPlaceGuard {
 }
 
 thread_local! {
-    /// 当前线程是否已处于任意一条异步桥路径（block_in_place 分支 /
-    /// AMBIENT_RT.block_on 分支 / 桥内驱动线程）——统一重入检测点（R-04）
+ /// 当前线程是否已处于任意一条异步桥路径（block_in_place 分支 /
+ /// AMBIENT_RT.block_on 分支 / 桥内驱动线程）——统一重入检测点
     static IN_ASYNC_BRIDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -78,7 +78,7 @@ impl Drop for AsyncBridgeGuard {
     }
 }
 
-/// 驱动线程返回处理：透传正常值；原始 panic 载荷原样穿过（R-15）
+/// 驱动线程返回处理：透传正常值；原始 panic 载荷原样穿过
 ///
 /// `join().expect(...)` 会把驱动线程的 panic 换成新 panic 且丢弃原载荷——
 /// guest 侧真实 panic 信息（wasmtime trap 细节）随之丢失，且模块自注释说
@@ -95,7 +95,7 @@ fn resume_or_return<T>(result: std::thread::Result<T>) -> T {
     }
 }
 
-/// 在新线程上经 ambient runtime 驱动 future（R-04 重入路径 / current_thread 分支的共同实现）
+/// 在新线程上经 ambient runtime 驱动 future（重入路径 / current_thread 分支的共同实现）
 ///
 /// 新线程的 IN_ASYNC_BRIDGE 由守卫置位：该线程驱动期间任何嵌套 block_on_async
 /// 都会命中顶层重入检查再开新线程（不 panic、不回到本线程的 runtime 上下文）。
@@ -138,7 +138,7 @@ where
     F: std::future::Future<Output = R> + Send,
     R: Send + 'static,
 {
-    // 统一重入检测（R-04）：本线程已在任一路桥上下文内（block_in_place /
+    // 统一重入检测：本线程已在任一路桥上下文内（block_in_place /
     // AMBIENT_RT.block_on / 桥内驱动线程）又调用本函数时——嵌套 block_in_place
     // 在已让出线程上 panic、嵌套 block_on 触发 enter 守卫 panic（Cannot start a
     // runtime from within a runtime）、非 worker 线程调 block_in_place 同样 panic
@@ -198,7 +198,7 @@ where
 /// 重入（本线程已在任一路桥内）不可恢复——借用式 future 无法搬去新线程，
 /// 直接嵌套 AMBIENT_RT.block_on 会得到 Tokio 难以阅读的
 /// "Cannot start a runtime from within a runtime"；这里显式 panic 并点名
-/// 约束（R-04）：此类重入是实施错误，不应静默发生。
+/// 约束：此类重入是实施错误，不应静默发生。
 ///
 /// 消费方在桌面装配面（`manager/host.rs` 属主路径）：移动形态不消费，
 /// wasm-core 单形态共享故保留 + 按形态豁免
@@ -229,7 +229,7 @@ pub fn ambient_handle() -> tokio::runtime::Handle {
     AMBIENT_RT.handle().clone()
 }
 
-// ==================== Error Boundary（移动装配面，fork 迁入，批次 03） ====================
+// ==================== Error Boundary（移动装配面，fork 迁入） ====================
 //
 // WS 读写任务 / 重连任务在 crate 侧 spawn 的 panic 防护（宿主 system/error_boundary.rs
 // 同形状副本；桌面侧消费面在宿主 src-tauri，本 crate 桌面分支不含）。
@@ -239,7 +239,7 @@ pub fn ambient_handle() -> tokio::runtime::Handle {
 
 // ==================== Error Boundary（宿主 system/error_boundary.rs 同形状副本） ====================
 //
-// 批次 2：WS 读写任务 / 重连任务迁入 crate 后在 crate 侧 spawn，需要
+// WS 读写任务 / 重连任务迁入 crate 后在 crate 侧 spawn，需要
 // 同款 panic 防护。宿主保留原文件（宿主引擎面多处消费），双份形状由
 // fork_boundary_lock 的机制核在场断言钉住；抽共享核时随机制一并上提。
 //

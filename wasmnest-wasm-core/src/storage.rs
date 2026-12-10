@@ -6,7 +6,7 @@
 //!
 //! **位置纪律（wasm_core 依赖单向化）**：原定义在
 //! `crate::manager::storage`，使 `security` / `host_api` 只为用它就
-//! 反向依赖 manager（见 `.scratch/2026-09-24-wasm-core-decouple/spec.md` C6）。
+//! 反向依赖 manager（持久化面与任务编排面必须保持单向依赖）。
 //! 归位到本中立层后可被 `manager` / `host_api` / `security` 任意引用，
 //! 自身不依赖任何 wasm_core 兄弟模块。
 //!
@@ -210,9 +210,9 @@ impl PluginStorage {
 
     /// 加载插件激活状态映射
     ///
-    /// 首次启动或数据损坏时返回空 HashMap，**并真正清掉坏行**（R-06）——
+    /// 首次启动或数据损坏时返回空 HashMap，**并真正清掉坏行**——
     /// 旧实现损坏时返回 Err 且不重整：损坏行每次启动都失败，激活状态从此
-    /// 永不恢复（与 approval S-10 同一 fail-visible 反面教材）。复位后下次
+    /// 永不恢复（与 approval 同一 fail-visible 反面教材）。复位后下次
     /// 启动从干净状态继续。
     pub async fn load_activated_plugins(&self) -> crate::Result<HashMap<String, bool>> {
         match self.get(SYSTEM_PLUGIN_ID, ACTIVATION_STATE_KEY).await? {
@@ -231,12 +231,12 @@ impl PluginStorage {
             None => Ok(HashMap::new()),
         }
     }
-    // ==================== 旧 JSON 文件存储迁移（移动装配面，fork 迁入，批次 03） ====================
+    // ==================== 旧 JSON 文件存储迁移（移动装配面，fork 迁入） ====================
     //
     // 常编译（单形态）：移动宿主 lib.rs 启动迁移仍在消费（旧 JSON 文件存储
-    // 存量数据 → 主库）；桌面宿主永不调用。绑定归位（T-05）时随移动宿主收口或退役。
+    // 存量数据 → 主库）；桌面宿主永不调用。绑定归位时随移动宿主收口或退役。
 
-    /// 旧版 JSON 文件存储 → 主库一次性迁移（批次 2b 自宿主 plugin/storage.rs 迁入；
+    /// 旧版 JSON 文件存储 → 主库一次性迁移（自宿主 plugin/storage.rs 迁入；
     /// 旧 `app_data_dir/plugins/{plugin_id}.json` 导入 `plugin_storage` 表后删除，
     /// 旧读路径删除 = fail-visible 三形态①）
     ///
@@ -246,7 +246,7 @@ impl PluginStorage {
     /// - 只挑 `.json` 后缀（插件私有库 `plugins/<sanitized_id>.db` 不碰）；
     /// - 任一文件解析失败仅记日志跳过（best-effort，与 peer_migration 同款口径）。
     pub fn migrate_file_store_to_db(&self, app_data_dir: &std::path::Path) -> crate::Result<()> {
-        let plugins_dir = app_data_dir.join(crate::system::constants::PLUGIN_STORAGE_DIR);
+        let plugins_dir = app_data_dir.join(wasmnest_base::constants::PLUGIN_STORAGE_DIR);
         if !plugins_dir.exists() {
             return Ok(());
         }
@@ -306,86 +306,5 @@ impl PluginStorage {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn storage() -> Arc<PluginStorage> {
-        PluginStorage::test_storage()
-    }
-
-    #[tokio::test]
-    async fn test_storage_get_set_delete() {
-        let storage = storage();
-
-        assert!(storage.get("plugin-1", "key1").await.unwrap().is_none());
-
-        storage
-            .set("plugin-1", "key1", serde_json::json!("hello"))
-            .await
-            .unwrap();
-        let val = storage.get("plugin-1", "key1").await.unwrap();
-        assert_eq!(val, Some(serde_json::json!("hello")));
-
-        storage
-            .set("plugin-1", "key1", serde_json::json!("world"))
-            .await
-            .unwrap();
-        let val = storage.get("plugin-1", "key1").await.unwrap();
-        assert_eq!(val, Some(serde_json::json!("world")));
-
-        storage.delete("plugin-1", "key1").await.unwrap();
-        assert!(storage.get("plugin-1", "key1").await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn test_storage_has_any_tracks_retained_kv() {
-        let storage = storage();
-
-        assert!(
-            !storage.has_any("plugin-1").await.unwrap(),
-            "空表 = 无旧数据"
-        );
-        storage
-            .set("plugin-1", "key1", serde_json::json!("v"))
-            .await
-            .unwrap();
-        assert!(storage.has_any("plugin-1").await.unwrap());
-        assert!(
-            !storage.has_any("plugin-2").await.unwrap(),
-            "判据必须按插件隔离"
-        );
-
-        storage.clear_all("plugin-1").await.unwrap();
-        assert!(!storage.has_any("plugin-1").await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn test_storage_isolation() {
-        let storage = storage();
-
-        storage
-            .set("plugin-a", "key1", serde_json::json!("a"))
-            .await
-            .unwrap();
-        storage
-            .set("plugin-b", "key1", serde_json::json!("b"))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            storage.get("plugin-a", "key1").await.unwrap(),
-            Some(serde_json::json!("a"))
-        );
-        assert_eq!(
-            storage.get("plugin-b", "key1").await.unwrap(),
-            Some(serde_json::json!("b"))
-        );
-
-        storage.clear_all("plugin-a").await.unwrap();
-        assert!(storage.get("plugin-a", "key1").await.unwrap().is_none());
-        assert_eq!(
-            storage.get("plugin-b", "key1").await.unwrap(),
-            Some(serde_json::json!("b"))
-        );
-    }
-}
+#[path = "tests/storage/tests.rs"]
+mod tests;

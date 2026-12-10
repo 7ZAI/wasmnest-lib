@@ -159,7 +159,7 @@ pub const PERMISSION_METRICS_READ: &str = "metrics:read";
 /// 无前端 API 面（WASM-only 权限，宿主在 host fn 层仲裁）。
 ///
 /// **双端口径**：移动宿主与桌面宿主的 `plugin/notify.rs` 域函数入口都是本位的
-/// 门禁落点（桌面侧此前自述的缺口已随 2026-11-02 安全审查 #46 补齐）。
+/// 门禁落点（桌面侧此前自述的缺口已随 2026-11-02 安全审查补齐）。
 pub const PERMISSION_NOTIFY: &str = "notify";
 /// 系统剪贴板读取（共享域契约 `host-clipboard`）：读取剪贴板文本内容
 ///
@@ -174,18 +174,18 @@ pub const PERMISSION_CLIPBOARD_WRITE: &str = "clipboard:write";
 /// **为什么单独成位**（与 `tunnel:connect` 分域）：服务端是「在局域网/中继上新增
 /// 入站暴露面」，客户端是「把远端端口映射到本机回环」——两种权力方向相反。
 /// 合成一位会让「只想连别人」的应用被动获得对外暴露能力（与 `ws:client` /
-/// `ws:server` 同款判据，spec D6）。
+/// `ws:server` 同款判据——入站与出站权力方向相反即分位）。
 ///
 /// 未声明本位的应用**永远 lan-only**：即使对端已匹配，也不能登记暴露规则。
 /// 本位不携带「允许外网」语义——`allowWan` 是应用设置经 `tunnel.configure` 写入
 /// 的通道配置，关闭它只关外网通道，不改变加密（加密永久强制）。
 pub const PERMISSION_TUNNEL_SERVE: &str = "tunnel:serve";
-/// 内网穿透·客户端（T06）：`host-tunnel` 的 connect / close
+/// 内网穿透·客户端：`host-tunnel` 的 connect / close
 ///
-/// 客户端只在本机 `127.0.0.1` 起临时端口（不变量 1），但会把远端端口映射成
+/// 客户端只在本机 `127.0.0.1` 起临时端口（只占本机回环、不对外监听），但会把远端端口映射成
 /// 本机可访问面，且拨号可消耗中继带宽；故与应用侧配对语义分开授权。
 pub const PERMISSION_TUNNEL_CONNECT: &str = "tunnel:connect";
-/// 内网穿透·只读探测（T19）：`host-tunnel` 的 probe-relay
+/// 内网穿透·只读探测：`host-tunnel` 的 probe-relay
 ///
 /// **为什么不复用 `tunnel:connect`**：connect 能把任意远端端口映射到本机回环，
 /// 那是比「测一下通不通」大得多的权力；配置中心（`servers/net-config`）只为一
@@ -504,7 +504,7 @@ pub static PERMISSION_API_MAP: &[(&str, &[&str])] = &[
     // 读 / 写分域授权：「只需粘贴」的插件不获得复制面，反之亦然（既定口径）。
     (PERMISSION_CLIPBOARD_READ, &["clipboard.readText"]),
     (PERMISSION_CLIPBOARD_WRITE, &["clipboard.writeText"]),
-    // 内网穿透（T06）：服务端 / 客户端分域授权。`status` 与 `configure` 允许
+    // 内网穿透：服务端 / 客户端分域授权。`status` 与 `configure` 允许
     // 任一权限——它们是只读投影与通道配置，不单独构成暴露面，故不登记为某一位
     // 专属的审计名（门禁在 `tunnel/plugin_binding.rs` 的 `require_either`）。
     (
@@ -519,7 +519,7 @@ pub static PERMISSION_API_MAP: &[(&str, &[&str])] = &[
         PERMISSION_TUNNEL_CONNECT,
         &["tunnel.connect", "tunnel.close"],
     ),
-    // T19：只读连通性探测。与 serve / connect 都不共享——探测不持有任何隧道
+    // 只读连通性探测。与 serve / connect 都不共享——探测不持有任何隧道
     // 资源，也不映射端口（门禁在 `tunnel/plugin_binding.rs::tunnel_probe_relay`）。
     (PERMISSION_TUNNEL_PROBE, &["tunnel.probeRelay"]),
     // 通用应用调用桥（前端贡献面）：`AppControlAPI` 的三个方法都是前端注入面，
@@ -624,7 +624,7 @@ impl Default for PermissionManager {
 /// 凭空消失，排查时看到的是「功能莫名不好使」而非「这个位已经没了」。
 /// 登记在此 + 装载期显式报错（fail-visible 形态③），断链才可见。
 ///
-/// 批 2 自移动 SDK 收口上提（平台仓 issue #36）：机制归机制层；移动 SDK 侧副本
+/// 自移动 SDK 收口上提：机制归机制层；移动 SDK 侧副本
 /// 已删（guest 面本无此 API）。
 pub static RETIRED_PERMISSIONS: &[(&str, &str)] = &[
     ("ui:toolbox", "registerToolboxPage"),
@@ -655,125 +655,5 @@ pub fn check_retired_permissions(plugin_id: &str, permissions: &[String]) -> Res
 }
 
 #[cfg(test)]
-mod retired_permissions_tests {
-    use super::*;
-
-    #[test]
-    fn retired_permissions_rejected_at_load() {
-        // 清单声明退役权限位必须装载期报错，
-        // 而不是「不在白名单 → grant 静默丢弃 → 功能凭空消失」
-        for (perm, _) in RETIRED_PERMISSIONS {
-            let err = check_retired_permissions("p", &[perm.to_string()])
-                .expect_err("退役权限位应被判退");
-            assert!(err.contains(perm), "报错应指名权限位: {err}");
-            assert!(err.contains("registerSurface"), "报错应给出迁移出路: {err}");
-        }
-    }
-
-    #[test]
-    fn retired_permissions_allow_clean_manifest() {
-        // 反例面：只用存活权限位的清单不得被误伤
-        assert!(check_retired_permissions(
-            "p",
-            &[
-                "session:read".to_string(),
-                "ui:route".to_string(),
-                "storage".to_string()
-            ]
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn retired_table_is_mobile_scoped() {
-        // 本表是移动壳退役表：toolbox / input 在桌面仍是活词汇（桌面 VALID 含它们），
-        // 断言本表成员「桌面侧仍合法」防止有人把本表误当双端退役表接进桌面 loader
-        assert!(VALID_PERMISSIONS.contains(&"ui:toolbox"));
-        assert!(VALID_PERMISSIONS.contains(&"ui:input"));
-        // navtab 是移动专属位（桌面词汇从来没有过）
-        assert!(!VALID_PERMISSIONS.contains(&"ui:navtab"));
-    }
-
-    #[test]
-    fn notify_vocabulary_registered() {
-        // 批 2 收口（issue #36）：notify 位进双端真源；门禁落点 = 移动宿主
-        // notify.rs（跨端词汇锁扫描面已扩移动宿主源码）
-        assert!(VALID_PERMISSIONS.contains(&PERMISSION_NOTIFY));
-    }
-
-    #[test]
-    fn worker_vocabulary_registered() {
-        // worker 机制契约面：worker:run 进双端真源，
-        // submit / cancel 同门；门禁落点 = `manager/runtime/core_binding.rs`
-        // 的 host-worker Host impl 首行（API 映射登记审计名 worker.submit/cancel）
-        assert!(VALID_PERMISSIONS.contains(&PERMISSION_WORKER_RUN));
-        let entry = PERMISSION_API_MAP
-            .iter()
-            .find(|(perm, _)| *perm == PERMISSION_WORKER_RUN)
-            .expect("worker:run 应在 API 映射表内");
-        assert_eq!(entry.1, &["worker.submit", "worker.cancel"][..]);
-    }
-
-    /// 内网穿透（T06）：服务端 / 客户端两位分域进双端真源；
-    /// `status` / `configure` 是共用面，不把任一位扩成「全通道」。
-    #[test]
-    fn tunnel_vocabulary_registered() {
-        assert!(VALID_PERMISSIONS.contains(&PERMISSION_TUNNEL_SERVE));
-        assert!(VALID_PERMISSIONS.contains(&PERMISSION_TUNNEL_CONNECT));
-        assert!(VALID_PERMISSIONS.contains(&PERMISSION_TUNNEL_PROBE));
-
-        let serve = PERMISSION_API_MAP
-            .iter()
-            .find(|(perm, _)| *perm == PERMISSION_TUNNEL_SERVE)
-            .expect("tunnel:serve 应在 API 映射表内");
-        assert_eq!(
-            serve.1,
-            &[
-                "tunnel.expose",
-                "tunnel.unexpose",
-                "tunnel.issuePairingTicket"
-            ][..]
-        );
-        let connect = PERMISSION_API_MAP
-            .iter()
-            .find(|(perm, _)| *perm == PERMISSION_TUNNEL_CONNECT)
-            .expect("tunnel:connect 应在 API 映射表内");
-        assert_eq!(connect.1, &["tunnel.connect", "tunnel.close"][..]);
-
-        // T19：探测是独立第三位，只登记只读原语
-        let probe = PERMISSION_API_MAP
-            .iter()
-            .find(|(perm, _)| *perm == PERMISSION_TUNNEL_PROBE)
-            .expect("tunnel:probe 应在 API 映射表内");
-        assert_eq!(probe.1, &["tunnel.probeRelay"][..]);
-
-        // 分域判据：只声明客户端位不获得 expose / issue 面
-        let pm = PermissionManager::new();
-        pm.grant_permissions(
-            "com.wasmnest.client-only",
-            &[PERMISSION_TUNNEL_CONNECT.to_string()],
-        );
-        assert!(pm.check_api("com.wasmnest.client-only", "tunnel.connect"));
-        assert!(!pm.check_api("com.wasmnest.client-only", "tunnel.expose"));
-        assert!(!pm.check("com.wasmnest.client-only", PERMISSION_TUNNEL_SERVE));
-    }
-
-    #[test]
-    fn clipboard_vocabulary_registered() {
-        // 剪贴板域：clipboard:read / clipboard:write 分域进双端真源，
-        // 门禁落点 = 各端 `src/plugin/clipboard.rs` 的 Host impl 首行。
-        // 读 / 写分域授权：「只需粘贴」的插件不获得复制面（API 映射登记审计名）
-        assert!(VALID_PERMISSIONS.contains(&PERMISSION_CLIPBOARD_READ));
-        assert!(VALID_PERMISSIONS.contains(&PERMISSION_CLIPBOARD_WRITE));
-        let read_entry = PERMISSION_API_MAP
-            .iter()
-            .find(|(perm, _)| *perm == PERMISSION_CLIPBOARD_READ)
-            .expect("clipboard:read 应在 API 映射表内");
-        assert_eq!(read_entry.1, &["clipboard.readText"][..]);
-        let write_entry = PERMISSION_API_MAP
-            .iter()
-            .find(|(perm, _)| *perm == PERMISSION_CLIPBOARD_WRITE)
-            .expect("clipboard:write 应在 API 映射表内");
-        assert_eq!(write_entry.1, &["clipboard.writeText"][..]);
-    }
-}
+#[path = "tests/permission/retired_permissions_tests.rs"]
+mod retired_permissions_tests;

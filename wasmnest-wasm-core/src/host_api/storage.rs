@@ -119,4 +119,5 @@ pub fn storage_delete(ports: &dyn SqlitePorts, plugin_id: &str, key: &str) -> Re
 }
 
 #[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
+#[path = "../tests/host_api/storage/tests.rs"]
 mod tests;

@@ -22,13 +22,13 @@
 //! `crate::manager::downloader`。
 
 use crate::manager::validation::validate_plugin_id;
-use crate::system::constants::{
-    PLUGIN_DOWNLOAD_TEMP_DIR, PLUGIN_MANIFEST_FILE, PLUGIN_SOURCE_MARKER, SOURCE_FILE_INSTALL,
-    WASM_FILE_EXT,
-};
 use crate::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use wasmnest_base::constants::{
+    PLUGIN_DOWNLOAD_TEMP_DIR, PLUGIN_MANIFEST_FILE, PLUGIN_SOURCE_MARKER, SOURCE_FILE_INSTALL,
+    WASM_FILE_EXT,
+};
 use wasmnest_host_api_core::plugin_archive::{PluginArchiveError, PluginArchiveReader};
 
 /// 插件下载安装器
@@ -188,7 +188,7 @@ impl PluginDownloader {
             .map_err(Self::archive_error)?;
         // 解析与必填字段校验走唯一真源
         //
-        // 注意：**域侧声明仲裁不在本入口**（批次 03 起，如 host-pty 的
+        // 注意：**域侧声明仲裁不在本入口**（起，如 host-pty 的
         // `ptyQuota` 区间）——它挂在装载漏斗的 `DomainHooks::on_manifest_load` 上，
         // 故越界声明在安装期可通过、**装载期被该域拒绝**（fail-visible：插件不装载，
         // 错误日志点名越界值与字段名）。安装期只保证结构性必填字段成立。
@@ -466,4 +466,5 @@ impl PluginDownloader {
 }
 
 #[cfg(test)]
+#[path = "../tests/manager/downloader/tests.rs"]
 mod tests;
