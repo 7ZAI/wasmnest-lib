@@ -6,7 +6,7 @@
 use crate::error::{BrowserError, BrowserErrorKind};
 use crate::guard;
 use crate::limits;
-use crate::model::{BrowserRequest, BrowserResponse};
+use crate::model::{BrowserRequest, BrowserResponse, CapturedPage};
 use crate::ports::{BrowserPorts, RenderRequest};
 use crate::script;
 use crate::wire::PERMISSION_NETWORK_BROWSER;
@@ -51,7 +51,16 @@ pub fn fetch_rendered(
         );
     })?;
     let origin = validated.url.origin().ascii_serialization();
-    let script = script::build(&validated);
+    let capture_requested = validated.capture.is_some();
+    // 只截图时跳过提取脚本：整页 innerText 可能远大于截图请求需要，而且
+    // `Runtime.evaluate` 有 4 MiB 上限。需要文本 + 截图时仍执行同一脚本。
+    let capture_only =
+        capture_requested && validated.extract_list.is_none() && validated.extract_page.is_none();
+    let script = if capture_only {
+        None
+    } else {
+        Some(script::build(&validated))
+    };
     let page = ports
         .render(
             plugin_id,
@@ -59,7 +68,8 @@ pub fn fetch_rendered(
                 url: &validated.url,
                 wait_until: validated.wait_until,
                 timeout_ms: validated.timeout_ms,
-                script: &script,
+                script: script.as_deref(),
+                capture: validated.capture,
             },
         )
         .inspect_err(|error| {
@@ -71,23 +81,51 @@ pub fn fetch_rendered(
                 "browser fetch failed"
             );
         })?;
-    let response = script::parse_payload(page.status, &page.final_url, &page.payload).inspect_err(
-        |error| {
-            tracing::warn!(
-                plugin_id = %plugin_id,
-                origin = %origin,
-                code = error.code(),
-                duration_ms = started.elapsed().as_millis() as u64,
-                "browser payload rejected"
-            );
+    let mut response = match page.payload {
+        Some(payload) => script::parse_payload(page.status, &page.final_url, &payload)
+            .inspect_err(|error| {
+                tracing::warn!(
+                    plugin_id = %plugin_id,
+                    origin = %origin,
+                    code = error.code(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "browser payload rejected"
+                );
+            })?,
+        None if capture_only => BrowserResponse {
+            status: page.status,
+            final_url: page.final_url,
+            title: None,
+            text: None,
+            content_text: None,
+            items: Vec::new(),
+            truncated: false,
+            captured: None,
         },
-    )?;
+        None => {
+            return Err(BrowserError::new(
+                BrowserErrorKind::ParseError,
+                "backend returned no extraction payload",
+            ))
+        }
+    };
+    response.captured = page.captured;
+    if capture_requested && response.captured.is_none() {
+        return Err(BrowserError::new(
+            BrowserErrorKind::ParseError,
+            "backend returned no capture for a capture request",
+        ));
+    }
+    if let Some(captured) = &response.captured {
+        validate_captured(captured)?;
+    }
     let response = limits::apply(response);
     tracing::info!(
         plugin_id = %plugin_id,
         origin = %origin,
         status = response.status,
         items = response.items.len(),
+        captured = response.captured.is_some(),
         truncated = response.truncated,
         duration_ms = started.elapsed().as_millis() as u64,
         "browser fetch completed"
@@ -95,10 +133,39 @@ pub fn fetch_rendered(
     Ok(response)
 }
 
+/// 截图结果形状与体积校验：空图 / 非 data URL / 超大图都显性失败。
+fn validate_captured(page: &CapturedPage) -> Result<(), BrowserError> {
+    if page.width == 0 || page.height == 0 {
+        return Err(BrowserError::new(
+            BrowserErrorKind::ParseError,
+            "capture has zero pixel dimensions",
+        ));
+    }
+    if !page.image.starts_with("data:image/") {
+        return Err(BrowserError::new(
+            BrowserErrorKind::ParseError,
+            "capture image is not a data URL",
+        ));
+    }
+    if page.image.len() > limits::MAX_CAPTURE_IMAGE_BYTES {
+        return Err(BrowserError::new(
+            BrowserErrorKind::TooLarge,
+            format!(
+                "capture image exceeded {} bytes",
+                limits::MAX_CAPTURE_IMAGE_BYTES
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BrowserRequest, ExtractedItem, ListSpec, WaitUntil};
+    use crate::model::{
+        BrowserRequest, CaptureSpec, CapturedPage, ExtractedItem, ImageFormat, ListSpec, PageSpec,
+        WaitUntil,
+    };
     use crate::ports::RenderedPage;
     use std::sync::{Arc, Mutex};
 
@@ -131,7 +198,7 @@ mod tests {
             self.seen
                 .lock()
                 .expect("seen lock")
-                .push(request.script.to_string());
+                .push(request.script.unwrap_or("<capture-only>").to_string());
             self.response.clone().unwrap_or_else(|| {
                 Err(BrowserError::new(
                     BrowserErrorKind::Unavailable,
@@ -149,6 +216,7 @@ mod tests {
             allow_private_network: false,
             extract_list: None,
             extract_page: None,
+            capture: None,
         }
     }
 
@@ -197,7 +265,8 @@ mod tests {
             response: Some(Ok(RenderedPage {
                 status: 200,
                 final_url: "https://example.com/list".to_string(),
-                payload: payload(),
+                payload: Some(payload()),
+                captured: None,
             })),
             ..FakePorts::default()
         };
@@ -215,6 +284,139 @@ mod tests {
         let seen = ports.seen.lock().expect("seen lock").clone();
         assert_eq!(seen.len(), 1, "私网未申请时只应产生脚本一次调用");
         assert!(seen[0].contains("querySelectorAll"));
+    }
+
+    fn snapshot() -> CapturedPage {
+        CapturedPage {
+            image: "data:image/jpeg;base64,AAAA".to_string(),
+            width: 1_200,
+            height: 900,
+            truncated: false,
+        }
+    }
+
+    fn capture_spec() -> CaptureSpec {
+        CaptureSpec {
+            full_page: true,
+            width: 1_200,
+            format: ImageFormat::Jpeg,
+            quality: 72,
+        }
+    }
+
+    /// 只截图时跳过提取脚本：整页文本不需要，且截图请求不应被 evaluate 上限拖垮
+    #[test]
+    fn capture_only_skips_the_extraction_script() {
+        let ports = FakePorts {
+            allow_permission: true,
+            response: Some(Ok(RenderedPage {
+                status: 200,
+                final_url: "https://example.com/a".to_string(),
+                payload: None,
+                captured: Some(snapshot()),
+            })),
+            ..FakePorts::default()
+        };
+        let mut req = request("https://example.com/a");
+        req.capture = Some(capture_spec());
+        let response = fetch_rendered(&ports, "plugin", req).expect("capture");
+        assert_eq!(
+            response.captured.as_ref().map(|page| page.width),
+            Some(1_200)
+        );
+        let seen = ports.seen.lock().expect("seen lock").clone();
+        assert_eq!(seen, vec!["<capture-only>".to_string()]);
+    }
+
+    /// 文本与截图可同一次渲染完成，脚本仍执行
+    #[test]
+    fn text_and_capture_share_one_render() {
+        let ports = FakePorts {
+            allow_permission: true,
+            response: Some(Ok(RenderedPage {
+                status: 200,
+                final_url: "https://example.com/a".to_string(),
+                payload: Some(payload()),
+                captured: Some(snapshot()),
+            })),
+            ..FakePorts::default()
+        };
+        let mut req = request("https://example.com/a");
+        req.extract_page = Some(PageSpec {
+            content: Some("article".to_string()),
+        });
+        req.capture = Some(capture_spec());
+        let response = fetch_rendered(&ports, "plugin", req).expect("text+capture");
+        assert_eq!(response.text.as_deref(), Some("body"));
+        assert!(response.captured.is_some());
+        assert!(ports.seen.lock().expect("seen lock")[0].contains("article"));
+    }
+
+    /// 请求了截图但后端没给图：显性失败，不返回「成功但没有图」
+    #[test]
+    fn capture_request_without_snapshot_is_a_parse_error() {
+        let ports = FakePorts {
+            allow_permission: true,
+            response: Some(Ok(RenderedPage {
+                status: 200,
+                final_url: "https://example.com/a".to_string(),
+                payload: Some("{}".to_string()),
+                captured: None,
+            })),
+            ..FakePorts::default()
+        };
+        let mut req = request("https://example.com/a");
+        req.capture = Some(capture_spec());
+        let error = fetch_rendered(&ports, "plugin", req).expect_err("missing snapshot");
+        assert_eq!(error.kind(), BrowserErrorKind::ParseError);
+    }
+
+    /// 截图必须是 data URL；普通 URL / 空图不能当成功结果
+    #[test]
+    fn capture_image_must_be_a_data_url() {
+        let ports = FakePorts {
+            allow_permission: true,
+            response: Some(Ok(RenderedPage {
+                status: 200,
+                final_url: "https://example.com/a".to_string(),
+                payload: None,
+                captured: Some(CapturedPage {
+                    image: "https://example.com/a.png".to_string(),
+                    ..snapshot()
+                }),
+            })),
+            ..FakePorts::default()
+        };
+        let mut req = request("https://example.com/a");
+        req.capture = Some(capture_spec());
+        let error = fetch_rendered(&ports, "plugin", req).expect_err("bad data url");
+        assert_eq!(error.kind(), BrowserErrorKind::ParseError);
+    }
+
+    /// 截图体积超过上限时是 too-large，不是截断坏图
+    #[test]
+    fn oversized_capture_is_rejected() {
+        let image = format!(
+            "data:image/png;base64,{}",
+            "a".repeat(crate::limits::MAX_CAPTURE_IMAGE_BYTES)
+        );
+        let ports = FakePorts {
+            allow_permission: true,
+            response: Some(Ok(RenderedPage {
+                status: 200,
+                final_url: "https://example.com/a".to_string(),
+                payload: None,
+                captured: Some(CapturedPage {
+                    image,
+                    ..snapshot()
+                }),
+            })),
+            ..FakePorts::default()
+        };
+        let mut req = request("https://example.com/a");
+        req.capture = Some(capture_spec());
+        let error = fetch_rendered(&ports, "plugin", req).expect_err("too large");
+        assert_eq!(error.kind(), BrowserErrorKind::TooLarge);
     }
 
     /// 端实现错误原样透传（超时 / 不可用等分类不丢）
@@ -249,7 +451,8 @@ mod tests {
             response: Some(Ok(RenderedPage {
                 status: 200,
                 final_url: "https://example.com/".to_string(),
-                payload,
+                payload: Some(payload),
+                captured: None,
             })),
             ..FakePorts::default()
         };
@@ -269,7 +472,8 @@ mod tests {
             response: Some(Ok(RenderedPage {
                 status: 200,
                 final_url: "https://example.com/".to_string(),
-                payload: "{}".to_string(),
+                payload: Some("{}".to_string()),
+                captured: None,
             })),
             ..FakePorts::default()
         });

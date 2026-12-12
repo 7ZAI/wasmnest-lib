@@ -15,6 +15,24 @@ pub const MAX_ITEMS: usize = 200;
 /// 页面 HTML 字节上限（供后端在进入提取前限制内存占用）
 pub const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 
+/// 截图最小视口宽度（CSS 像素）
+pub const MIN_CAPTURE_WIDTH: u32 = 320;
+
+/// 截图最大视口宽度（CSS 像素）；超过会放大内存与图片体积
+pub const MAX_CAPTURE_WIDTH: u32 = 1920;
+
+/// 截图最大页面高度（CSS 像素）；超出部分不渲染
+pub const MAX_CAPTURE_HEIGHT: u32 = 16_000;
+
+/// 截图 data URL 的字符上限（约 8 MiB 图片数据）
+pub const MAX_CAPTURE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// 截图 JPEG 质量下界
+pub const MIN_CAPTURE_QUALITY: u8 = 30;
+
+/// 截图 JPEG 质量上界
+pub const MAX_CAPTURE_QUALITY: u8 = 90;
+
 /// 按上限收敛响应，返回 `truncated` 是否被置位
 ///
 /// 空字符串收敛为 `None`：空文本与「页面没有文本」在消费侧同义，保留 `Some("")`
@@ -82,6 +100,7 @@ mod tests {
             content_text: content,
             items,
             truncated: false,
+            captured: None,
         }
     }
 

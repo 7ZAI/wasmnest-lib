@@ -14,7 +14,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
 
 use crate::error::{BrowserError, BrowserErrorKind};
-use crate::model::{BrowserRequest, ListSpec, PageSpec, WaitUntil};
+use crate::limits::{
+    MAX_CAPTURE_QUALITY, MAX_CAPTURE_WIDTH, MIN_CAPTURE_QUALITY, MIN_CAPTURE_WIDTH,
+};
+use crate::model::{BrowserRequest, CaptureSpec, ListSpec, PageSpec, WaitUntil};
 
 /// 超时下界（毫秒）
 pub const MIN_TIMEOUT_MS: u32 = 1;
@@ -38,6 +41,8 @@ pub struct ValidatedRequest {
     pub extract_list: Option<ListSpec>,
     /// 正文提取规格
     pub extract_page: Option<PageSpec>,
+    /// 收敛后的截图规格
+    pub capture: Option<CaptureSpec>,
 }
 
 /// 校验请求并返回可执行计划
@@ -87,7 +92,17 @@ where
         timeout_ms: clamp_timeout(request.timeout_ms),
         extract_list: request.extract_list.clone(),
         extract_page: request.extract_page.clone(),
+        capture: request.capture.map(normalize_capture),
     })
+}
+
+/// 截图参数只收敛、不拒绝：宽度与质量落到安全区间，避免插件把内存放大到宿主。
+fn normalize_capture(spec: CaptureSpec) -> CaptureSpec {
+    CaptureSpec {
+        width: spec.width.clamp(MIN_CAPTURE_WIDTH, MAX_CAPTURE_WIDTH),
+        quality: spec.quality.clamp(MIN_CAPTURE_QUALITY, MAX_CAPTURE_QUALITY),
+        ..spec
+    }
 }
 
 /// 收敛超时到 `1..=30000` 毫秒
@@ -301,6 +316,7 @@ mod tests {
             allow_private_network: false,
             extract_list: None,
             extract_page: None,
+            capture: None,
         }
     }
 

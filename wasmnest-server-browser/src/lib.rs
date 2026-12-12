@@ -49,8 +49,14 @@ pub mod wire;
 
 pub use error::{BrowserError, BrowserErrorKind};
 pub use guard::{ensure_public_ip, is_private_ip, is_private_url, validate_url, ValidatedRequest};
-pub use limits::{MAX_HTML_BYTES, MAX_ITEMS, MAX_TEXT_BYTES};
-pub use model::{BrowserRequest, BrowserResponse, ExtractedItem, ListSpec, PageSpec, WaitUntil};
+pub use limits::{
+    MAX_CAPTURE_HEIGHT, MAX_CAPTURE_IMAGE_BYTES, MAX_CAPTURE_QUALITY, MAX_CAPTURE_WIDTH,
+    MAX_HTML_BYTES, MAX_ITEMS, MAX_TEXT_BYTES, MIN_CAPTURE_QUALITY, MIN_CAPTURE_WIDTH,
+};
+pub use model::{
+    BrowserRequest, BrowserResponse, CaptureSpec, CapturedPage, ExtractedItem, ImageFormat,
+    ListSpec, PageSpec, WaitUntil,
+};
 pub use ports::{install, install_ports, BrowserPorts, RenderRequest, RenderedPage};
 pub use service::fetch_rendered;
 pub use wire::PERMISSION_NETWORK_BROWSER;
@@ -60,13 +66,13 @@ pub use wire::PERMISSION_NETWORK_BROWSER;
 /// 与 `wit/browser.wit` 的 `package` 行逐字一致（下方锁测试断言），也是宿主
 /// `MODULE_INTERFACES` 各项的前缀。拆包后每个能力域独立版本：只在本包 WIT
 /// 变更时 bump。
-pub const WIT_PACKAGE: &str = "wasmnest:browser@0.0.1";
+pub const WIT_PACKAGE: &str = "wasmnest:browser@0.0.2";
 
 /// 能力模块名（宿主白名单键；纯字符串，默认可用）
 pub const MODULE_NAME: &str = "browser";
 
 /// 本模块提供的 guest interface 路径（与 WIT 契约逐字一致）
-pub const MODULE_INTERFACES: &[&str] = &["wasmnest:browser@0.0.1/host-browser"];
+pub const MODULE_INTERFACES: &[&str] = &["wasmnest:browser@0.0.2/host-browser"];
 
 /// 本模块读写的权限位（与权限词汇真源逐字一致）
 pub const MODULE_PERMISSIONS: &[&str] = &[PERMISSION_NETWORK_BROWSER];
@@ -166,6 +172,12 @@ impl wit::Host for WasmPluginState {
             extract_page: req.extract_page.map(|page| PageSpec {
                 content: page.content,
             }),
+            capture: req.capture.map(|spec| CaptureSpec {
+                full_page: spec.full_page,
+                width: spec.width,
+                format: from_wit_image_format(spec.format),
+                quality: spec.quality,
+            }),
         };
         let ports = ports::ports();
         let response = fetch_rendered(ports.as_ref(), &self.plugin_id, request)
@@ -180,6 +192,14 @@ fn from_wit_wait_until(value: wit::WaitUntil) -> WaitUntil {
         wit::WaitUntil::Load => WaitUntil::Load,
         wit::WaitUntil::DomContentLoaded => WaitUntil::DomContentLoaded,
         wit::WaitUntil::NetworkIdle => WaitUntil::NetworkIdle,
+    }
+}
+
+#[cfg(feature = "common-host")]
+fn from_wit_image_format(value: wit::ImageFormat) -> ImageFormat {
+    match value {
+        wit::ImageFormat::Png => ImageFormat::Png,
+        wit::ImageFormat::Jpeg => ImageFormat::Jpeg,
     }
 }
 
@@ -202,6 +222,12 @@ fn into_wit_response(response: BrowserResponse) -> wit::Response {
             })
             .collect(),
         truncated: response.truncated,
+        captured: response.captured.map(|page| wit::CapturedPage {
+            image: page.image,
+            width: page.width,
+            height: page.height,
+            truncated: page.truncated,
+        }),
     }
 }
 
@@ -247,5 +273,7 @@ mod wit_package_lock {
         assert!(raw.contains("interface host-browser"));
         assert!(raw.contains("world cap-browser"));
         assert!(raw.contains("fetch-rendered: func(req: request) -> result<response, string>"));
+        assert!(raw.contains("capture: option<capture-spec>"));
+        assert!(raw.contains("captured: option<captured-page>"));
     }
 }

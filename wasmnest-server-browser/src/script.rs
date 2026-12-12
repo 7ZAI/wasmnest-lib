@@ -183,6 +183,7 @@ pub fn parse_payload(
         content_text: non_empty(payload.content_text),
         items,
         truncated: false,
+        captured: None,
     })
 }
 
@@ -237,6 +238,7 @@ mod tests {
             timeout_ms: 5_000,
             extract_list: None,
             extract_page: None,
+            capture: None,
         }
     }
 
