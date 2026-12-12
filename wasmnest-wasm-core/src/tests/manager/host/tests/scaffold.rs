@@ -99,6 +99,7 @@ pub(super) async fn setup_host() -> PluginHost {
         storage,
         wasm_runtime,
         wasm_plugins: Arc::new(RwLock::new(HashMap::new())),
+        wasm_load_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         owner_sink: HostOwnerFailureSink::new(),
         owner_cleanup_skipped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         guest_lifecycle_skipped: Arc::new(std::sync::atomic::AtomicU64::new(0)),

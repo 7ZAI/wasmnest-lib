@@ -491,6 +491,21 @@ impl PluginHost {
             //    **仅 worker 类别可达**：非 worker 声明 preopen 在加载期
             //    被显性拒绝，主 wasm-app 数据目录走 host-fs + fs_request_auth，
             //    无实例漂移——本分支是 worker 预留能力的重建前置。
+            // 两段式启动：业务应用不在 boot 期编译，首次激活时按需加载（幂等）。
+            // 先确保实例存在，再走「属主已停 / 预打开目录漂移」的重建判定。
+            if self.get_instance(plugin_id).await.is_none() {
+                if let Err(e) = self.ensure_wasm_instance(plugin_id).await {
+                    tracing::error!(
+                        plugin_id = %plugin_id,
+                        error = %e,
+                        "WASM plugin load failed on demand"
+                    );
+                    self.mark_error(plugin_id, format!("WASM module not loaded: {e}"))
+                        .await;
+                    return Err(e);
+                }
+            }
+
             let rebuild_reason: Option<String> = {
                 let entry = self.get_instance(plugin_id).await;
                 match &entry {
@@ -515,10 +530,8 @@ impl PluginHost {
                             )
                         })
                     }
-                    // 实例缺失：走重建路径补建（与 reload 语义一致）
-                    None if !plan.declared_preopen_dirs.is_empty() => {
-                        Some("no wasm instance".to_string())
-                    }
+                    // 实例缺失：上面已按需加载；仍缺失时走重建路径再试一次（fail-visible）
+                    None => Some("no wasm instance".to_string()),
                     _ => None,
                 }
             };

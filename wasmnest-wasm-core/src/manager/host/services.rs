@@ -416,6 +416,7 @@ impl Clone for PluginHost {
             storage: self.storage.clone(),
             wasm_runtime: self.wasm_runtime.clone(),
             wasm_plugins: self.wasm_plugins.clone(),
+            wasm_load_locks: self.wasm_load_locks.clone(),
             owner_sink: self.owner_sink.clone(),
             owner_cleanup_skipped: self.owner_cleanup_skipped.clone(),
             guest_lifecycle_skipped: self.guest_lifecycle_skipped.clone(),

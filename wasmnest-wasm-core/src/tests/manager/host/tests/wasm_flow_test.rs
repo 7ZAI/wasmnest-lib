@@ -362,3 +362,38 @@ fn retired_auth_center_discovery_is_not_reintroduced() {
         violations.join("\n")
     );
 }
+
+// ==================== 两段式启动：扫描期预检 ====================
+
+/// 扫描期部署预检：产物缺失 → Error 态入表，且**不编译**
+///
+/// 两段式启动不在 boot 期实例化业务应用，但「打包残缺」仍必须在清单阶段可见；
+/// 预检只查路径存在性，实例表保持空。
+#[tokio::test(flavor = "multi_thread")]
+async fn scan_validation_marks_missing_wasm_as_error_without_compiling() {
+    let host = setup_host().await;
+    let plugin_id = "com.wasmnest.test-missing-wasm";
+    let mut plugin = make_plugin(plugin_id, PluginSource::FileScan, PluginState::Loaded);
+    plugin.manifest.rust_library = "missing_plugin".to_string();
+    plugin.extension_path = std::env::temp_dir()
+        .join("wasmnest-missing-wasm-fixture")
+        .to_string_lossy()
+        .to_string();
+    host.plugins
+        .write()
+        .await
+        .insert(plugin_id.to_string(), plugin);
+
+    host.validate_wasm_artifacts().await;
+
+    let info = host.get_plugin(plugin_id).await.expect("plugin present");
+    assert!(
+        matches!(&info.state, PluginState::Error { error } if error.contains("WASM module not found")),
+        "产物缺失必须在清单阶段暴露为 Error，实际：{:?}",
+        info.state
+    );
+    assert!(
+        host.get_instance(plugin_id).await.is_none(),
+        "部署预检不得编译 wasm"
+    );
+}

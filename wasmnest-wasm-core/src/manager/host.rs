@@ -444,6 +444,11 @@ pub struct PluginHost {
     /// [`PluginHost::call_guest`] 门面触达。map 锁只保护索引结构本身，取到
     /// 条目 Arc 后立即释放，插件间互不阻塞
     wasm_plugins: Arc<RwLock<HashMap<String, Arc<WasmInstanceEntry>>>>,
+    /// 按插件的 WASM 加载门（两段式启动：后台预载与首次激活按需加载互斥）
+    ///
+    /// 同一插件只编译一次；不同插件各持一把门、互不排队。锁只覆盖
+    /// 「二次检查 → 编译 → 入表」，编译本身在 `spawn_blocking`。
+    wasm_load_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// 属主实例级失败回报端口（`event-loop` 模型；见 [`HostOwnerFailureSink`]）
     owner_sink: Arc<HostOwnerFailureSink>,
     /// 因属主先停而跳过的 guest 清理（`on_shutdown` / `deactivate`）计数
@@ -523,7 +528,29 @@ pub struct HostAssemblyParts {
 }
 
 impl PluginHost {
-    /// 创建 PluginHost 并加载所有插件（静态注册 + 文件扫描 + WASM）
+    /// 创建 PluginHost 并完成完整装配（扫描 + 全部 WASM 实例化 + 角色驱动激活 +
+    /// 持久化自动激活）
+    ///
+    /// 兼容入口：测试与「要求全部实例就绪」的调用方走这里。桌面宿主走两段式——
+    /// [`Self::scan`] 先出清单，[`Self::warm_up_role_driven`] 让服务层就绪，
+    /// 业务应用首次激活时由 [`Self::ensure_wasm_instance`] 按需编译。
+    pub async fn new(
+        parts: crate::host_api::context::HostStorageParts,
+        plugins_dir: &Path,
+        user_plugins_dir: &Path,
+        assembly: HostAssemblyParts,
+    ) -> Arc<Self> {
+        let host = Self::scan(parts, plugins_dir, user_plugins_dir, assembly).await;
+        host.instantiate_scanned_wasm_plugins().await;
+        host.finish_boot().await;
+        host
+    }
+
+    /// 只扫描并装配宿主上下文（两段式启动第一段）：不编译任何 WASM、不激活插件
+    ///
+    /// 扫描只读 `plugin.json`，清单因此可以在几十毫秒内交给壳；WASM 编译与
+    /// 激活由调用方决定节奏：[`Self::warm_up_role_driven`] 先把服务层拉起，
+    /// 业务应用留给 [`Self::ensure_wasm_instance`]（首次激活时按需）。
     ///
     /// # Arguments
     /// * `parts` - 宿主持久化装配面（KV / 授权账本 / 设置项 / 私有库工厂 + 根目录；
@@ -536,7 +563,7 @@ impl PluginHost {
     /// 返回 `Arc<Self>`：宿主需要自身的弱引用注入属主失败回报端口
     /// （`event-loop` 模型的实例级失败收敛，见 [`HostOwnerFailureSink`]），
     /// 也便于调用方共享（原先由调用方各自 `Arc::new`）
-    pub async fn new(
+    pub async fn scan(
         parts: crate::host_api::context::HostStorageParts,
         plugins_dir: &Path,
         // 用户插件目录（app_data_dir/plugins，zip 安装目标，可卸载；dev 合入）
@@ -660,6 +687,7 @@ impl PluginHost {
             storage,
             wasm_runtime,
             wasm_plugins: Arc::new(RwLock::new(HashMap::new())),
+            wasm_load_locks: Arc::new(Mutex::new(HashMap::new())),
             owner_sink: HostOwnerFailureSink::new(),
             owner_cleanup_skipped: Arc::new(AtomicU64::new(0)),
             guest_lifecycle_skipped: Arc::new(AtomicU64::new(0)),
@@ -678,10 +706,11 @@ impl PluginHost {
         // 属主失败回报端口绑定：必须早于任何实例化（属主任务在 trap 时回用它）
         host.owner_sink.bind(&host);
 
-        // WASM 实例化收为一条路径：声明了 `rust_library` 的插件
-        // 按同一函数实例化，未声明的纯前端插件走它的空分支（无实例、原记录入表）；
-        // 文件缺失 / 加载失败 → Error 态入表（manifest 仍注册，列表可见可诊断）
-        host.instantiate_scanned_wasm_plugins().await;
+        // WASM 实例化不在这里发生：扫描路径只落记录，实例由
+        // `instantiate_scanned_wasm_plugins`（完整装配）或
+        // `ensure_wasm_instance`（按需）补齐——两段式启动的清单先出靠这一点。
+        // 部署完整性仍要在清单阶段可见：只查产物存在 / 不逃逸目录（不编译）。
+        host.validate_wasm_artifacts().await;
 
         // 两阶段初始化：将 PluginHost（作为 PluginServices 实现）注入 WasmHostContext
         // 必须在 auto_activate 之前完成，否则 host_session_lifecycle_register 无法获取宿主服务
@@ -710,22 +739,49 @@ impl PluginHost {
         // 注册所有已加载插件的 manifest contributes 到 registry
         host.register_manifest_contributions().await;
 
+        host
+    }
+
+    /// 完整装配的收尾（两段式之外的兼容路径）：角色驱动层 → 持久化自动激活 → 汇总日志
+    ///
+    /// 要求 WASM 实例已就绪；[`Self::new`] 在调用本方法前已全部实例化。
+    /// 桌面两段式不走这里（业务应用按需加载），只调用
+    /// [`Self::warm_up_role_driven`]。
+    pub async fn finish_boot(&self) {
         // 4. 角色驱动层优先激活（core-plugin-manager）：L1 基础服务
         // → L2 内部统一业务应用，均由 manifest `type` 驱动、先于 L3 业务应用——
         // L1 的能力注册表装配必须先于消费方的依赖检查，L2 的裁决面须先于业务面就绪
-        host.activate_role_driven_components().await;
+        self.activate_role_driven_components().await;
 
         // 5. 根据持久化状态自动激活之前已激活的插件
         tracing::info!("[PluginHost] Starting auto-activation from persisted state...");
-        host.auto_activate_from_persisted_state().await;
+        self.auto_activate_from_persisted_state().await;
 
-        let count = host.plugins.read().await.len();
-        let wasm_count = host.wasm_plugins.read().await.len();
-        // 汇总日志按真实状态分计数：degraded/error 不再隐没在 activated 里
+        self.log_boot_summary().await;
+    }
+
+    /// 两段式启动第二段：只实例化并激活角色驱动的 L1/L2 组件
+    ///
+    /// 业务应用（L3）不在启动期编译——首次激活时由 [`Self::ensure_wasm_instance`]
+    /// 按需加载，避免把用户不打开的应用全部现编（冷缓存下这是首屏的主要等待）。
+    pub async fn warm_up_role_driven(&self) {
+        self.instantiate_scanned_wasm_plugins_where(|loaded| loaded.manifest.kind.is_role_driven())
+            .await;
+        self.activate_role_driven_components().await;
+        tracing::info!(
+            wasm_instances = self.wasm_plugins.read().await.len(),
+            "[PluginHost] role-driven services ready (business apps load on demand)"
+        );
+    }
+
+    /// 装配汇总日志（按真实状态分计数：degraded/error 不隐没在 activated 里）
+    async fn log_boot_summary(&self) {
+        let count = self.plugins.read().await.len();
+        let wasm_count = self.wasm_plugins.read().await.len();
         let mut activated_count = 0usize;
         let mut degraded_count = 0usize;
         let mut error_count = 0usize;
-        for p in host.plugins.read().await.values() {
+        for p in self.plugins.read().await.values() {
             match &p.state {
                 PluginState::Activated => activated_count += 1,
                 PluginState::Degraded { .. } => degraded_count += 1,
@@ -741,7 +797,6 @@ impl PluginHost {
             degraded_count,
             error_count
         );
-        host
     }
 
     /// 将所有已加载插件的 manifest contributes 注册到 registry
