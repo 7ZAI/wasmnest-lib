@@ -598,7 +598,7 @@ impl TypeHubSet {
                     // 待办窗口已被满足，清掉免得再补一次
                     state.join_deadline = None;
                 }
-                tracing::debug!(
+                tracing::trace!(
                     service_type = %hub.service_type,
                     hub_id = hub.id,
                     reason = reason.as_str(),

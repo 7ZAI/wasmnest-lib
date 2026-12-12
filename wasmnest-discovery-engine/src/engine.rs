@@ -287,7 +287,7 @@ pub fn browse(
                     // handle_browse_event 同口径）。TXT `id` == 本机 NodeId
                     // 即自身，跳过不推送——否则设备列表出现自己、拨号连自己
                     if is_self_broadcast(task_ports.as_ref(), &txt_records) {
-                        tracing::debug!(
+                        tracing::trace!(
                             instance = %info.get_fullname(),
                             "mdns browse self-broadcast filtered"
                         );
