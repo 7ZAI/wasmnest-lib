@@ -224,10 +224,12 @@ impl NodeIdentity {
         };
         let content = serde_json::to_string_pretty(&file).map_err(|e| PeerNetError::IdentitySerialize { source: e })?;
 
-        let outcome = wasmnest_base::private_file::create_private_file_exclusive(path, content.as_bytes())
-            .map_err(|source| PeerNetError::IdentityCreate {
-                path: path.to_path_buf(),
-                source,
+        let outcome =
+            wasmnest_base::private_file::create_private_file_exclusive(path, content.as_bytes()).map_err(|source| {
+                PeerNetError::IdentityCreate {
+                    path: path.to_path_buf(),
+                    source,
+                }
             })?;
         let created = outcome == wasmnest_base::private_file::CreateOutcome::Created;
         if created {

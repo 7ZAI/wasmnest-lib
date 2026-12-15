@@ -609,10 +609,7 @@ pub fn peer_start_node(
             registry.acquire(crate::service::PEER_NODE_SERVICE_KEY, &holder).await
         })
         .map_err(|e| e.to_string())?;
-        return Ok(matches!(
-            outcome,
-            wasmnest_base::service::AcquireOutcome::Started
-        ));
+        return Ok(matches!(outcome, wasmnest_base::service::AcquireOutcome::Started));
     }
     warn_no_lease_assembly("host_peer_start_node");
     let ctx = ports.peer_ctx()?;
@@ -656,8 +653,9 @@ pub fn peer_stop_node(ports: &Arc<dyn PeerPorts>, plugin_id: &str) -> Result<boo
         .map_err(|e| e.to_string())?;
         return match outcome {
             wasmnest_base::service::ReleaseOutcome::NotHeld => Err("not owner of peer node".to_string()),
-            wasmnest_base::service::ReleaseOutcome::Released
-            | wasmnest_base::service::ReleaseOutcome::Stopped => Ok(true),
+            wasmnest_base::service::ReleaseOutcome::Released | wasmnest_base::service::ReleaseOutcome::Stopped => {
+                Ok(true)
+            }
         };
     }
     warn_no_lease_assembly("host_peer_stop_node");

@@ -1080,10 +1080,8 @@ impl ConnectionHandler for InboundConnectionBridge {
             // 内层 handler 放入独立任务并登记 JoinHandle：disconnect_peer /
             // stop_locked 据此按节点中止（连接随任务 drop 关闭，对端活性泵经
             // EOF 感知）。handler 以 EOF/错误结束时本清算路径发 peer-disconnected
-            let join = wasmnest_base::error_boundary::spawn_with_error_boundary(
-                "peer_inbound_handler",
-                inner.handle(conn),
-            );
+            let join =
+                wasmnest_base::error_boundary::spawn_with_error_boundary("peer_inbound_handler", inner.handle(conn));
             {
                 let state = &ctx.state;
                 state
@@ -1773,12 +1771,9 @@ struct DiscoveryRefreshHandler {
 impl wasmnest_base::ports::BusMessageHandler for DiscoveryRefreshHandler {
     fn on_message(&self, _msg: &wasmnest_base::wire::BusMessage) -> anyhow::Result<()> {
         let ctx = Arc::clone(&self.ctx);
-        wasmnest_base::error_boundary::spawn_with_error_boundary(
-            "peer_net_discovery_refresh_handler",
-            async move {
-                request_discovery_refresh(ctx).await;
-            },
-        );
+        wasmnest_base::error_boundary::spawn_with_error_boundary("peer_net_discovery_refresh_handler", async move {
+            request_discovery_refresh(ctx).await;
+        });
         Ok(())
     }
 }
@@ -1860,28 +1855,25 @@ fn spawn_discovery_refresh_subscriber(ctx: Arc<PeerCtx>) {
     if DISCOVERY_REFRESH_SUBSCRIBED.swap(true, Ordering::SeqCst) {
         return;
     }
-    wasmnest_base::error_boundary::spawn_with_error_boundary(
-        "peer_net_discovery_refresh_subscriber",
-        async move {
-            // 就绪判据由各端 bus 端口给（`BusPort::is_ready`）：未就绪轮询等待——
-            // 早注册在 late-bound 总线上会落到占位总线，订阅永远收不到消息
-            loop {
-                if ctx.ports.bus.is_ready() {
-                    ctx.ports
-                        .bus
-                        .subscribe_static(
-                            DISCOVERY_REFRESH_SUBSCRIBER,
-                            DISCOVERY_REFRESH_TOPIC,
-                            Box::new(DiscoveryRefreshHandler { ctx: ctx.clone() }),
-                        )
-                        .await;
-                    tracing::info!("peer discovery refresh subscriber registered");
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    wasmnest_base::error_boundary::spawn_with_error_boundary("peer_net_discovery_refresh_subscriber", async move {
+        // 就绪判据由各端 bus 端口给（`BusPort::is_ready`）：未就绪轮询等待——
+        // 早注册在 late-bound 总线上会落到占位总线，订阅永远收不到消息
+        loop {
+            if ctx.ports.bus.is_ready() {
+                ctx.ports
+                    .bus
+                    .subscribe_static(
+                        DISCOVERY_REFRESH_SUBSCRIBER,
+                        DISCOVERY_REFRESH_TOPIC,
+                        Box::new(DiscoveryRefreshHandler { ctx: ctx.clone() }),
+                    )
+                    .await;
+                tracing::info!("peer discovery refresh subscriber registered");
+                return;
             }
-        },
-    );
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    });
 }
 
 /// 前端事件名 → 插件总线 topic 映射（非对等事件返回 None 不桥接）

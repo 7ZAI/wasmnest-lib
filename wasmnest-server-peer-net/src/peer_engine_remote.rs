@@ -23,8 +23,8 @@ use crate::base::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use wasmnest_p2p_engine::Multiaddr;
 use wasmnest_base::error::{AppError, Result};
+use wasmnest_p2p_engine::Multiaddr;
 
 use super::{map_peer_net_error, parse_node_id, runtime_snapshot, PeerCtx};
 
