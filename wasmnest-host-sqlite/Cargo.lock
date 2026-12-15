@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-base"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -600,11 +600,11 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.0.1"
+version = "0.3.0"
 
 [[package]]
 name = "wasmnest-host-api-core"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tracing",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-host-sqlite"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "rusqlite",

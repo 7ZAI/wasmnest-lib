@@ -20,7 +20,7 @@
 
 [package]
 name = "wasmnest-wasm-core"
-version = "0.0.1"
+version = "0.3.0"
 description = "WasmNest 插件机制整核（单一形态，2026-10-13 起无 common/bare 之分）：wasmtime 组件模型宿主 + host-* 原语 + 安全闸门 + 宿主主库（db）"
 authors = ["binblink"]
 license = "MIT"
@@ -28,7 +28,6 @@ repository = "https://github.com/7ZAI/BedCode"
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [features]
 # ==================== 单形态（wasm-core 无端之分） ====================
@@ -87,18 +86,18 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # 契约常量（包名 / 版本唯一手写真源）：普通 crate 依赖 + `use`，不再跨目录
 # `include!`——`cargo package` 的归档只含 crate 目录内文件，跨目录 include 会让
 # 验证构建必失败，且 rust-analyzer / 增量重编都看不见这条依赖边。
-wasmnest-contract = { path = "../wasmnest-contract", version = "0.0.1" }
+wasmnest-contract = { path = "../wasmnest-contract", version = "0.3.0" }
 
 # 机制内核（仓库根，双端共享锚点）：HostModule / WasmPluginState / HostPorts / 注册表
-wasmnest-host-kit = { path = "../wasmnest-host-kit", version = "0.1.0" }
+wasmnest-host-kit = { path = "../wasmnest-host-kit", version = "0.3.0" }
 
 # host_api 共享实现核（无 WIT 依赖域的实现层；本 crate 只持各域 adapter）
-wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.0.1" }
+wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.3.0" }
 
 # 桌面基础层（错误/常量/错误边界/系统信息/网络配置/连接身份/端口 traits）。
 # **双端共享基础层，无条件保留**——移动 fork 自持的 error.rs 是
 # fork 漂移，机制面合一正向对齐本 crate 真源
-wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
+wasmnest-base = { path = "../wasmnest-base", version = "0.3.0" }
 
 # 能力域 crate 依赖边已全部摘除（ws / http / peer）：端点登记、HTTP 任务执行器
 # 与 peer 上下文（`PeerCtx` 类型）均随各自 adapter 迁各端宿主，内核只消费中立
@@ -178,7 +177,7 @@ sha2 = "0.10"
 # 应用更新判定的共享纯逻辑（更新源自证 / Release 挑选 / 元数据校验 / 下载参数
 # 自证；零内部依赖，错误类型归该 crate）：内核只取 manifest `update` 段类型与
 # 装载期两条判定，双端宿主取完整判定面
-wasmnest-app-update = { path = "../wasmnest-app-update", version = "0.0.1" }
+wasmnest-app-update = { path = "../wasmnest-app-update", version = "0.3.0" }
 
 # Windows：应用 CLI PATH 变更后的 WM_SETTINGCHANGE 广播（仅 desktop-assembly 的
 # 宿主服务面使用；平台定位/COM 已随 opener 迁桌面宿主）
@@ -191,7 +190,7 @@ tempfile = "3"
 # 核心生产形态零 SQLite；真实 SQL 语义用例（schema / 迁移 / 批次回滚 /
 # 授权账本一致性）随实现住 `wasmnest-host-sqlite`，本 crate 的测试需要真实库时
 # 只在 dev 构建链接它（`cargo tree -e normal` 不含 dev-dependencies）。
-wasmnest-host-sqlite = { path = "../wasmnest-host-sqlite", version = "0.0.1" }
+wasmnest-host-sqlite = { path = "../wasmnest-host-sqlite", version = "0.3.0" }
 rusqlite = { version = "0.32", features = ["bundled", "hooks", "limits", "extra_check"] }
 
 # 原 `flume` 夹具构建 dev-dep（manager/runtime/fixture_build.rs）

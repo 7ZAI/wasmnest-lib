@@ -147,11 +147,11 @@ checksum = "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.0.1"
+version = "0.3.0"
 
 [[package]]
 name = "wasmnest-host-api-core"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tracing",

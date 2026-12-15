@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-base"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1087,11 +1087,11 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.0.1"
+version = "0.3.0"
 
 [[package]]
 name = "wasmnest-crypto-engine"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-link-crypto"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64",

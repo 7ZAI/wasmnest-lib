@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-base"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "actix-cors",
  "actix-service",
@@ -3152,11 +3152,11 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.0.1"
+version = "0.3.0"
 
 [[package]]
 name = "wasmnest-crypto-engine"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3172,7 +3172,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-host-kit"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "inventory",
  "serde",
@@ -3183,7 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-http"
-version = "0.0.1"
+version = "0.3.1"
 dependencies = [
  "actix-service",
  "actix-web",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-server-link-crypto"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

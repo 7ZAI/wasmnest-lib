@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-base"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -832,11 +832,11 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.0.1"
+version = "0.3.0"
 
 [[package]]
 name = "wasmnest-ws-client-engine"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures-util",

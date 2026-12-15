@@ -1,13 +1,12 @@
 [package]
 name = "wasmnest-base"
-version = "0.0.1"
+version = "0.3.0"
 license = "MIT"
 description = "WasmNest 共享基础层：错误信封/常量/错误边界/系统信息 DTO/网络配置形状/连接身份/流量过滤责任链/指标形状/服务器状态形状/端口 traits，以及 `transport` feature 下的传输面组合契约（TransportFace）与单面/多面 Actix 服务端启动。默认依赖树只依赖零依赖契约仓（无 tauri / actix / rusqlite / notify / link-crypto / mdns-sd / sysinfo）；`tauri-compat` / `mdns` / `system-info` / `transport` 为可选 feature 且默认关，由消费方显式开启，保证默认形态的依赖边界最小"
 authors = ["binblink"]
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [features]
 # `tauri-compat`（**2026-11-08 起默认关**）：只为 `From<tauri::Error> for AppError`
@@ -66,7 +65,7 @@ tauri = { version = "2", features = [], optional = true }
 # 零依赖共享词汇（跨层护栏常量 PLUGIN_DB_* / DEFAULT_ERROR_CODE 真源）。
 # 2026-11-08（P0）：真源自 host-api-core / 本 crate 错误模块上移契约仓——本 crate
 # 不再为 4 个常量依赖机制实现层，向「叶子地基」对齐。
-wasmnest-contract = { path = "../wasmnest-contract", version = "0.0.1" }
+wasmnest-contract = { path = "../wasmnest-contract", version = "0.3.0" }
 
 # error_boundary（futures FutureExt::catch_unwind）
 futures-util = "0.3"

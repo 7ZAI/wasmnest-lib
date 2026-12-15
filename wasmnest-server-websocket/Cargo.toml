@@ -1,13 +1,12 @@
 [package]
 name = "wasmnest-server-websocket"
-version = "0.0.1"
+version = "0.3.0"
 license = "MIT"
 description = "WasmNest 桌面 WebSocket 传输面：连接骨架/插件端点通道/连接与端点注册表 + host-websocket 服务端域引擎 API（服务器启动与优雅停机归宿主组合根）。默认形态 = 引擎机制 + 端口抽象（零 WIT 依赖），但**属传输面：默认依赖树含 actix**——不承诺「任何宿主可直接引用」（边界声明）；`common-host` feature 装配宿主端口取用 / 生命周期钩子（不再自报客户端 WIT 模块，客户端机制归 wasmnest-ws-client-engine）"
 authors = ["binblink"]
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [features]
 # 默认 = 纯引擎（任何宿主可引用：移动端 / 无头测试宿主 / 第三方宿主）
@@ -37,17 +36,17 @@ tracing = { version = "0.1", features = ["attributes"] }
 # 基础层（AppError/Result、常量、端口 traits 与全局注册表、过滤链、指标、
 # 生命周期事件）+ `transport` feature 的传输面组合契约（TransportFace）。
 # `transport` 显式开启：face 契约与 Actix 服务端启动同住基底，本面不再依赖第二层薄壳。
-wasmnest-base = { path = "../wasmnest-base", version = "0.0.1", features = ["transport"] }
+wasmnest-base = { path = "../wasmnest-base", version = "0.3.0", features = ["transport"] }
 
 # 链路加密域（策略 / 握手 / 帧密码）。
 # 传输面的共享下层，不是另一个传输面：websocket 与 http 都直接依赖它，
 # 彼此之间仍零横向 import。
-wasmnest-server-link-crypto = { path = "../wasmnest-server-link-crypto", version = "0.0.1" }
+wasmnest-server-link-crypto = { path = "../wasmnest-server-link-crypto", version = "0.3.0" }
 
 # ==================== 插件绑定层（host-websocket 服务端域端口 / 钩子） ====================
 # 全部 optional：只随 `common-host` feature 进编译图——无 feature 时纯引擎形态。
 # 机制内核：插件实例状态（`ports_for` 的实例级端口取用）
-wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.1.0" }
+wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.3.0" }
 
 # 能力模块钩子自报（`submit_hooks!` 展开为 inventory 静态提交）
 inventory = { version = "0.3", optional = true }

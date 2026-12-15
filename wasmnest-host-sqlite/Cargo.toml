@@ -26,7 +26,7 @@
 
 [package]
 name = "wasmnest-host-sqlite"
-version = "0.0.1"
+version = "0.3.0"
 description = "WasmNest 主库 / 插件私有库的唯一 SQLite 实现：连接加固 + schema.sql 单一真源 + 幂等迁移（双端宿主共用）"
 authors = ["binblink"]
 license = "MIT"
@@ -34,7 +34,6 @@ repository = "https://github.com/7ZAI/BedCode"
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [dependencies]
 # SQLite 驱动：bundled 只在本 crate 声明（全图 feature 合并后仍只有一份）
@@ -44,11 +43,11 @@ publish = false
 rusqlite = { version = "0.32", features = ["bundled", "hooks", "limits", "extra_check"] }
 
 # 双端错误信封真源（AppError / Result）；本 crate 的每个失败都映射到既有分类
-wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
+wasmnest-base = { path = "../wasmnest-base", version = "0.3.0" }
 
 # 窄端口 trait（插件 KV 仓储等）的定义方：实现方依赖端口，反向不成立（无循环）。
 # spec §4.1 允许的唯一下行方向。
-wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.0.1" }
+wasmnest-host-api-core = { path = "../wasmnest-host-api-core", version = "0.3.0" }
 
 # 设置项时间戳（settings.updated_at）与模型序列化
 chrono = { version = "0.4", features = ["serde"] }

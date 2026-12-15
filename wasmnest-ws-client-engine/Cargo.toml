@@ -13,7 +13,7 @@
 
 [package]
 name = "wasmnest-ws-client-engine"
-version = "0.0.1"
+version = "0.3.0"
 description = "WasmNest WS 出站连接能力域：主句柄表 + reader/writer 双任务 + 心跳 + 退避重连 + 帧信封 + 停用回收。默认形态 = 纯引擎机制 + 端口抽象（零 WIT / 零 SDK / 零平台依赖），任何宿主可直接引用"
 authors = ["binblink"]
 license = "MIT"
@@ -21,7 +21,6 @@ repository = "https://github.com/7ZAI/BedCode"
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [features]
 # 默认形态 = 纯引擎（只连 ws://；默认依赖树仅新增共享基础层 wasmnest-base）
@@ -33,7 +32,7 @@ client-wss = ["tokio-tungstenite/native-tls"]
 
 [dependencies]
 # 共享基础层常量（WS 连接上限 / 超时 / 消息上限 / 发送队列；双端同一真源）
-wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
+wasmnest-base = { path = "../wasmnest-base", version = "0.3.0" }
 
 # 异步运行时原语（任务派生经端口交宿主运行时；本 crate 不假设自身处于 runtime 上下文）
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "time", "macros"] }

@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-audio-engine"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "inventory",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-host-kit"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "inventory",
  "serde",

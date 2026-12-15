@@ -1,13 +1,12 @@
 [package]
 name = "wasmnest-server-http"
-version = "0.0.1"
+version = "0.3.1"
 license = "MIT"
 description = "WasmNest 桌面 HTTP 传输面：动态端点注册表/协议网关/插件代理控制器/认证与流量过滤中间件/DTO 形状锚点 + host-http 能力域的插件绑定层（入站 2 + 出站 2 原语）。默认形态 = 引擎机制 + 端口抽象（零 WIT 依赖），但**属传输面：默认依赖树含 actix**——不承诺「任何宿主可直接引用」（边界声明）；`common-host` feature 装配 WIT 绑定层（bindgen!/HostModule/inventory/impl Host），使能力域与桌面 SDK 脱绑"
 authors = ["binblink"]
 edition = "2021"
 
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
-publish = false
 
 [features]
 # 默认 = 纯引擎（任何宿主可引用：移动端 / 无头测试宿主 / 第三方宿主）
@@ -44,18 +43,18 @@ futures-util = "0.3"
 # 流量过滤链 TrafficFilterChain/Direction/FilterContext/TrafficChannel、指标、
 # 服务器状态形状）+ `transport` feature 的传输面组合契约（TransportFace）。
 # `transport` 显式开启：face 契约与 Actix 服务端启动同住基底，本面不再依赖第二层薄壳。
-wasmnest-base = { path = "../wasmnest-base", version = "0.0.1", features = ["transport"] }
+wasmnest-base = { path = "../wasmnest-base", version = "0.3.0", features = ["transport"] }
 
 # 链路加密域（策略 / 过滤器 / NEGOTIATION_HEADER）。
 # 传输面的共享下层，不是另一个传输面：http 与 websocket 都直接依赖它，
 # 彼此之间仍零横向 import。
-wasmnest-server-link-crypto = { path = "../wasmnest-server-link-crypto", version = "0.0.1" }
+wasmnest-server-link-crypto = { path = "../wasmnest-server-link-crypto", version = "0.3.0" }
 
 # ==================== 插件绑定层（host-http 能力域） ====================
 # 全部 optional：只随 `common-host` feature 进编译图（能力域脱绑 P1）——
 # 无 feature 时 `cargo tree` 不出现以下任何 crate（纯引擎形态）。
 # 机制内核：插件实例状态（`add_to_linker::<S,D>` 的单态 S 必须在本 crate 可命名）
-wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.1.0" }
+wasmnest-host-kit = { path = "../wasmnest-host-kit", optional = true, version = "0.3.0" }
 
 # WIT 契约绑定（`bindgen!` 在 src/plugin_binding.rs，本 crate 自带 provider 侧生成）
 # —— spec D8「能力 crate 不自带 generate!」的前提在本 crate 不成立：宿主侧 `wasmnest`

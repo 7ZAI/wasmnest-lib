@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-app-update"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "semver",
  "serde",
@@ -2064,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-base"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2080,11 +2080,11 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-contract"
-version = "0.0.1"
+version = "0.3.0"
 
 [[package]]
 name = "wasmnest-host-api-core"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tracing",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-host-kit"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "inventory",
  "serde",
@@ -2104,7 +2104,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-host-sqlite"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-wasm-core"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
