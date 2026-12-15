@@ -101,7 +101,21 @@ impl PluginHost {
         if result.is_ok() {
             // 启动**成功**后按 manifest 声明建运行期传输租约（服务端型应用）：
             // 界面挂载 / 卸载不参与，停用 / Error 由 `release_services_for` 回收。
-            self.acquire_background_transport(plugin_id).await;
+            //
+            // 并发重复激活在 inner 里被幂等短路（状态仍是 Activating），此时端点
+            // 尚未登记；照常建租约只会得到「声明了 backgroundTransport 却没有端点」
+            // 的误导性警告。租约只跟**已完成**的激活走——Activated / Degraded 的
+            // 重复调用仍会幂等重试（覆盖上次启动失败后的恢复）。
+            let activating = {
+                let plugins = self.plugins.read().await;
+                plugins
+                    .get(plugin_id)
+                    .map(|loaded| matches!(loaded.state, PluginState::Activating))
+                    .unwrap_or(false)
+            };
+            if !activating {
+                self.acquire_background_transport(plugin_id).await;
+            }
         } else {
             self.release_services_for(plugin_id, "activation failed")
                 .await;
