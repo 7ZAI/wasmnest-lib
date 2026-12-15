@@ -2,7 +2,7 @@
 //!
 //! 对齐 `wasmnest-discovery-engine` / `wasmnest-server-peer-net` 的窄端口先例：
 //! 能力 crate 只声明**自己真正要用的**宿主能力，宿主按需实现并按端装配——
-//! 本 crate 零内部依赖（不引 server-base 的端口 trait），端口词汇自持。
+//! 本 crate 零内部依赖（不引 wasmnest-base 的端口 trait），端口词汇自持。
 //!
 //! | 端口 | 用途 | 宿主侧实现（P1 起） |
 //! | --- | --- | --- |

@@ -2,7 +2,8 @@
 
 use super::scaffold::*;
 use super::*;
-use wasmnest_server_base::constants::PLUGIN_WS_MAX_ENDPOINTS_PER_PLUGIN;
+use crate::plugin_binding::ports::FrameDispatch;
+use wasmnest_base::constants::PLUGIN_WS_MAX_ENDPOINTS_PER_PLUGIN;
 
 #[tokio::test]
 async fn register_endpoint_validates_shape_and_auth() {
@@ -199,7 +200,7 @@ static LINK_CRYPTO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// 链路身份就绪（`required` 策略要求本进程可加密）
 fn ready_identity() {
     let dir = tempfile::tempdir().unwrap();
-    wasmnest_server_core::link_crypto::init_identity(dir.path()).unwrap();
+    wasmnest_server_link_crypto::init_identity(dir.path()).unwrap();
 }
 
 /// 旧的端点级 `encryption` 字段必须显性拒绝，不得被静默忽略
@@ -223,7 +224,7 @@ async fn register_endpoint_rejects_legacy_encryption_field() {
 /// 因此注册阶段不得再制造死端点以外的第二道拒绝。
 #[tokio::test]
 async fn register_endpoint_allows_required_app_policy() {
-    use wasmnest_server_core::link_crypto::{self, EncryptionPolicy};
+    use wasmnest_server_link_crypto::{self as link_crypto, EncryptionPolicy};
 
     let _guard = LINK_CRYPTO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     ready_identity();
@@ -244,7 +245,7 @@ async fn register_endpoint_allows_required_app_policy() {
 #[tokio::test]
 async fn ws_upgrade_rejects_required_app_policy() {
     use actix_web::{test, App};
-    use wasmnest_server_core::link_crypto::{self, EncryptionPolicy};
+    use wasmnest_server_link_crypto::{self as link_crypto, EncryptionPolicy};
 
     let _guard = LINK_CRYPTO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     ready_identity();
@@ -323,8 +324,8 @@ async fn ws_upgrade_negotiates_session_and_roundtrips_frames() {
     use actix_web::{App, HttpServer};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::MaybeTlsStream;
-    use wasmnest_server_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
-    use wasmnest_server_core::link_crypto::{self, ClientWsCrypto, EncryptionPolicy};
+    use wasmnest_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
+    use wasmnest_server_link_crypto::{self as link_crypto, ClientWsCrypto, EncryptionPolicy};
 
     let _guard = LINK_CRYPTO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     ready_identity();
@@ -337,7 +338,7 @@ async fn ws_upgrade_negotiates_session_and_roundtrips_frames() {
         crate::endpoint::EndpointAuth::None,
         None,
         None,
-        Arc::new(TestBus) as Arc<dyn wasmnest_server_base::ports::BusPort>,
+        Arc::new(TestBus) as Arc<dyn wasmnest_base::ports::BusPort>,
     )
     .expect("register endpoint");
     link_crypto::set_app_policy(&plugin, EncryptionPolicy::Required).expect("required 策略");
@@ -436,7 +437,7 @@ async fn ws_upgrade_negotiates_session_and_roundtrips_frames() {
             .expect("seal frame again")
             .into_bytes(),
         outbound_headers: Vec::new(),
-        face: wasmnest_server_base::face::RequestFace::default(),
+        face: wasmnest_base::face::RequestFace::default(),
     };
     chain.run_inbound(&mut inbound).expect("inbound must decrypt");
     assert_eq!(inbound.data, b"hello-sealed");
@@ -452,7 +453,7 @@ async fn ws_upgrade_negotiates_session_and_roundtrips_frames() {
         negotiation: "",
         data: b"reply-plain".to_vec(),
         outbound_headers: Vec::new(),
-        face: wasmnest_server_base::face::RequestFace::default(),
+        face: wasmnest_base::face::RequestFace::default(),
     };
     chain.run_outbound(&mut outbound).expect("outbound must encrypt");
     let opened = crypto
@@ -468,4 +469,19 @@ async fn ws_upgrade_negotiates_session_and_roundtrips_frames() {
     let _ = server_thread.join();
     drop_endpoint(&endpoint.endpoint_id);
     link_crypto::remove_app_policy(&plugin);
+}
+/// 未导出 `events-ws` 的服务端入站帧走统一降级：丢弃 + 计数，且不发布状态事件。
+#[tokio::test]
+async fn endpoint_frame_without_export_is_dropped_and_counted() {
+    let plugin = test_plugin("ep-drop");
+    let fake = FakePorts::with(&[(&plugin, PERMISSION_WS_SERVER)]);
+    fake.set_dispatch_result(FrameDispatch::NotExported);
+    let ports: Arc<dyn WsPorts> = fake.clone();
+
+    wasmnest_base::ws_frame::clear(&plugin);
+    deliver_endpoint_frame(&ports, &plugin, "wse-drop", "client-1", "text", b"hello".to_vec()).await;
+
+    assert_eq!(dropped_frame_count(&plugin), 1, "未导出必须计数");
+    assert!(fake.published().is_empty(), "帧投递不得发布状态事件");
+    wasmnest_base::ws_frame::clear(&plugin);
 }

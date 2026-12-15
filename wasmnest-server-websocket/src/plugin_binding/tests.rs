@@ -1,19 +1,10 @@
-//! `plugin_binding` 的单元测试入口（用例按功能拆至 `tests/`）
+//! `plugin_binding` 服务端域单元测试入口（用例按功能拆至 `tests/`）
 //!
-//! 迁移说明：本组用例自宿主
-//! `src-tauri/src/wasm_core/host_api/ws.rs` 逐条迁入。宿主上下文（权限管理器 +
-//! 消息总线）换成本 crate 内的假端口（见 [`scaffold`]），被断言的行为契约
-//! （权限门 / 属主仲裁 / 队列背压 / 降级计数 / 端点限流 / 凭据红线）逐字保留。
+//! 客户端域（连接 / 队列 / 权限门 / 关闭语义 / 帧投递）随机制迁入
+//! `wasmnest-ws-client-engine`，其测试同住那个 crate；本组只保留服务端端点 /
+//! 连接上下文 / 属主仲裁 / 端点限流。
 
 use super::*;
-mod connect_wss;
 mod connection_context;
-mod events_ws_fallback;
-mod fail_visible;
-mod isolation;
-mod permission_gate;
-mod reclaim;
-mod redact;
 mod scaffold;
 mod server_domain;
-mod was_clean;

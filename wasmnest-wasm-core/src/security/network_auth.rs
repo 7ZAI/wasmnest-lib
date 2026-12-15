@@ -49,7 +49,7 @@
 //! 安全闸门：只回答「这个出站地址要不要问用户 / 有没有问过」，不含任何业务语义
 //! （不判断地址属于哪个服务、不解释重定向链上的业务含义）。
 
-use crate::db::Database;
+use crate::host_api::ports::PromptSink;
 use crate::security::auth_policy::{
     AuthPolicyStore, AuthRecordMatch, AuthRecordSource, AuthResource, GrantOutcome,
     AUTH_EFFECT_ALLOW, AUTH_EFFECT_DENY,
@@ -58,13 +58,8 @@ use crate::security::strategy::{self, StrategyStep, Tier};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::Emitter;
 use tokio::sync::{oneshot, Mutex};
-// db 锁统一为 std Mutex（单形态收口，与 storage.rs / auth_policy.rs 同款裁决：
-// 同步锁 + 短临界区，guard 非 Send 编译器强制无跨 await 持锁）；
-// prompts 锁恒 tokio（本模块内部请求队列状态，双端一致，不在 db 锁收敛范围）
-use std::sync::Mutex as DbMutex;
-
+use wasmnest_host_api_core::auth::AuthLedger;
 /// 出站询问的等待上限（与 fs 侧一致）
 ///
 /// **超时按拒绝**（fail-safe 默认「无应答即拒」）：不落任何记录。
@@ -88,6 +83,17 @@ pub const NETWORK_AUTH_REQUEST_EVENT: &str = "plugin:network-auth-request";
 /// 事件会让现有弹窗、测试与兼容字段同时承担两种形状。
 pub const NETWORK_AUTH_BATCH_REQUEST_EVENT: &str = "plugin:network-auth-batch-request";
 
+// ==================== 出站判定理由码（跨端共享词汇） ====================
+
+/// 硬拒绝记录（用户曾选择「始终拒绝」）
+pub const REASON_DENY_RECORD: &str = "deny-record";
+/// 用户当次拒绝（不持久）
+pub const REASON_USER_DENIED: &str = "user-denied";
+/// 用户当次拒绝并选了「始终拒绝」
+pub const REASON_USER_DENIED_ALWAYS: &str = "user-denied-always";
+/// 需询问但没有可用记录（`may_prompt=false` 的后台路径）
+pub const REASON_NO_RECORD: &str = "no-record";
+
 /// 弹窗事件投递口（生产 = `AppHandle.emit`；同模块测试 = 捕获闭包）
 ///
 /// 抽成注入点而不是在测试里硬塞 AppHandle：tao 事件循环不允许在测试线程建
@@ -98,7 +104,7 @@ type PromptEmitter = Arc<dyn Fn(&str, serde_json::Value) -> Result<(), String> +
 
 /// 归一化后的出站目标
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NormalizedTarget {
+pub(crate) struct NormalizedTarget {
     /// 落库 / 展示 / 报错用的 origin：`scheme://host:port`
     ///
     /// 默认端口**显式化**（https→443 / http→80）：否则 `https://api.x.com` 与
@@ -115,8 +121,8 @@ pub struct NormalizedTarget {
 /// `?token=…`、`#…`、`user:pass@` 天然被排除在外。
 /// 无法解析（无 scheme / 无 host / 无端口可定）返回 `None`，由调用方 fail-visible
 /// 报错——不猜、不降级放行。
-pub fn normalize_target(url: &str) -> Option<NormalizedTarget> {
-    let parsed = reqwest::Url::parse(url).ok()?;
+pub(crate) fn normalize_target(url: &str) -> Option<NormalizedTarget> {
+    let parsed = url::Url::parse(url).ok()?;
     let origin = origin_of(&parsed)?;
     Some(NormalizedTarget {
         origin,
@@ -135,7 +141,7 @@ fn normalize_path(path: &str) -> String {
 }
 
 /// 从已解析 URL 取归一化 origin（`scheme://host:port`）
-fn origin_of(url: &reqwest::Url) -> Option<String> {
+fn origin_of(url: &url::Url) -> Option<String> {
     let scheme = url.scheme().to_ascii_lowercase();
     // host_str 不含 userinfo；IPv6 字面量自带方括号（`[::1]`），拼接即合法 origin
     let host = url.host_str()?.to_ascii_lowercase();
@@ -150,8 +156,8 @@ fn origin_of(url: &reqwest::Url) -> Option<String> {
 /// 畸形行（带 path 尾巴却标 `prefix_match=0`）按**不覆盖**处理（fail-closed）：
 /// 宁可少放行一次让用户重新点头，也不把一条说不清的记录当整站授权。
 /// origin 比较忽略大小写（手改过的 `HTTPS://…` 行不得因大小写逃过 deny 记录）。
-pub fn record_covers(record: &AuthRecordMatch, target: &NormalizedTarget) -> bool {
-    let Ok(stored) = reqwest::Url::parse(&record.target) else {
+pub(crate) fn record_covers(record: &AuthRecordMatch, target: &NormalizedTarget) -> bool {
+    let Ok(stored) = url::Url::parse(&record.target) else {
         return false;
     };
     let Some(stored_origin) = origin_of(&stored) else {
@@ -363,27 +369,22 @@ pub struct NetworkAuthChecker {
 }
 
 impl NetworkAuthChecker {
-    /// 创建校验器（与 [`super::fs_auth::FsAuthChecker::new`] 同一形态）
+    /// 以已验证的授权账本装配（生产路径：与 fs 判定链共用同一份账本实例）
     ///
-    /// `app_handle` 为 `None`（无头 / 测试上下文）时询问层不可用，直接拒绝。
-    pub fn new(db: Arc<DbMutex<Database>>, app_handle: Option<Arc<tauri::AppHandle>>) -> Self {
-        let emit = app_handle.map(|handle| {
-            let handle = handle.clone();
+    /// 记录读取 / 落账全部经 [`AuthLedger`]；本类型不持主库句柄——
+    /// 库故障以 `LedgerError::Database` 回到判定链（fail-safe 退化路径不变）。
+    pub fn with_ledger(ledger: Arc<dyn AuthLedger>, prompts: Option<Arc<dyn PromptSink>>) -> Self {
+        let emit = prompts.map(|sink| {
             Arc::new(move |event: &str, payload: serde_json::Value| {
-                handle.emit(event, payload).map_err(|e| e.to_string())
+                sink.emit_prompt(event, payload)
             }) as PromptEmitter
         });
-        Self::assemble(db, emit)
+        Self::assemble(AuthPolicyStore::with_ledger(ledger), emit)
     }
 
-    /// 以显式事件投递口装配（测试注入点；`None` 语义同「无头上下文」）
-    pub fn with_emitter(db: Arc<DbMutex<Database>>, emit: Option<PromptEmitter>) -> Self {
-        Self::assemble(db, emit)
-    }
-
-    fn assemble(db: Arc<DbMutex<Database>>, emit: Option<PromptEmitter>) -> Self {
+    fn assemble(store: AuthPolicyStore, emit: Option<PromptEmitter>) -> Self {
         Self {
-            store: AuthPolicyStore::new(db),
+            store,
             emit,
             prompts: Arc::new(Mutex::new(HashMap::new())),
             batch_prompts: Arc::new(Mutex::new(HashMap::new())),
@@ -436,7 +437,7 @@ impl NetworkAuthChecker {
             );
             return Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "deny-record",
+                reason: REASON_DENY_RECORD,
             });
         }
 
@@ -447,7 +448,7 @@ impl NetworkAuthChecker {
             // 记录粒度 = 本次归一化 origin（询问粒度就是 origin，落更细的 path
             // 等于替用户收紧/放大到另一套粒度上；整站记录与「允许本 origin」同形）
             Tier::AutoAllow => {
-                // 落账是档位的义务（S-11）：档位标志把义务钉在类型上，
+                // 落账是档位的义务：档位标志把义务钉在类型上，
                 // 删除落账会让此处断言（debug 测试构建）与行为测试同时转红
                 debug_assert!(
                     strategy.step.must_land_auto_allow(),
@@ -505,11 +506,11 @@ impl NetworkAuthChecker {
             }
             NetworkDecision::Deny => Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "user-denied",
+                reason: REASON_USER_DENIED,
             }),
             NetworkDecision::DenyAlways => Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "user-denied-always",
+                reason: REASON_USER_DENIED_ALWAYS,
             }),
         }
     }
@@ -583,7 +584,7 @@ impl NetworkAuthChecker {
             {
                 verdicts[index] = Some(OutboundVerdict::Deny {
                     origin: target.origin.clone(),
-                    reason: "deny-record",
+                    reason: REASON_DENY_RECORD,
                 });
                 continue;
             }
@@ -653,11 +654,11 @@ impl NetworkAuthChecker {
                     },
                     NetworkBatchDecision::Deny => OutboundVerdict::Deny {
                         origin: target.origin.clone(),
-                        reason: "user-denied",
+                        reason: REASON_USER_DENIED,
                     },
                     NetworkBatchDecision::DenyAlways => OutboundVerdict::Deny {
                         origin: target.origin.clone(),
-                        reason: "user-denied-always",
+                        reason: REASON_USER_DENIED_ALWAYS,
                     },
                 });
             }
@@ -892,13 +893,13 @@ impl NetworkAuthChecker {
         {
             return Ok(OutboundVerdict::Deny {
                 origin: target.origin,
-                reason: "deny-record",
+                reason: REASON_DENY_RECORD,
             });
         }
         // 策略层：与弹窗面同一个 `read_strategy`（档位语义不分面）
         let strategy = self.read_strategy(plugin_id).await;
         if matches!(strategy.step.tier(), Tier::AutoAllow) {
-            // 留痕与弹窗面同点：档位语义是「不问」，留痕是它的义务（S-11）
+            // 留痕与弹窗面同点：档位语义是「不问」，留痕是它的义务
             debug_assert!(
                 strategy.step.must_land_auto_allow(),
                 "AutoAllow 档位字段丢失审计义务（S-11）"
@@ -923,7 +924,7 @@ impl NetworkAuthChecker {
         // 「总是询问」档也落在这里：它每批都要弹窗，池线程不弹窗 = 拒绝。
         Ok(OutboundVerdict::Deny {
             origin: target.origin,
-            reason: "no-record",
+            reason: REASON_NO_RECORD,
         })
     }
 
@@ -1191,14 +1192,14 @@ impl NetworkAuthChecker {
                     return NetworkDecision::Deny;
                 };
                 let payload = serde_json::json!({
-                    "requestId": request_id,
-                    "pluginId": plugin_id,
-                    "origin": target.origin,
-                    // 「允许」会不会落成授权记录（= 弹出时档位是否读记录）。
-                    // 前端据此换文案：说「以后不再询问」而在「总是询问」档下实际不记，
-                    // 就是在骗用户（弹窗解释与实际行为必须同源）
-                    "remembers": lands_allow_record,
-                });
+                                   "requestId": request_id,
+                                   "pluginId": plugin_id,
+                                   "origin": target.origin,
+                // 「允许」会不会落成授权记录（= 弹出时档位是否读记录）。
+                // 前端据此换文案：说「以后不再询问」而在「总是询问」档下实际不记，
+                // 就是在骗用户（弹窗解释与实际行为必须同源）
+                                   "remembers": lands_allow_record,
+                               });
                 if let Err(e) = emit(NETWORK_AUTH_REQUEST_EVENT, payload) {
                     // 事件未送达前端：请求永远不会被应答，整批按拒绝（不留悬空条目）
                     tracing::error!(
@@ -1281,16 +1282,5 @@ impl NetworkAuthChecker {
 // 用例按功能拆至 `network_auth/tests/`（本内联模块的子模块路径由 rustc
 // 自动解析到该目录；模块树 `wasm_core::security::network_auth::tests::<文件>` 与内联形态等价，私有项可见性不受影响）。
 #[cfg(test)]
-mod tests {
-    use super::*;
-    mod batch;
-    mod decision_chain;
-    mod general;
-    mod no_prompt_task;
-    mod policy_tiers;
-    mod policy_tiers_boundaries;
-    mod prompt_channel;
-    mod prompt_channel_failures;
-    mod record_match;
-    mod scaffold;
-}
+#[path = "../tests/security/network_auth/tests.rs"]
+mod tests;

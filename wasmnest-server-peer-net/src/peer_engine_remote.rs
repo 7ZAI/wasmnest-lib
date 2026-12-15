@@ -23,8 +23,8 @@ use crate::base::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use wasmnest_base::error::{AppError, Result};
 use wasmnest_p2p_engine::Multiaddr;
-use wasmnest_server_base::error::{AppError, Result};
 
 use super::{map_peer_net_error, parse_node_id, runtime_snapshot, PeerCtx};
 
@@ -380,7 +380,7 @@ pub async fn pull_peer_files(
         .ok_or_else(|| AppError::Internal("peer-net pull failed: node not started".to_string()))?;
 
     let count = files.len();
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary(
+    wasmnest_base::error_boundary::spawn_with_error_boundary(
         "peer_remote_pull",
         run_pull_queue(
             ctx.clone(),

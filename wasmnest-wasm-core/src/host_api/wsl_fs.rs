@@ -1,4 +1,8 @@
-//! WSL 文件系统桥接
+//! WSL 文件系统桥接（**Windows 专属实现**）
+//!
+//! 平台门控在 `host_api.rs`：本文件只在 `cfg(target_os = "windows")` 下参与编译，
+//! 其它目标改用 `wsl_fs_unsupported.rs` 的显性报错 stub（`ErrorKind::Unsupported`）。
+//! 路径形态判定 / 解析是全平台机制，住 `host_api/wsl_path.rs`。
 //!
 //! WSL2 发行版处于 Stopped 状态时，`\\wsl.localhost\<distro>\...` 与 `\\wsl$\<distro>\...`
 //! UNC 路径在 Windows 侧不可访问（std::fs 返回 ERROR_FILE_NOT_FOUND）。
@@ -16,7 +20,7 @@ use crate::runtime_util::block_on_async;
 /// wsl.exe 子进程超时：发行版冷启动（数秒）加桥接命令余量；超时即失败，避免调用方悬挂
 const WSL_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// POSIX 单引号转义（H-02）：`wsl.exe` 会把 `--` 后的参数**重拼为单命令行**交给
+/// POSIX 单引号转义：`wsl.exe` 会把 `--` 后的参数**重拼为单命令行**交给
 /// 发行版默认 shell 执行——路径含空格 / `$()` / 反引号 / `;` / glob 会被二次解析
 /// 成命令注入（`/home/user/$(cmd)` 会真的执行 cmd）。逐参数包单引号、内部 `'`
 /// 转义为 `'\''` 后，参数作为单一字面量传给 shell，元字符不再被解释。
@@ -44,11 +48,10 @@ fn wsl_command(distro: &str, args: &[&str]) -> tokio::process::Command {
     for arg in args {
         cmd.arg(wsl_quote(arg));
     }
+    // CREATE_NO_WINDOW = 0x08000000（tokio::process::Command 固有方法；
+    // 本文件虽由 mod 门控只在 Windows 编译，cfg 保留以免文件被误纳时硬失败）
     #[cfg(target_os = "windows")]
-    {
-        // CREATE_NO_WINDOW = 0x08000000（tokio::process::Command 固有方法）
-        cmd.creation_flags(0x0800_0000);
-    }
+    cmd.creation_flags(0x0800_0000);
     cmd
 }
 
@@ -81,7 +84,7 @@ pub fn read_bytes_via_wsl(distro: &str, wsl_path: &str) -> std::io::Result<Vec<u
     Ok(output.stdout)
 }
 
-/// 按 stderr 映射 wsl.exe 失败为可区分 io::Error（H-10）
+/// 按 stderr 映射 wsl.exe 失败为可区分 io::Error
 ///
 /// 旧实现把所有失败都拍成 NotFound——权限拒绝 / 是目录 / 发行版错配也被调用方
 /// 按「文件不存在 → 跳过或重建」处理，静默误判真实 I/O 错。按 stderr 关键字
@@ -197,7 +200,7 @@ pub fn delete_via_wsl(distro: &str, wsl_path: &str) -> std::io::Result<()> {
 /// 通过 wsl.exe 检查文件是否存在（`test -e`）
 ///
 /// `false` 只表示「明确不存在」；权限拒绝 / 其它非零退出按可区分错误传播
-/// （H-11）——旧实现把「父目录无权限」也当「不存在」让调用方继续重建。
+/// ——旧实现把「父目录无权限」也当「不存在」让调用方继续重建。
 pub fn exists_via_wsl(distro: &str, wsl_path: &str) -> std::io::Result<bool> {
     let output = run_wsl_output(distro, &["test", "-e", wsl_path])?;
     if output.status.success() {
@@ -212,78 +215,5 @@ pub fn exists_via_wsl(distro: &str, wsl_path: &str) -> std::io::Result<bool> {
     Err(map_wsl_failure("wsl test", distro, &output.stderr))
 }
 
-/// 判断路径是否为 WSL UNC 路径（兼容 / 与 \ 分隔符混合）
-pub fn is_wsl_unc_path(path: &str) -> bool {
-    let normalized = path.replace('/', "\\");
-    normalized.starts_with("\\\\wsl.localhost\\") || normalized.starts_with("\\\\wsl$\\")
-}
-
-/// 从 WSL UNC 路径解析发行版名称与 WSL 内部路径
-///
-/// `\\wsl.localhost\Ubuntu\home\binblink\project\blink` → `("Ubuntu", "/home/binblink/project/blink")`
-pub fn parse_wsl_unc_path(path: &str) -> Option<(String, String)> {
-    let normalized = path.replace('/', "\\");
-    let rest = if normalized.starts_with("\\\\wsl.localhost\\") {
-        &normalized["\\\\wsl.localhost\\".len()..]
-    } else if normalized.starts_with("\\\\wsl$\\") {
-        &normalized["\\\\wsl$\\".len()..]
-    } else {
-        return None;
-    };
-
-    let (distro, inner) = rest.split_once('\\')?;
-    if distro.is_empty() || inner.is_empty() {
-        return None;
-    }
-    Some((distro.to_string(), format!("/{}", inner.replace('\\', "/"))))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_is_wsl_unc_path() {
-        assert!(is_wsl_unc_path("\\\\wsl.localhost\\Ubuntu\\home\\user"));
-        assert!(is_wsl_unc_path("\\\\wsl$\\Ubuntu\\home\\user"));
-        assert!(is_wsl_unc_path(
-            "\\\\wsl.localhost\\Ubuntu\\home\\user/.claude/settings.json"
-        ));
-        assert!(!is_wsl_unc_path("C:\\Users\\test"));
-        assert!(!is_wsl_unc_path(
-            "D:\\Projects\\my-app/.claude/settings.json"
-        ));
-        assert!(!is_wsl_unc_path("/home/user"));
-    }
-
-    #[test]
-    fn test_parse_wsl_unc_path() {
-        // wsl.localhost 新格式
-        let (distro, wsl_path) =
-            parse_wsl_unc_path("\\\\wsl.localhost\\Ubuntu\\home\\binblink\\project\\blink")
-                .expect("parse failed");
-        assert_eq!(distro, "Ubuntu");
-        assert_eq!(wsl_path, "/home/binblink/project/blink");
-
-        // 混合分隔符（Windows 前缀 + 正斜杠后续）
-        let (distro, wsl_path) = parse_wsl_unc_path(
-            "\\\\wsl.localhost\\Ubuntu\\home\\binblink\\project\\blink/.claude/settings.json",
-        )
-        .expect("parse failed");
-        assert_eq!(distro, "Ubuntu");
-        assert_eq!(
-            wsl_path,
-            "/home/binblink/project/blink/.claude/settings.json"
-        );
-
-        // wsl$ 旧格式
-        let (distro, wsl_path) =
-            parse_wsl_unc_path("\\\\wsl$\\Ubuntu\\home\\user").expect("parse failed");
-        assert_eq!(distro, "Ubuntu");
-        assert_eq!(wsl_path, "/home/user");
-
-        // 非 WSL 路径返回 None
-        assert!(parse_wsl_unc_path("C:\\Users\\test").is_none());
-        assert!(parse_wsl_unc_path("/home/user").is_none());
-    }
-}
+// 路径形态判定 / 解析（`is_wsl_unc_path` / `parse_wsl_unc_path`）已上提全平台机制
+// 模块 `host_api/wsl_path.rs`：非 Windows 目标同样要识别 UNC 形态并显性拒绝。

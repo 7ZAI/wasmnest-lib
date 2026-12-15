@@ -1,10 +1,10 @@
-//! `errors` — PluginHost 职责面拆分（P2）
+//! `errors` — PluginHost 错误上报职责面（自 `host` 拆分而来）
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
 
 use super::*;
-use crate::system::error::EventEnvelope;
+use wasmnest_base::error::EventEnvelope;
 
 /// 插件运行时异常语义码（trap / panic 合并，注册表 v0）
 pub const PLUGIN_TRAP_CODE: &str = "host.plugin.trap";
@@ -21,7 +21,7 @@ pub fn runtime_error_code(kind: &str) -> &'static str {
     match kind {
         "panic" | "trap" => PLUGIN_TRAP_CODE,
         "recovery_failed" => PLUGIN_RECOVERY_FAILED_CODE,
-        _ => crate::system::error::DEFAULT_ERROR_CODE,
+        _ => wasmnest_base::error::DEFAULT_ERROR_CODE,
     }
 }
 
@@ -122,13 +122,12 @@ impl PluginHost {
             throttle.insert(plugin_id.to_string(), std::time::Instant::now());
         }
 
-        // 无头/测试上下文无 AppHandle：降级为纯日志（整核抽出：直接取
-        // `self.wasm_host_ctx().app_handle()`，不再经 lib `AppContext::try_global()`）
-        let Some(handle) = self.wasm_host_ctx().app_handle() else {
+        // 无头/测试上下文无事件口：降级为纯日志
+        let Some(sink) = self.wasm_host_ctx().events() else {
             return;
         };
-        if let Err(e) = handle.emit(
-            crate::system::constants::PLUGIN_RUNTIME_ERROR,
+        if let Err(e) = sink.emit(
+            wasmnest_base::constants::PLUGIN_RUNTIME_ERROR,
             envelope.payload(),
         ) {
             // 前端事件派发失败不致命：日志已全量记录，仅提示通道中断
@@ -154,11 +153,11 @@ impl PluginHost {
             "[PluginHost] Plugin self-check failed"
         );
 
-        // 无头/测试上下文无 AppHandle：跳过前端提示（纯日志）
-        let Some(handle) = self.wasm_host_ctx().app_handle() else {
+        // 无头/测试上下文无事件口：跳过前端提示（纯日志）
+        let Some(sink) = self.wasm_host_ctx().events() else {
             return;
         };
-        if let Err(e) = handle.emit(crate::system::constants::PLUGIN_ERROR, envelope.payload()) {
+        if let Err(e) = sink.emit(wasmnest_base::constants::PLUGIN_ERROR, envelope.payload()) {
             tracing::warn!(
                 plugin_id = %plugin_id,
                 "Failed to emit PLUGIN_ERROR to frontend: {}",

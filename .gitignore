@@ -34,3 +34,12 @@ temp/
 .scratch/*
 !.scratch/2026-10-28-worker-mechanism/
 !.scratch/2026-11-08-default-form-dependency-boundary/
+# wasm-core 非机制面解耦的设计真源目录（spec.md 为设计、baseline.md 为基线回执），
+!.scratch/2026-12-08-wasm-core-nonmechanism-abstraction/
+
+# 工具与代理会话的本地工作目录（非源码，不入库）
+.box-agent-scratch/
+.security/
+.codebuddy/
+.workbuddy/
+.box-agent/

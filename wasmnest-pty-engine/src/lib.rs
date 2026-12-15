@@ -9,7 +9,7 @@
 //!
 //! 引擎面是**跨平台伪终端引擎**：进程生命周期（创建 / 启动 / 终止 / 回收）、输出读取
 //! 线程、输出环形缓冲（`PtyRing`，游标拉取）、终态汇聚门。引擎面只依赖
-//! `wasmnest-server-base`（常量 / 错误边界）与第三方（portable-pty / tokio）——
+//! `wasmnest-base`（常量 / 错误边界）与第三方（portable-pty / tokio）——
 //! **任何宿主可复用**（不依赖 wasmtime、不依赖宿主 bin crate）。
 //!
 //! 能力域层随 [.scratch/2026-10-06-pty-capability-domain/spec.md] D1/D2 迁入：
@@ -18,7 +18,7 @@
 //! adapter 与一次开机装配调用——与 http / ws / peer-net / mdns 四域同形。
 //!
 //! **依赖方向**：本 crate 依赖 `wasmnest-host-kit`（能力模块契约 + 插件实例状态）与
-//! `wasmnest-server-base`，**不依赖 wasm-core / 不依赖宿主**。
+//! `wasmnest-base`，**不依赖 wasm-core / 不依赖宿主**。
 //!
 //! ## 零业务语义（2026-09-23 PTY 解耦票，迁移时保留）
 //!
@@ -83,7 +83,7 @@ impl Default for PtyEngineConfig {
 /// 与 `wit/pty.wit` 的 `package` 行逐字一致（下方锁测试断言），也是宿主
 /// `MODULE_INTERFACES` 各项的前缀。拆包后每个能力域独立版本：只在本包 WIT
 /// 变更时 bump，不再随 `wasmnest:plugin` 全局版本前进。
-pub const WIT_PACKAGE: &str = "wasmnest:pty@0.0.1";
+pub const WIT_PACKAGE: &str = "wasmnest:pty@0.1.0";
 
 #[cfg(test)]
 mod wit_package_lock {

@@ -14,9 +14,9 @@
 //!
 //! ## 引擎面 SDK 类型引用（P4 proc 记录，已随 P5 收口清零）
 //!
-//! - `lib.rs` 的 `impl wasmnest_server_base::ports::BusMessageHandler` 原引用
-//!   `&wasmnest_plugin_api::BusMessage`；P5「server-base 常量下沉」后 base trait
-//!   签名收 `wasmnest_server_base::wire::BusMessage`（base 自持副本，形状由
+//! - `lib.rs` 的 `impl wasmnest_base::ports::BusMessageHandler` 原引用
+//!   `&wasmnest_plugin_api::BusMessage`；P5「wasmnest-base 常量下沉」后 base trait
+//!   签名收 `wasmnest_base::wire::BusMessage`（base 自持副本，形状由
 //!   base 侧漂移锁钉死），本 crate 的 `wasmnest-plugin-api` 依赖已随之移除——
 //!   引擎面零桌面 SDK 直接依赖。
 

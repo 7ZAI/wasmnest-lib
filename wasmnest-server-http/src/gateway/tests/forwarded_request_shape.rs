@@ -3,7 +3,7 @@
 use super::*;
 
 use crate::controllers::plugin_controller::{build_plugin_http_args, HttpCaller};
-use wasmnest_server_base::face::RequestFace;
+use wasmnest_base::face::RequestFace;
 
 /// 转发入参形状：与 `/api/plugin/*` 共用同一构造器，故两条路径不可能各答一版。
 ///

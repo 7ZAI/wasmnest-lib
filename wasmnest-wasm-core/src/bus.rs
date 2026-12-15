@@ -10,22 +10,22 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::RwLock;
-// 总线消息载荷统一取共享层 `wasmnest-server-base::wire::BusMessage`（M4）：
-// server-base 是双端无条件依赖的共享基础层，wire 形状自持副本由测试仓漂移锁
+// 总线消息载荷统一取共享层 `wasmnest-base::wire::BusMessage`：
+// wasmnest-base 是双端无条件依赖的共享基础层，wire 形状自持副本由测试仓漂移锁
 // （`wasmnest-test/cross-end-tests/tests/wire_drift_locks.rs`）钉住桌面 SDK 原版逐字一致
 // （移动 SDK 同名副本同形）；机制面不再按形态引用
 // 任一 SDK crate——双端绑定层在入口把 SDK wire 载荷 JSON 往返转成本类型。
 // **crate 内引用一律走 `crate::bus::BusMessage`**（此处 pub use 是单点切换），
 // 禁止直引 SDK 路径（否则双形态签名漂移）
-pub use wasmnest_server_base::wire::BusMessage;
+pub use wasmnest_base::wire::BusMessage;
 
-// 端点帧出口取**地基层的中立 trait**（issue #17）：内核不再依赖
+// 端点帧出口取**地基层的中立 trait**：内核不再依赖
 // `wasmnest-server-websocket` 的端口类型，帧投递的领域适配器由端宿主装配时注入。
-use wasmnest_server_base::ports::EndpointFrameSink;
+use wasmnest_base::ports::EndpointFrameSink;
 
 /// 消息载荷格式（v11）：订阅方声明偏好，格式不匹配的投递被拒绝
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PayloadFormat {
+pub(crate) enum PayloadFormat {
     /// JSON 文本（现状，默认；`publish` 载荷）
     Json,
     /// 二进制字节列（零 JSON 编解码，可传非 UTF-8 与大载荷；`publish-binary` 载荷）
@@ -103,7 +103,7 @@ pub trait BusMessageHandler: Send + Sync + 'static {
 // ==================== BusSubscriber ====================
 
 /// 订阅者
-pub enum BusSubscriber {
+pub(crate) enum BusSubscriber {
     /// WASM 插件订阅者 — 通过 MessageDispatcher 投递
     Wasm {
         plugin_id: String,
@@ -418,7 +418,7 @@ impl MessageBus {
 
     /// 以二进制格式偏好订阅 topic（v11）：只接收 `publish-binary` 投递，
     /// JSON 消息对其按格式不匹配拒绝（宿主按订阅者声明的格式过滤）
-    pub async fn subscribe_wasm_binary(&self, plugin_id: &str, topic: &str) {
+    pub(crate) async fn subscribe_wasm_binary(&self, plugin_id: &str, topic: &str) {
         self.subscribe_wasm_with_format(plugin_id, topic, PayloadFormat::Binary)
             .await;
     }
@@ -526,16 +526,6 @@ impl MessageBus {
         }
     }
 
-    /// 某 topic 当前订阅者条数（诊断用：回复道/定向 topic 的订阅泄漏与收敛核对）
-    pub async fn subscriber_count(&self, topic: &str) -> usize {
-        self.subscribers
-            .read()
-            .await
-            .get(topic)
-            .map(|subs| subs.len())
-            .unwrap_or(0)
-    }
-
     /// 移除插件的所有订阅（停用时调用）
     ///
     /// 移除订阅者即 drop 其队列发送端，消费任务随 channel 关闭自动退出
@@ -556,10 +546,10 @@ impl MessageBus {
     }
 }
 
-// ==================== HostBusPort（wasm-core-whole-crate 票 M11，从 lib server/ports_impl.rs 抽入） ====================
+// ==================== HostBusPort（从 lib server/ports_impl.rs 抽入） ====================
 //
 // 统一总线插座词汇（单形态，双端编译）：HostBusPort 打包 MessageBus + **中立的**
-// 端点帧出口（`wasmnest_server_base::ports::EndpointFrameSink`，issue #17）——
+// 端点帧出口（`wasmnest_base::ports::EndpointFrameSink`）——
 // 帧投递的领域适配器（`WsPorts` → sink）住在 ws 能力域，由端宿主装配时注入；
 // 内核不再认识 `wasmnest-server-websocket` 的端口类型，依赖边因此可摘
 //（移动形态解析图不再传递拉入 actix / rusqlite）。
@@ -580,10 +570,9 @@ enum BusBinding {
         bus: Arc<MessageBus>,
         /// 端点帧出口（**构造一次**、不逐帧分配）：内核只认中立 trait
         /// [`EndpointFrameSink`]，具体实现是能力域适配器（ws 域的
-        /// `plugin_binding::endpoint_frame_sink`）或内核自带的窄出口
-        /// [`BusBoundWsPorts`]。
+        /// `plugin_binding::endpoint_frame_sink`）或测试窄出口 `BusBoundWsPorts`。
         ///
-        /// **由构造方喂入**（批次 03）：内核不自建能力域端口，本模块只接收。
+        /// **由构造方喂入**：内核不自建能力域端口，本模块只接收。
         frame_sink: Arc<dyn EndpointFrameSink>,
     },
     /// 逐次调用解析当前总线（装配可能早于总线就位，见 [`HostBusPort::late_bound`]）
@@ -601,7 +590,7 @@ impl HostBusPort {
     ///
     /// 为什么必须由构造方给：该出口是能力域 adapter 的产物（端宿主经
     /// `wasmnest_server_websocket::plugin_binding::endpoint_frame_sink` 包装），
-    /// 内核不构造它（批次 03）；且它必须绑定到**本实例的**那条总线——多上下文
+    /// 内核不构造它；且它必须绑定到**本实例的**那条总线——多上下文
     /// 场景下出口错绑会把帧投进别的实例。
     pub fn new(bus: Arc<MessageBus>, frame_sink: Arc<dyn EndpointFrameSink>) -> Self {
         Self {
@@ -649,7 +638,7 @@ impl HostBusPort {
 
 /// 绑定到某条总线的**端点帧出口**（总线侧 plumbing，不是能力域适配器）
 ///
-/// ## 为什么住在总线侧（批次 03 的裁决 ①）
+/// ## 为什么住在总线侧
 ///
 /// 它要的唯一一件事由**总线**提供：把端点帧投给插件的 `events-ws` 导出
 /// （`MessageBus::dispatcher`）。它不需要宿主上下文，也**不做权限判定**
@@ -657,27 +646,24 @@ impl HostBusPort {
 /// 上的适配器」，属机制，留在内核；能力域的**完整端口**（带权限管理器 / 实例绑定）
 /// 与真正的降级计数在 `wasmnest-server-websocket` / 端宿主 adapter。
 ///
-/// ## 与 `WsPorts` 的关系（issue #17）
+/// ## 与 `WsPorts` 的关系
 ///
 /// 本类型曾实现能力域的 `WsPorts`，把 `wasmnest-server-websocket` 拽成内核的
 /// 无条件依赖。现在它只实现地基层的中立 trait
 /// [`EndpointFrameSink`]：投递结果经
-/// `wasmnest_server_base::ws_frame::settle` 结算——**与能力域共用同一份丢弃计数与
+/// `wasmnest_base::ws_frame::settle` 结算——**与能力域共用同一份丢弃计数与
 /// 告警去重标记**，行为与迁移前逐字一致。
 ///
 /// ## 谁在用
 ///
-/// - [`HostBusPort`] 的端点帧回灌路径（内核侧构造方用的那一份）；
-/// - `manager/host/register.rs` 的 WS 端点登记（端点通道据此回灌帧）。
-///
-/// 消费方在桌面装配面（`manager/host/register.rs`）：移动形态不消费，
-/// wasm-core 单形态共享故保留 + 按形态豁免
-#[cfg_attr(not(feature = "desktop-assembly"), allow(dead_code))]
+/// 仅内核测试（`bus/tests.rs` 的端点帧回灌窄出口替身）。生产 WS 端点登记已随
+/// 迁桌面宿主 `src-tauri/src/plugin/ws.rs`，内核生产路径不再构造本类型。
+#[cfg(test)]
 pub(crate) struct BusBoundWsPorts {
     bus: Arc<MessageBus>,
 }
 
-#[cfg_attr(not(feature = "desktop-assembly"), allow(dead_code))]
+#[cfg(test)]
 impl BusBoundWsPorts {
     /// 绑定到给定总线（窄出口：无宿主上下文 ⇒ 不做权限判定）
     pub(crate) fn new(bus: Arc<MessageBus>) -> Self {
@@ -685,6 +671,7 @@ impl BusBoundWsPorts {
     }
 }
 
+#[cfg(test)]
 impl EndpointFrameSink for BusBoundWsPorts {
     fn deliver_endpoint_frame(
         &self,
@@ -699,10 +686,10 @@ impl EndpointFrameSink for BusBoundWsPorts {
             let bus = Arc::clone(&self.bus);
             async move { bus.dispatcher().await }
         }) else {
-            wasmnest_server_base::ws_frame::settle(
+            wasmnest_base::ws_frame::settle(
                 owner,
                 &label,
-                wasmnest_server_base::ws_frame::FrameDispatch::Unavailable,
+                wasmnest_base::ws_frame::FrameDispatch::Unavailable,
             );
             return;
         };
@@ -712,27 +699,27 @@ impl EndpointFrameSink for BusBoundWsPorts {
             kind: kind.to_string(),
             payload,
         };
-        let outcome = wasmnest_server_base::ws_frame::FrameDispatch::from_dispatch_result(
+        let outcome = wasmnest_base::ws_frame::FrameDispatch::from_dispatch_result(
             dispatcher
                 .dispatch_ws_frame(owner, &frame)
                 .map_err(|e| e.to_string()),
         );
-        wasmnest_server_base::ws_frame::settle(owner, &label, outcome);
+        wasmnest_base::ws_frame::settle(owner, &label, outcome);
     }
 }
 
 /// base 侧 `BusMessageHandler` → 本 crate 侧 `BusMessageHandler` 适配
 ///
-/// P5 常量下沉后 base trait 载荷形状收 `wasmnest_server_base::wire::BusMessage`
+/// 常量下沉后 base trait 载荷形状收 `wasmnest_base::wire::BusMessage`
 /// （本 crate 总线内部流转保持 SDK `BusMessage`——机制层类型选择）；
 /// 两形状逐字一致由 base 侧 wire 漂移锁钉死（测试仓
 /// `wasmnest-test/cross-end-tests/tests/wire_drift_locks.rs`），此处做值转换（字段逐个
 /// 克隆，零语义变化）。
-struct WasmHandlerAdapter(Box<dyn wasmnest_server_base::ports::BusMessageHandler>);
+struct WasmHandlerAdapter(Box<dyn wasmnest_base::ports::BusMessageHandler>);
 
 impl BusMessageHandler for WasmHandlerAdapter {
     fn on_message(&self, msg: &BusMessage) -> anyhow::Result<()> {
-        self.0.on_message(&wasmnest_server_base::wire::BusMessage {
+        self.0.on_message(&wasmnest_base::wire::BusMessage {
             topic: msg.topic.clone(),
             sender: msg.sender.clone(),
             payload: msg.payload.clone(),
@@ -743,7 +730,7 @@ impl BusMessageHandler for WasmHandlerAdapter {
 }
 
 #[async_trait]
-impl wasmnest_server_base::ports::BusPort for HostBusPort {
+impl wasmnest_base::ports::BusPort for HostBusPort {
     fn publish(&self, topic: &str, sender: &str, payload: serde_json::Value) {
         self.bus().publish(topic, sender, payload);
     }
@@ -756,7 +743,7 @@ impl wasmnest_server_base::ports::BusPort for HostBusPort {
         &self,
         subscriber: &str,
         topic: &str,
-        handler: Box<dyn wasmnest_server_base::ports::BusMessageHandler>,
+        handler: Box<dyn wasmnest_base::ports::BusMessageHandler>,
     ) {
         self.bus()
             .subscribe_static(subscriber, topic, Box::new(WasmHandlerAdapter(handler)))
@@ -767,7 +754,7 @@ impl wasmnest_server_base::ports::BusPort for HostBusPort {
     /// 逐字一致；late-bound 形态在 AppContext 注册前会解析到占位总线，此时
     /// 注册的订阅永远收不到消息，故必须等真实装配完成
     fn is_ready(&self) -> bool {
-        wasmnest_server_base::ports::get().is_some()
+        wasmnest_base::ports::get().is_some()
     }
 
     async fn deliver_endpoint_frame(
@@ -780,7 +767,7 @@ impl wasmnest_server_base::ports::BusPort for HostBusPort {
     ) {
         // 出口是构造方注入的中立 sink（能力域适配器或内核窄出口）：
         // 降级语义（丢弃计数 / 首次 warn / 失败日志）由 sink 实现统一结算，
-        // 内核不再认识能力域端口类型（issue #17）。
+        // 内核不再认识能力域端口类型。
         self.frame_sink()
             .deliver_endpoint_frame(owner, endpoint_id, client_id, kind, payload);
     }
@@ -789,4 +776,5 @@ impl wasmnest_server_base::ports::BusPort for HostBusPort {
 // ==================== Tests ====================
 
 #[cfg(test)]
+#[path = "tests/bus/tests.rs"]
 mod tests;

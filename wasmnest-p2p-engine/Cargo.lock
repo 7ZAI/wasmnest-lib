@@ -3123,14 +3123,13 @@ dependencies = [
 
 [[package]]
 name = "wasmnest-p2p-engine"
-version = "0.1.1"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
  "hex",
  "libp2p",
  "libp2p-stream",
- "rand",
  "sha2 0.10.9",
  "thiserror 1.0.69",
  "tokio",

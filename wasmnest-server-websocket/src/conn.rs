@@ -20,10 +20,10 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::registry::{WsRegistration, WsSessionRegistry};
-use wasmnest_server_base::constants::{HEARTBEAT_INTERVAL_SECS, REMOTE_CLIENT_TIMEOUT_SECS, WS_AUTH_TIMEOUT_SECS};
-use wasmnest_server_base::face::RequestFace;
-use wasmnest_server_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
-use wasmnest_server_core::link_crypto;
+use wasmnest_base::constants::{HEARTBEAT_INTERVAL_SECS, REMOTE_CLIENT_TIMEOUT_SECS, WS_AUTH_TIMEOUT_SECS};
+use wasmnest_base::face::RequestFace;
+use wasmnest_base::filter::{Direction, FilterContext, TrafficChannel, TrafficFilterChain};
+use wasmnest_server_link_crypto as link_crypto;
 
 /// 心跳间隔
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(HEARTBEAT_INTERVAL_SECS);
@@ -400,7 +400,7 @@ impl WsConnBase {
     pub(crate) fn send_text_filtered(&self, text: String, ctx: &mut ConnCtx) {
         let chain = TrafficFilterChain::global();
         if chain.is_empty() {
-            wasmnest_server_base::metrics::MetricsCollector::global().inc_ws_sent();
+            wasmnest_base::metrics::MetricsCollector::global().inc_ws_sent();
             ctx.text(text);
             return;
         }
@@ -419,7 +419,7 @@ impl WsConnBase {
         };
         match chain.run_outbound(&mut fctx) {
             Ok(()) => {
-                wasmnest_server_base::metrics::MetricsCollector::global().inc_ws_sent();
+                wasmnest_base::metrics::MetricsCollector::global().inc_ws_sent();
                 ctx.text(String::from_utf8_lossy(&fctx.data).into_owned());
             }
             Err(rej) => {
@@ -439,7 +439,7 @@ impl WsConnBase {
     pub(crate) fn send_binary_filtered(&self, data: Vec<u8>, ctx: &mut ConnCtx) {
         let chain = TrafficFilterChain::global();
         if chain.is_empty() {
-            wasmnest_server_base::metrics::MetricsCollector::global().inc_ws_sent();
+            wasmnest_base::metrics::MetricsCollector::global().inc_ws_sent();
             ctx.binary(data);
             return;
         }
@@ -458,7 +458,7 @@ impl WsConnBase {
         };
         match chain.run_outbound(&mut fctx) {
             Ok(()) => {
-                wasmnest_server_base::metrics::MetricsCollector::global().inc_ws_sent();
+                wasmnest_base::metrics::MetricsCollector::global().inc_ws_sent();
                 ctx.binary(fctx.data);
             }
             Err(rej) => {
@@ -481,7 +481,7 @@ impl Actor for WsConnBase {
         if !self.register_on_start {
             return;
         }
-        ctx.set_mailbox_capacity(wasmnest_server_base::constants::PLUGIN_WS_SEND_QUEUE_CAPACITY);
+        ctx.set_mailbox_capacity(wasmnest_base::constants::PLUGIN_WS_SEND_QUEUE_CAPACITY);
         tracing::info!(client = %self.session.addr, "WS connected");
         self.start_heartbeat(ctx);
 
@@ -580,7 +580,7 @@ impl StreamHandler<Result<WsMessage, ProtocolError>> for WsConnBase {
                 self.hb = Instant::now();
             }
             WsMessage::Text(text) => {
-                wasmnest_server_base::metrics::MetricsCollector::global().inc_ws_received();
+                wasmnest_base::metrics::MetricsCollector::global().inc_ws_received();
                 // 入站先过流量过滤链（解密/审计）；被拒即链路加密失败 → 已 Close 4003
                 let Some(text) = self.filter_inbound_text(text.to_string(), ctx) else {
                     return;
@@ -592,7 +592,7 @@ impl StreamHandler<Result<WsMessage, ProtocolError>> for WsConnBase {
                 }
             }
             WsMessage::Binary(data) => {
-                wasmnest_server_base::metrics::MetricsCollector::global().inc_ws_received();
+                wasmnest_base::metrics::MetricsCollector::global().inc_ws_received();
                 // 入站先过流量过滤链，被拒即链路加密失败 → 已 Close 4003（不丢帧续跑）
                 let Some(data) = self.filter_inbound_data(data.to_vec(), "binary", ctx) else {
                     return;

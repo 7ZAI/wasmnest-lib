@@ -29,6 +29,7 @@ CPU 级并行。这是 ADR 0032/0034 预留的 worker 方向的落地，但形�
   死循环被燃料兜住；阻塞 IO 型 worker（preopen）无墙钟抢占。
 - 运行时壳已双支持 wasip2/p3 装配（p3 约束在 nightly 工具链，不在运行时）；
   AOT 缓存按文件键控（`aot_cache_key`），worker wasm 直接复用。
+  （2026-12-07 修订：worker 面收窄为 p3 only，见 §3.6。）
 - `wasiPreopenDirs` 目前桌面 manifest 专属（移动 manifest 无 WASI 面）。
 - 现状 = `lifecycle: "ephemeral"` 类型与校验闸门已落码但机制未实现（声明即
   加载期显性拒绝，`validate_lifecycle`）；`wasiPreopenDirs` 闸门同（ADR 0034）。
@@ -112,10 +113,14 @@ CPU 级并行。这是 ADR 0032/0034 预留的 worker 方向的落地，但形�
 
 ### 3.6 目标与装配
 
-- **一期 wasip2 only**；p3 有真实需求再放行（只改文档，装配本就双支持）。
+- **产物目标 = wasip3**（2026-12-07 修订，取代原「一期 wasip2 only」）：worker 组件
+  按 `wasm32-wasip3`（WASI 0.3）构建，宿主 worker linker 只装配 p3 面
+  （`manager::runtime::wasi::add_to_linker_for_worker`）——wasip2 产物在实例化期
+  即失败，失败文案点名「按 wasip3 重建」。原口径「p3 有真实需求再放行」的
+  「只改文档不改装配」至此兑现：装配面本就双支持，本次只改装配取舍 + 夹具目标。
 - worker 组件**零宿主 WIT import**（纯计算；「预留 WIT」= 装配点允许将来 link
   宿主域，首个候选 preopen）；WASI 内建（random/clock 等）与主插件同装配
-  （`CoreConfig::wasi`）。
+  （`CoreConfig::wasi`；`wasi.p3` 关 = worker 无 WASI，`wasi.p2` 对 worker 面无影响）。
 - **preopen 一期维持加载期拒绝**（`validate_preopen_category` 现状不动）；
   `lifecycle: ephemeral` 闸门同样不动。
 - AOT 缓存按文件复用现有路径，无新机制。
@@ -140,7 +145,7 @@ CPU 级并行。这是 ADR 0032/0034 预留的 worker 方向的落地，但形�
 
 | 术语 | 定义 |
 | --- | --- |
-| **worker** | 插件内嵌的即用即弃纯计算 wasm 组件（wasip2、零宿主 import），私属于声明插件 |
+| **worker** | 插件内嵌的即用即弃纯计算 wasm 组件（wasip3、零宿主 import），私属于声明插件 |
 | **worker job** | 一次 worker 运行（job_id 标识，终态三值 succeeded/failed/canceled）；刻意避开既有「task」 |
 | **task** | host-task 引擎既有词（桌面独有，v20），不动 |
 | **ephemeral** | ADR 0032 整插件生命周期预留义，本期不在范围 |

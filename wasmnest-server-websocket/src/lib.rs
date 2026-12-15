@@ -10,12 +10,17 @@
 //! 输出订阅器与终端协议模块已整体删除（协议归 `com.wasmnest.bedcode` 插件，
 //! 宿主只转原始 text/binary 帧）。
 //!
-//! 依赖方向：只**向下**依赖 `wasmnest-server-core`（组合装配契约 `TransportFace` /
-//! 链路加密）与 `wasmnest-server-base`（错误 / 常量 / 端口 traits / 过滤链 / 指标），
-//! 与 HTTP 面 `wasmnest-server-http` 之间零横向依赖——两向都由 crate 依赖清单静态钉死
-//! （见 `dependency_direction_lock`），本 crate 亦不依赖宿主 crate。
+//! 依赖方向：只**向下**依赖 `wasmnest-base`（错误 / 常量 / 端口 traits / 过滤链 /
+//! 指标 + `transport` feature 的 `TransportFace` 契约）与链路加密域
+//! `wasmnest-server-link-crypto`；与 HTTP 面 `wasmnest-server-http` 之间零横向依赖
+//! ——两向都由 crate 依赖清单静态钉死（见 `dependency_direction_lock`），本 crate
+//! 亦不依赖宿主 crate，也不依赖任何组合装配层。
 //!
-//! **不依赖宿主类型**：需要宿主做的事全部经 `wasmnest_server_base::ports::get()` 取注入
+//! **端口独立**：本面由宿主经 `wasmnest_base::transport::serve_face` 启在自己的
+//! 监听端口上（`NetworkConfig::ws_port`），不挂在 HTTP 面的端口上，也不依赖 HTTP
+//! 面是否启动。
+//!
+//! **不依赖宿主类型**：需要宿主做的事全部经 `wasmnest_base::ports::get()` 取注入
 //! 端口——`BusPort`（总线发布/订阅 + 插件端点帧投递）、`EventSink`（前端事件）、
 //! `ConfigPort`（网络配置）、`RuntimePort`（ambient AppHandle）。服务器启动与生命周期
 //! 由宿主组合根持有（本面只提供 [`WebSocketTransportFace`] 与连接注册表）。
@@ -27,12 +32,12 @@
 //! 无 actix 的 engine 面拆分留待后续工作。副本与桌面 SDK 原版
 //! 逐字一致由测试仓漂移锁 `wasmnest-test/cross-end-tests/tests/wire_drift_locks.rs` 钉死（漂移即红）。
 //!
-//! **插件绑定层**：[`plugin_binding`] 是本 crate 的
-//! `host-websocket` 能力域——客户端域 WIT 接线（契约真源
-//! `wasmnest-ws-client-engine/wit/ws.wit`）＋服务端/客户端引擎域函数，
-//! 经 [`wasmnest_host_kit`] 的能力模块注册表自动装配（服务端 `host-websocket-server`
-//! 的声明与 Host impl 已归桌面宿主 `plugin/ws.rs`）。宿主侧只剩一个
-//! 端口 adapter 与一次开机装配调用，不再有该域的逐接口接线。
+//! **插件绑定层**：[`plugin_binding`] 只保留 `host-websocket` 服务端域引擎 API
+//! （端点注册 / 帧投递 / 属主回收）与桌面端口装配面（`ports_for` / 生命周期钩子）。
+//! 客户端域机制与 WIT `host-websocket` 接线已迁 `wasmnest-ws-client-engine` + 宿主
+//! 装配面：本 crate 不再 `bindgen!`、不再实现客户端 `Host` 或自报客户端模块，
+//! 宿主负责模块自报与 linker 注册。服务端 `host-websocket-server` 的声明与
+//! `Host` impl 仍归桌面宿主 `plugin/ws.rs`。
 
 pub mod channel;
 pub mod conn;
@@ -43,7 +48,7 @@ pub mod routes;
 pub mod wire;
 
 use actix_web::web;
-use wasmnest_server_core::TransportFace;
+use wasmnest_base::transport::TransportFace;
 
 pub use routes::configure_routes;
 

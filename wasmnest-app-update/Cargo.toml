@@ -1,0 +1,35 @@
+# ==================== wasmnest-app-update：应用更新判定的共享纯逻辑 ====================
+#
+# 存在意义：应用版本更新全链路里「不碰网络 / 不碰 UI」的判定（更新源自证 / Release
+# 挑选 / 元数据校验 / 下载参数自证）原先住在 `wasmnest-wasm-core` 的 `app_update.rs`。
+# 插件机制内核不该带应用语义（官方应用仓常量、资产命名约定），判定本身又必须双端
+# 同源——由本 crate 承接：
+#
+# - 零内部 crate 依赖：只依赖 serde / serde_json / semver，错误类型归本域
+#   （`AppUpdateError`），映射回各消费方的错误信封是消费方边界的责任；
+# - 内核只取 `PluginUpdateDecl`（manifest `update` 段）与装载期的两条判定
+#   （来源解析 / 版本比较）；网络 I/O、落盘与安装留在各端宿主；
+# - 桌面与移动宿主共用这一份判定，不得各自复制。
+
+[package]
+name = "wasmnest-app-update"
+version = "0.0.1"
+description = "WasmNest 应用更新判定的共享纯逻辑：更新源自证 / GitHub Release 挑选 / 元数据校验 / 下载参数自证（零内部依赖，错误类型归本域）"
+authors = ["binblink"]
+license = "MIT"
+repository = "https://github.com/7ZAI/BedCode"
+edition = "2021"
+
+# 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
+publish = false
+
+[dependencies]
+# manifest `update` 段 / Release 元数据的反序列化
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Release tag 的语义化版本判定
+semver = "1"
+
+# 本域错误类型（`AppUpdateError` derive）
+thiserror = "1"

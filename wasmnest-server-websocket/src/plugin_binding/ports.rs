@@ -6,7 +6,7 @@
 //! bin crate**，故该域的机制面（连接表 / 帧协议 / 端点表 / 权限门位置）自持，
 //! 只把「宿主才有的五件事」经端口要过来。
 //!
-//! 先例参照 `wasmnest-server-base::ports`（在 mdns 域已跑通同套端口形态）。
+//! 先例参照 `wasmnest-base::ports`（在 mdns 域已跑通同套端口形态）。
 //! | 方法 | 为什么需要它 |
 //! | --- | --- |
 //! | [`WsPorts::check_permission`] | 权限门（`ws:client` / `ws:server`）是**宿主安全闸门**，不该可插拔 ⇒ 留宿主，本域只问结果（拒绝文案与 warn 落宿主侧） |
@@ -32,7 +32,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use wasmnest_server_base::ports::BusPort;
+use wasmnest_base::ports::BusPort;
 
 /// 类型擦除的「同步驱动异步」入参（[`WsPorts::block_on_any`]）
 pub type BoxedBlocked = Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>;
@@ -58,10 +58,10 @@ impl WsFrameTarget<'_> {
 
 /// 帧投递结果（与宿主 dispatcher 的三态一一对应）
 ///
-/// 定义在 `wasmnest-server-base::ws_frame`（issue #17）：内核的总线插座也结算
+/// 定义在 `wasmnest-base::ws_frame`（issue #17）：内核的总线插座也结算
 /// 同一套降级语义，两处必须共用一个类型与一份丢弃计数。此处是既有路径的
 /// 再导出，域内调用点零改动。
-pub use wasmnest_server_base::ws_frame::FrameDispatch;
+pub use wasmnest_base::ws_frame::FrameDispatch;
 
 /// 宿主能力端口
 ///

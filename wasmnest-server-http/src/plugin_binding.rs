@@ -247,6 +247,7 @@ fn on_plugin_purge(plugin_id: &str) {
 pub static HOOKS: wasmnest_host_kit::DomainHooks = wasmnest_host_kit::DomainHooks {
     name: MODULE_NAME,
     on_manifest_load: None,
+    on_plugin_activate: None,
     on_plugin_purge: Some(on_plugin_purge),
 };
 

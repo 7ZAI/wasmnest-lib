@@ -1,0 +1,43 @@
+[package]
+name = "wasmnest-server-link-crypto"
+version = "0.0.1"
+license = "MIT"
+description = "WasmNest 链路加密域：协议字节面（HTTP 信封 / WS 握手 IKM / 二进制帧，内嵌 proto 模块）+ 宿主侧应用策略（off / preferred / required）/ 静态 X25519 身份 / HKDF 方向派生 / 流量过滤执行；策略持久化经宿主传入的 rusqlite 连接"
+authors = ["binblink"]
+edition = "2021"
+
+# 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
+publish = false
+
+[dependencies]
+# 应用策略持久化（连接由宿主传入）
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# 身份文件时间戳与序列化
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 策略 / 身份 / 拒绝路径日志
+tracing = { version = "0.1", features = ["attributes"] }
+
+# 身份密钥编码与指纹
+base64 = "0.22"
+hex = "0.4"
+
+# 协议字节面：AES-256-GCM / HKDF-SHA256 / X25519 / 错误类型
+aes-gcm = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+thiserror = "1"
+
+# 中性加密原语与名称寻址注册表
+wasmnest-crypto-engine = { path = "../wasmnest-crypto-engine", version = "0.0.1" }
+
+# 共享基础（错误信封 / 过滤责任链 / 连接身份）
+wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
+
+[dev-dependencies]
+tempfile = "3"

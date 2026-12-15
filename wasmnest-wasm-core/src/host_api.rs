@@ -2,34 +2,35 @@
 //!
 //! 迁移阶段 C 后宿主能力只剩 Component Model 一种形态：
 //! 本模块提供宿主能力的功能域实现（权限校验 + 宿主服务调用），
-//! 由 `manager::runtime::core_binding` 的 Host trait 绑定逐接口调用（桌面
+//! 由 `runtime::core_binding` 的 Host trait 绑定逐接口调用（桌面
 //! cap 与移动独有域的 WIT impl 在各自宿主侧，均经 `HostModule` 自报汇入 linker）。
 //!
 //! 各功能域与 SDK `host/*` trait 一一对应（仍在内核者）：
 //! api / auth_center / bus / config / database / events（交集 emit）/ fs（交集 6 +
-//! 桌面扩展三函数实现本体）/ http（执行器）/ log / platform（交集 pick-*）/
-//! sqlite* / status / storage / unit_executor / wsl_fs
-//! （`wsl_fs`：WSL UNC 路径桥接，被交集 fs 函数的底层 helper 消费的**机制**，
-//! 桌面独有但随核心子集留守；`system::wsl`——WSL 发行版列举——已随桌面扩展迁宿主）
+//! 桌面扩展三函数实现本体）/ log / platform（交集 pick-*）/
+//! sqlite* / status / storage / unit_executor / wsl_path / wsl_fs
+//! （`wsl_path`：WSL UNC 形态判定 / 解析，全平台常编译；`wsl_fs`：Windows 专属
+//! `wsl.exe` 桥接，非 Windows 目标编译为显性报错 stub；`system::wsl`——WSL
+//! 发行版列举——已随桌面扩展迁宿主）
 //!
 //! **已迁宿主侧的能力域 adapter 不再在本目录**（wasm-core 纯净性收口时）：
-//! 批次 02 迁 pty、批次 03 迁 mdns / peer / ws / http（端口 adapter 落
-//! `桌面宿主 src-tauri/src/plugin/<domain>.rs`），批次 04 路径 B 迁 auth /
-//! crypto，批次 05 路径 B 迁 task / process / app / timer / connection（整域：
+//! pty / mdns / peer / ws / http 的端口 adapter 落各端宿主的 `plugin/<domain>.rs`
+//! （HTTP 任务执行器同样在宿主），auth / crypto / task / process / app / timer /
+//! connection 亦已整体迁出（整域：
 //! WIT impl + 域函数 + 单测随域走宿主）与 host-api-call 的 **WIT impl**（薄转发；
 //! 回复道编排是内核互调机制——`intercall` / `auth_center` / `call_plugin_api_host`
-//! 消费，与 peer/ws/http「内核仍消费引擎面」同判据留内核）。经 host-kit 的装配自报面
+//! 消费，与互调回复道同判据留内核）。经 host-kit 的装配自报面
 //! （`expect_host_module!`；执行器另有 `submit_unit_executor!` 自报）接入本文的装配链；
 //! 内核不点名任何具体能力域。mdns 五条原语的**能力路由**判据仍只有内核一份
-//! （见本文 [`forward_mdns_browse`] 一族的再导出）。本目录 `http.rs` 只剩
-//! `HttpUnitExecutor`（host-task 面执行器，注册点与留 core 的任务引擎同侧）。
+//! （见本文 [`forward_mdns_browse`] 一族的再导出）。HTTP 任务执行器已迁宿主
+//! （`src-tauri/src/plugin/http.rs`），本目录不再有 `http.rs` 模块。
 //!
-//! **v36 交集接口切片（批次 06）+ 2026-10-13 通知功能统一**：host-fs /
+//! **v36 交集接口切片+ 2026-10-13 通知功能统一**：host-fs /
 //! host-platform / host-events 各拆出桌面独有函数为新 interface（host-fs-desktop /
 //! host-platform-desktop / abi-form），其 **WIT impl 落宿主**
 //! `src-tauri/src/plugin/{fs,platform}.rs`（路径 B；abi-form 是 guest 导出，
 //! SDK 宏与宿主 verify_abi 消费）。`notify` 本体已按功能级交集统一进共享域契约
-//! `wasmnest-os-contract/wit/notify.wit`（实现按端住宿主 `plugin/notify.rs`）；
+//! `wasmnest-contract/wit/notify.wit`（实现按端住宿主 `plugin/notify.rs`）；
 //! 桌面 `host-platform-desktop.pick-folders` 并入 core `host-platform.pick-folders`。
 //! 本目录只留交集子集的域实现：`events` 只剩 `emit_event`；`platform` 只剩
 //! `pick-files` / `pick-folders`（含 `authorize_picked` 授权链）；`fs` 的交集 6
@@ -58,7 +59,7 @@
 // 桌面与移动两端绑定归位后，各域 interface 的 `Host` impl 由各自
 // 宿主的 bindgen 绑定调用——桌面 `src-tauri/src/plugin/*.rs`，移动
 // `移动宿主 src-tauri/src/plugin/host_domains/`（域逻辑与 `Host` impl 同处）。
-// 内核侧唯一的绑定是 core 交集（`manager::runtime::core_binding`），本目录不重复。
+// 内核侧唯一的绑定是 core 交集（`runtime::core_binding`），本目录不重复。
 // 移动适配面：`ports`（端口词汇，双端常编译）。`http_engine` / `sql_guard` /
 // `bare_context` 三个 fork 垫片均已退役（执行本体上移能力域 crate / 零消费者 / 上下文合一）。**既定裁决**：`context`（双端唯一宿主上下文，原
 // `bare_context` 已并入超集删除）与 `ports`（统一上下文 `ports`/`fs_auth` 槽的
@@ -74,8 +75,6 @@ pub mod context;
 pub(super) mod database;
 pub(super) mod events;
 pub(crate) mod fs;
-#[cfg(feature = "desktop-assembly")]
-pub(crate) mod http;
 pub(super) mod log;
 
 pub(super) mod platform;
@@ -93,7 +92,16 @@ pub mod unit_executor;
 // （fs 模块本体保持 `pub(crate)`，不整模块曝面）。
 #[cfg(feature = "desktop-assembly")]
 pub use crate::host_api::fs::{fs_canonicalize, fs_read_dir, fs_stat};
+/// WSL 文件系统桥接（Windows 专属：`wsl.exe` 子进程 + 隐藏窗口）。
+#[cfg(target_os = "windows")]
 mod wsl_fs;
+/// 非 Windows 目标：同名模块的显性报错 stub（`ErrorKind::Unsupported`）。
+#[cfg(not(target_os = "windows"))]
+#[path = "host_api/wsl_fs_unsupported.rs"]
+mod wsl_fs;
+/// WSL UNC 路径的纯字符串判定 / 解析（全平台常编译）：fs 交集原语必须先认出
+/// `\\wsl$\` / `\\wsl.localhost\` 形态，才能在非 Windows 上显性拒绝而不是当普通路径。
+mod wsl_path;
 
 // ==================== 共享端口与上下文导出（双端常编译） ====================
 //
@@ -108,10 +116,10 @@ mod wsl_fs;
 
 pub mod ports;
 /// 宿主事件 topic 词汇（pty / ws 域事件常量与订阅 topic 构建器；双端常编译——
-/// 纯数据 + 纯函数，批 2 自桌面 SDK 收口上提，平台仓 issue #36）
+/// 纯数据 + 纯函数，自桌面 SDK 收口上提）
 pub mod topics;
 // `sql_guard` 垫片（原 `validate_sql_table_prefix` / `extract_table_names` 的落点）
-// 已随迁移（单形态收口，M6）删除：主库收归（2026-10-09）后它只剩
+// 已随迁移（单形态收口）删除：主库收归（2026-10-09）后它只剩
 // `column_to_json` 的一条 re-export，且**两侧均无消费者**（域实现直连共享核
 // `wasmnest-host-api-core::database`）——留作垫片只会让「符号面在场」被误读为能力面。
 // 统一宿主上下文再导出：fork 面路径 `crate::host_api::WasmHostContext` 零改动
@@ -132,13 +140,16 @@ pub use ports::{
 /// `pub(in wasm_core::host_api)`，故 `database::tests` / `storage::tests` 都够得着）
 /// 桌面装配面专属（`desktop-assembly`）：假端口实现 SqlitePorts（sqlite_ports 是
 /// 桌面装配面模块，既定语义边界——移动侧 db 域走内核 `core_binding` 单份实现）。
-#[cfg(all(test, feature = "desktop-assembly"))]
+// 门控放宽到「test 构建 + 任一装配 feature」：`test-support` 单开时该模块同样参与
+// 编译（`storage::tests` 是能力域路由用例，不依赖桌面装配），零 feature 形态则不编译。
+#[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
+#[path = "tests/host_api/sqlite_scaffold.rs"]
 pub(crate) mod sqlite_scaffold;
 
 // `test_seed_plugin_secret` 再导出已随 host-auth 域迁宿主退役：
 // 种子函数与 `test_tokens` 夹具现住宿主 `src-tauri/src/{plugin/auth.rs, utils/auth/}`。
 
-// 顶层 `grant_permissions`（常编译 pub）签名需要 WasmHostContext——
+// 顶层 `grant_permissions`（测试面 pub）签名需要 WasmHostContext——
 // 统一上下文经 `pub use context::WasmHostContext` 常编译再导出（见文件头），
 // 本函数签名直接用该名，无需再 import。双端同源（2026-10-14 移动权限面收口）：
 // 桌面与移动的判定都走本守卫 → `WasmHostContext::has_permission` → 内核
@@ -151,11 +162,11 @@ pub(crate) mod sqlite_scaffold;
 /// 替换原先约 30 处重复的 check/log 三连。
 /// 签名收 `&dyn PermissionScope`（接口隔离）：域函数不再依赖上帝对象。
 ///
-/// `#[must_use]`（R-01）：裸 bool 返回值若被调用方忽略（忘记把 false 转 Err 就
+/// `#[must_use]`：裸 bool 返回值若被调用方忽略（忘记把 false 转 Err 就
 /// 继续执行宿主操作）会产生编译警告——「宿主 API 入口必须消费权限判定结果」
 /// 由编译器强制，而非靠 review 记得。
 ///
-/// 拒绝日志用 `warn!`（R-08）：策略性拒绝是**预期结果**而非系统错误——不受信任
+/// 拒绝日志用 `warn!`：策略性拒绝是**预期结果**而非系统错误——不受信任
 /// 插件反复探测若每探一次 error!，日志会被无限冲刷（log-DoS）；warn! 仍默认可见，
 /// 但语义与「影响功能的失败」区分开。
 ///
@@ -218,15 +229,16 @@ pub(crate) fn install_capability_domain_ports(
     // 本 crate 的测试二进制不链宿主 lib ⇒ 自报为空表——此时由下面的 cfg(test) 替身补位
     // （见 `test_support::kernel_test_domain_ports` 模块文档）；宿主集成测试链的是不带
     // cfg(test) 的本 crate ⇒ 该分支不存在，不会盖掉宿主装配的真端口。
-    // 三条 Cargo 边保留（ws / peer / http）：内核仍消费它们的**引擎面**（ws 帧投递窄端口与
-    // 端点登记、peer 的 `PeerCtx` 类型（服务租约后内核不再调 peer 生命周期）、http 的
-    // `HttpUnitExecutor`），那不是能力域端口 adapter 的范畴。
+    // 能力域 crate 依赖边已全部摘除（ws / http / peer）：端点登记、HTTP 任务执行器
+    // 与 peer 上下文（`PeerCtx` 类型）均随各自 adapter 迁各端宿主；内核只消费
+    // 中立端口（如 `wasmnest_base::ports::EndpointFrameSink`）与宿主自报结果。
     let host_ports: std::sync::Arc<dyn wasmnest_host_kit::ports::HostPorts> = host_ctx.clone();
     let installed = wasmnest_host_kit::install_domain_ports(host_ports);
     if !installed.is_empty() {
         tracing::debug!(domains = ?installed, "host-declared capability domain ports installed");
     }
-    // **仅本 crate 的 lib 测试二进制**：迁出域（ws / http）的端口替身（宿主自报不在场）
+    // **仅本 crate 的 lib 测试二进制**：传输端点使用面占位（WS/HTTP 已迁宿主，
+    // 内核测试不再装配域端口；生命周期用例可覆盖本槽）
     #[cfg(test)]
     crate::test_support::kernel_test_domain_ports::install(host_ctx);
 }
@@ -235,115 +247,17 @@ pub(crate) fn install_capability_domain_ports(
 
 /// 为插件授予权限（manifest 授权路径的测试等价物）
 ///
-/// **常编译 pub（wasm-core 纯净性收口后）**：原在 `#[cfg(test)] mod tests`
-/// （wasm-core 内部测试可见）；lib 集成测试（task_e2e 等，独立测试二进制）
-/// 看不到 cfg(test) 项，提为常编译 pub 供 `wasmnest_desktop_lib::wasm_core::
-/// host_api::grant_permissions` 消费（调用点形态与原名一致，零逻辑改动）。
-#[cfg(feature = "desktop-assembly")]
+/// **测试面门控**：`cfg(any(test, feature = "test-support"))`——本 crate 自己的
+/// 测试构建可见；宿主测试（独立 crate 的测试二进制，不参与本 crate 的 cfg(test)）
+/// 经 `wasmnest_wasm_core::host_api::grant_permissions` 消费，靠宿主 `[dev-dependencies]`
+/// 打开的 `test-support` 带入（测试构建里 cargo 合并 dev 依赖的 feature）。生产编译面
+/// 不带本函数。
+#[cfg(any(test, feature = "test-support"))]
 pub fn grant_permissions(ctx: &WasmHostContext, plugin_id: &str, perms: &[&str]) {
     let requested: Vec<String> = perms.iter().map(|s| s.to_string()).collect();
     ctx.permission.grant_permissions(plugin_id, &requested);
 }
 
-#[cfg(all(test, feature = "desktop-assembly"))]
-pub(crate) mod tests {
-    use super::*;
-    use crate::bus::MessageBus;
-    use crate::db::Database;
-    use crate::permission::PermissionManager;
-    use crate::security::fs_auth::FsAuthChecker;
-    use crate::storage::PluginStorage;
-    use std::collections::HashMap;
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::Mutex;
-
-    /// 构造全内存、无头（AppHandle=None）的宿主上下文
-    ///
-    /// 与 `test_support::setup_wasm_runtime` 等价，但不创建 WasmRuntime：
-    /// 测试只验证宿主能力实现本身，不加载 wasm 组件（免 wasmtime 依赖）
-    pub(crate) fn build_host_ctx() -> Arc<WasmHostContext> {
-        let db = Database::new(&Path::new(":memory:")).expect("in-memory db");
-        db.init_schema().expect("init schema");
-        let db = Arc::new(Mutex::new(db));
-        let storage = Arc::new(PluginStorage::new(db.clone()));
-        let permission = Arc::new(PermissionManager::new());
-        let fs_auth = Arc::new(FsAuthChecker::new(storage.clone(), None, Vec::new()));
-        let message_bus = Arc::new(MessageBus::new());
-        Arc::new(WasmHostContext::new(
-            db,
-            Arc::new(Mutex::new(HashMap::new())),
-            storage,
-            None,
-            permission,
-            fs_auth,
-            message_bus,
-            crate::manager::capability::test_registry(),
-        ))
-    }
-
-    /// 构造**端口装配面**（`new_headless` → `new_with_ports`）的全内存无头上下文——
-    /// 移动宿主的 `PluginManager` 与无头夹具都走这条构造链
-    ///
-    /// 与 [`build_host_ctx`]（桌面装配面 `WasmHostContext::new`）**成对存在**：
-    /// 两个构造器必须注册同一批安全仲裁器——真机实证（2026-08 起的 mobile
-    /// fs 恒拒、2026-10-15 ai-chatbox SIGILL 崩溃链）就是漏了 `new_with_ports`
-    /// 一侧的注册；缺本夹具时那条路径在 wasm-core 自身测试里无人看守。
-    pub(crate) fn build_ports_host_ctx() -> Arc<WasmHostContext> {
-        let db = Database::new(&Path::new(":memory:")).expect("in-memory db");
-        db.init_schema().expect("init schema");
-        let db = Arc::new(Mutex::new(db));
-        let storage = Arc::new(PluginStorage::new(db.clone()));
-        let fs_auth = Arc::new(FsAuthChecker::new(storage.clone(), None, Vec::new()));
-        let message_bus = Arc::new(MessageBus::new());
-        let status_reporter: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(|_, _| {});
-        Arc::new(WasmHostContext::new_headless(
-            db,
-            storage,
-            None,
-            fs_auth,
-            message_bus,
-            status_reporter,
-        ))
-    }
-
-    // 权限词汇的跨仓漂移锁（真源 ↔ SDK 生成物 ↔ 宿主门禁落点）已随三仓拆分
-    // 迁测试仓：`wasmnest-test/cross-end-tests/tests/permission_vocabulary_lock.rs`。
-    // 原 `generated_vocabulary_know` 的单点断言（读平台 SDK 生成物）由该锁的
-    // 「全集合相等」整体覆盖，能力仓不再读平台文件。
-
-    // ==================== check_permission ====================
-
-    /// 已授权插件：校验通过
-    #[test]
-    fn check_permission_granted_returns_true() {
-        let ctx = build_host_ctx();
-        grant_permissions(&ctx, "p1", &[crate::permission::PERMISSION_STORAGE]);
-        assert!(check_permission(ctx.as_ref(), "p1", "storage", "host_test"));
-    }
-
-    /// 从未授权的插件：一律拒绝（grant 前 storage 也拿不到）
-    #[test]
-    fn check_permission_ungranted_plugin_rejected() {
-        let ctx = build_host_ctx();
-        assert!(!check_permission(
-            ctx.as_ref(),
-            "p1",
-            "storage",
-            "host_test"
-        ));
-    }
-
-    /// 授权了 A 权限但请求 B 权限：拒绝（权限粒度隔离）
-    #[test]
-    fn check_permission_wrong_permission_rejected() {
-        let ctx = build_host_ctx();
-        grant_permissions(&ctx, "p1", &[crate::permission::PERMISSION_STORAGE]);
-        assert!(!check_permission(
-            ctx.as_ref(),
-            "p1",
-            "fs:read",
-            "host_test"
-        ));
-    }
-}
+#[cfg(test)]
+#[path = "tests/host_api/tests.rs"]
+pub(crate) mod tests;

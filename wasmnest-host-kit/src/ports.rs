@@ -13,7 +13,7 @@
 //!   宿主 crate 内，直接向下转型回 `&WasmHostContext` 继续用既有 13 个窄 scope，
 //!   零改动语义；
 //! - **迁出的能力域**（`packages/wasmnest-*` crate）：**不碰向下转型**，改为自声明窄端口
-//!   trait（照 `wasmnest-server-base::ports` 先例：消费方声明端口，宿主 adapter
+//!   trait（照 `wasmnest-base::ports` 先例：消费方声明端口，宿主 adapter
 //!   实现），拿到的是它真正消费的那几个方法，而不是整个上帝对象。
 //!
 //! ## 域端口的下发通道（[`HostPorts::domain_ports`]）
@@ -67,7 +67,7 @@ pub trait HostPorts: Send + Sync + 'static {
     ///
     /// 宿主把**与本插件实例同一份上下文绑定**的窄端口挂在上下文上。本方法是
     /// **擦除视图**（域名字符串 → 不透明容器），供 [`domain_ports`] 做类型化还原；
-    /// 能力域自己的取用口径一律走 [`domain_ports`] + [`PortKey`]（issue #19：
+    /// 能力域自己的取用口径一律走 [`domain_ports`] + [`PortKey`]：
     /// 字符串 key 只留在这一层，装配 / 取用两侧由 `PortKey<T>` 在编译期对齐类型）。
     ///
     /// 返回 `None` = 本上下文未为该域装配端口 ⇒ 调用方按各能力域自己的兜底口径
@@ -77,7 +77,7 @@ pub trait HostPorts: Send + Sync + 'static {
     }
 }
 
-// ==================== 强类型端口槽（issue #19） ====================
+// ==================== 强类型端口槽 ====================
 //
 // 背景：原先装配用 `set_domain_ports("http", Arc<dyn Any>)`、取用用
 // `downcast_domain_ports::<Arc<dyn HttpPorts>>(...)`——两侧都靠字符串 + 运行期
@@ -224,7 +224,7 @@ impl fmt::Debug for DomainPortSlots {
     }
 }
 
-/// 从宿主上下文取某域的实例级端口（**强类型**，issue #19）
+/// 从宿主上下文取某域的实例级端口（**强类型**）
 ///
 /// 能力域侧的唯一取用入口：`domain_ports(state.host.as_ref(), PORTS_KEY)`。
 /// 取不到（未装配 / key 与装配时不一致）返回 `None`，由各域按自己的兜底口径
@@ -279,7 +279,7 @@ pub fn downcast_host_mut<P: 'static>(ports: &mut dyn HostPorts) -> &mut P {
         ),
     }
 }
-/// 「实例级缺席 → 进程级装配」兜底的**显式登记表**（issue #19 第三条）
+/// 「实例级缺席 → 进程级装配」兜底的**显式登记表**
 ///
 /// ## 为什么允许兜底
 ///
@@ -318,10 +318,6 @@ pub const PROCESS_FALLBACK_DOMAINS: &[(&str, &str)] = &[
         "PTY 会话表与读线程随进程，端口只做权限判定与宿主 IO 转发",
     ),
     (
-        "stt",
-        "本地识别引擎（模型缓存 / 任务表）随进程单例，端口只转发宿主事实",
-    ),
-    (
         "tunnel",
         "隧道管理器随进程单例（服务引用计数），端口只转发宿主事实",
     ),
@@ -331,7 +327,7 @@ pub const PROCESS_FALLBACK_DOMAINS: &[(&str, &str)] = &[
     ),
 ];
 
-// ==================== 强类型端口槽判据（issue #19） ====================
+// ==================== 强类型端口槽判据 ====================
 //
 // 三条路径必须各有用例：错名 / 错型 / 重复装配。前两条在**编译期**被 `PortKey<T>`
 // 挡住（装错了写不出来），故这里验证的是「即使有人绕过（错名 key、擦除表里塞了

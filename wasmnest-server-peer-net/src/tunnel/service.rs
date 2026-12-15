@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmnest_server_base::service::{ScopedService, ServiceError, ServiceRegistry};
+use wasmnest_base::service::{ScopedService, ServiceError, ServiceRegistry};
 
 use crate::tunnel::manager::TunnelManager;
 

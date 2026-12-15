@@ -1,4 +1,4 @@
-//! 测试基建（常编译公开，lib / 宿主测试消费）。
+//! 测试基建（本 crate 测试与宿主 test-support 消费面；生产编译面不包含）。
 //!
 //! ## 两个消费面（**测试面**分叉，不是运行时形态）
 //!
@@ -15,18 +15,66 @@
 //! 两子模块各由一侧宿主测试编译（桌面宿主开默认 features、移动宿主
 //! `default-features = false` + dev-deps `test-support`）；**两侧都用的符号只在本
 //! 模块定义一份**——第二份副本是第二真源，改动时会静默漂移。
+//!
+//! ## 编译面
+//!
+//! 本模块与两个子模块都是**测试基建**：生产源码零消费者（唯一引用点是
+//! `host_api::install_capability_domain_ports` 的 `#[cfg(test)]` 分支）。
+//!
+//! 门控是 `cfg(any(test, feature = "test-support"))`（见 `lib.rs`）：本 crate 自己的
+//! 测试构建（`cfg(test)`）与宿主测试面（宿主在 `[dev-dependencies]` 打开
+//! `test-support`，测试构建里 cargo 合并 dev 依赖的 feature）才编译它；默认形态
+//! （`desktop-assembly`）的**生产编译面不带测试基建**。子模块仍按消费面分侧：
+//! `common` 要 `desktop-assembly`，`bare` / `bare_runtime` 要 `test-support`。
+//!
+//! `storage::memory` 与本模块同门控（两侧必须一起收窄，只改一处会让某一侧测试面
+//! 断链）；两个宿主的非测试代码不引用这里的符号（收窄前已逐侧核对）。
+//!
+//! ## 运行时夹具的三种供给
+//!
+//! - 桌面装配（`desktop-assembly`）：完整夹具 [`desktop_runtime`]（原 `common`）；
+//! - 纯 `test-support`（移动面）：最小夹具 [`runtime_setup`]（同一条构造链，不装桌面面专属端口）；
+//! - 两 feature 同时开：`common` 面优先（宿主侧 dev-dep 组合形态），`runtime_setup`
+//!   不再导出同名符号，避免两份入口并存。
 
 #[cfg(feature = "desktop-assembly")]
 mod common;
 
+// 桌面面的通用符号（`setup_wasm_runtime` 一族 / `TestInstanceDispatcher` / 属主转发面 /
+// 认证中心闸门…）
 #[cfg(feature = "desktop-assembly")]
-pub use common::*;
+pub use common::{
+    aot_cache_key, capture, hold_registry_desk, host_owner_cleanup_skipped, instance_call_model,
+    instance_shutdown, lock_auth_center_desk, owner_queue_cap, plugin_db_root, registry_gate,
+    reset, session_plugin_db_guard, setup_wasm_runtime, setup_wasm_runtime_with_config,
+    setup_wasm_runtime_with_parts, setup_wasm_runtime_with_setup, spawn_test_owner,
+    AuthCenterCaptureHandler, OwnerFailureSink, OwnerStatsSnapshot, ShutdownReport,
+    TestInstanceDispatcher, TestOwnerHandle,
+};
+
+// 内核测试二进制的域端口替身（crate 内可见；`common` 模块本身私有）
+#[cfg(all(test, feature = "desktop-assembly"))]
+pub(crate) use common::kernel_test_domain_ports;
+
+// 纯移动面：仅在桌面装配缺席时补运行时夹具
+#[cfg(all(feature = "test-support", not(feature = "desktop-assembly")))]
+mod bare_runtime;
+
+#[cfg(all(feature = "test-support", not(feature = "desktop-assembly")))]
+pub use bare_runtime::{
+    setup_wasm_runtime, setup_wasm_runtime_with_config, setup_wasm_runtime_with_setup,
+};
 
 #[cfg(feature = "test-support")]
 pub mod bare;
 
 #[cfg(feature = "test-support")]
-pub use bare::*;
+pub use bare::{
+    build_component_linker, build_component_state, build_component_state_with_ctx, build_host_ctx,
+    build_host_ctx_with, mock_plugin_ws, probe_wasi_p2_reregistration, setup_headless_runtime,
+    setup_headless_runtime_with_abi, setup_headless_runtime_with_config, test_engine, MockPorts,
+    SYSTEM_PLUGIN_ID,
+};
 
 // ==================== 两消费面共享符号（单点定义） ====================
 
@@ -41,9 +89,9 @@ pub const TEST_PLUGIN_ID: &str = "com.wasmnest.test";
 /// lib（`#[cfg(test)]` 项等价于不可达），本转发面是宿主测试唯一可达路径
 /// （与 [`runtime_engine`] 同章程）。
 pub fn plugin_raw_store(
-    plugin: &mut crate::manager::runtime::LoadedWasmPlugin,
+    plugin: &mut crate::runtime::LoadedWasmPlugin,
 ) -> (
-    &mut wasmtime::Store<crate::manager::runtime::WasmPluginState>,
+    &mut wasmtime::Store<crate::runtime::WasmPluginState>,
     &wasmtime::component::Instance,
 ) {
     plugin.raw_store()
@@ -54,7 +102,7 @@ pub fn plugin_raw_store(
 /// 引擎生效配置断言用（`Config` 不可回读，`Engine` 才完整）；无条件
 /// （desktop-assembly 与 test-support 两消费面都编译）——两侧宿主测试共用同一
 /// 转发面。
-pub fn runtime_engine(runtime: &crate::manager::runtime::WasmRuntime) -> &wasmtime::Engine {
+pub fn runtime_engine(runtime: &crate::runtime::WasmRuntime) -> &wasmtime::Engine {
     runtime.engine()
 }
 

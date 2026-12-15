@@ -7,12 +7,13 @@
 # 依赖纪律（本 crate 的存在意义，默认形态 = 纯引擎 + 端口抽象）：
 # 只允许机制级依赖（tokio / tokio-tungstenite / serde / uuid / tracing / async-trait）；
 # 禁止 SDK（wasmnest_plugin_api*）、双端 wasm-core、宿主平台（tauri）、机制内核
-# （wasmnest-host-kit）与桌面服务端栈——边界由 src/boundary_lock.rs（crate 内单测）钉住，
-# 且生产清单零内部 crate 依赖（受桌面 capability_crates_unit_tests_only 锁管辖）。
+# （wasmnest-host-kit）与桌面服务端栈——边界由 src/boundary_lock.rs（crate 内单测）钉住。
+# 生产清单只允许共享基础层 `wasmnest-base`（自身零内部依赖的常量 / 端口词汇真源）；
+# 其余内部 crate（wasm-core / host-kit / 各宿主能力域）仍禁止。
 
 [package]
 name = "wasmnest-ws-client-engine"
-version = "0.1.1"
+version = "0.0.1"
 description = "WasmNest WS 出站连接能力域：主句柄表 + reader/writer 双任务 + 心跳 + 退避重连 + 帧信封 + 停用回收。默认形态 = 纯引擎机制 + 端口抽象（零 WIT / 零 SDK / 零平台依赖），任何宿主可直接引用"
 authors = ["binblink"]
 license = "MIT"
@@ -22,7 +23,18 @@ edition = "2021"
 # 内部 crate：只经 sibling path / git tag 被三仓消费，无 crates.io 发布计划
 publish = false
 
+[features]
+# 默认形态 = 纯引擎（只连 ws://；默认依赖树仅新增共享基础层 wasmnest-base）
+default = []
+
+# 桌面出站连接启用 TLS（系统根证书，与桌面既有 client-wss 语义一致）。
+# 默认关：默认形态不引入 TLS 依赖，默认形态门禁不受影响；桌面宿主显式开启。
+client-wss = ["tokio-tungstenite/native-tls"]
+
 [dependencies]
+# 共享基础层常量（WS 连接上限 / 超时 / 消息上限 / 发送队列；双端同一真源）
+wasmnest-base = { path = "../wasmnest-base", version = "0.0.1" }
+
 # 异步运行时原语（任务派生经端口交宿主运行时；本 crate 不假设自身处于 runtime 上下文）
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "time", "macros"] }
 

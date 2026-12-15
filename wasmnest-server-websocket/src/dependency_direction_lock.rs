@@ -4,12 +4,16 @@
 //!
 //! - **I1（http ↮ ws 零横向）**：由 crate 依赖清单双向钉死——本 crate 的 `Cargo.toml`
 //!   不得声明 `wasmnest-server-http`，反之 `wasmnest-server-http` 也不得声明本 crate。
-//!   想横向引用必须先改清单，改动必然出现在 diff 里（比文本锁更难被绕过）。跨清单读取
-//!   的先例是 L2 锁读 `packages/wasmnest-server-base/src/identity.rs`。
-//! - **I2（只向下依赖内核）**：本 crate 清单**必须**含 `wasmnest-server-core` 与
-//!   `wasmnest-server-base`（缺了说明有人把内核面复制进本面，或清单被误删）；
-//!   且**不得**含 `wasmnest-desktop`——「内核/面反向认识宿主」在依赖层面就不成立。
-//!   HTTP 面同样只允许向下：它的清单不得含 `wasmnest-desktop`。
+//!   想横向引用必须先改清单，改动必然出现在 diff 里（比文本锁更难被绕过）。
+//! - **I2（只向下依赖共享基底与加密域）**：本 crate 清单**必须**含
+//!   `wasmnest-base`（错误 / 常量 / 端口 traits + `transport` feature 的
+//!   `TransportFace`）与 `wasmnest-server-link-crypto`（链路加密域），且基底必须
+//!   **显式开启 `transport`**；且**不得**含 `wasmnest-server-core` /
+//!   `wasmnest-server-transport-api`（两者已退役）与宿主 crate——面经共享基底取能力，
+//!   不经任何组合层，也不回接宿主。
+//!   HTTP 面同样只允许向下：它的清单不得含同样的退役薄壳与宿主 crate。
+//! - **端口独立**：WS 面由宿主单独启动、单独监听 `NetworkConfig::ws_port`，不挂在
+//!   HTTP 面上；本锁钉住「不依赖 HTTP 面 / 组合层」，端口独立性因此是清单事实。
 //! - **不回接宿主旧路径**：源码里出现 `wasmnest_server_http::…` 或
 //!   `crate::server::{http,websocket,core}::…` 即违规。注：`crate::server::*` 这类
 //!   宿主路径在本 crate 里本来也编译不过（没有 `server` 模块），本锁挡的是**注释/文档
@@ -29,11 +33,16 @@ const MIN_WS_FILES: usize = 6;
 /// 哨兵文件：枚举失败/路径写错时防「清单为空 → 断言恒真」
 const SENTINEL_FILES: &[&str] = &["src/registry.rs", "src/channel/plugin.rs"];
 
-/// 不得出现在本 crate 依赖清单里的 crate（横向面 + 宿主反向依赖）
-const FORBIDDEN_DEPS: &[&str] = &["wasmnest-server-http", "wasmnest-desktop"];
+/// 不得出现在本 crate 依赖清单里的 crate（横向面 + 退役薄壳 + 宿主反向依赖）
+const FORBIDDEN_DEPS: &[&str] = &[
+    "wasmnest-server-http",
+    "wasmnest-server-core",
+    "wasmnest-server-transport-api",
+    "wasmnest-desktop",
+];
 
-/// 必须出现在本 crate 依赖清单里的 crate（I2 向下依赖内核与基础层）
-const REQUIRED_DEPS: &[&str] = &["wasmnest-server-core", "wasmnest-server-base"];
+/// 必须出现在本 crate 依赖清单里的 crate（I2 向下依赖共享基底、加密域与能力域装配）
+const REQUIRED_DEPS: &[&str] = &["wasmnest-server-link-crypto", "wasmnest-base", "wasmnest-host-kit"];
 
 /// 断言「旧平铺路径不得复发」的子段清单（原文）
 const LEGACY_SERVER_CHILD_SEGMENTS: &[&str] = &[
@@ -53,8 +62,9 @@ const LEGACY_SERVER_CHILD_SEGMENTS: &[&str] = &[
     "port_checker",
 ];
 
-/// HTTP 面的 crate 名与宿主旧路径的段名——出现即横向/回接
+/// HTTP 面上层 crate 名与组合层 crate 名——出现即横向/回接
 const HTTP_FACE_CRATE: &str = "wasmnest_server_http";
+const CORE_CRATE: &str = "wasmnest_server_core";
 const HOST_FACE_SEGMENTS: &[&str] = &["http", "websocket", "core"];
 
 fn is_ident_byte(b: u8) -> bool {
@@ -169,13 +179,15 @@ fn format_hits(hits: &[(String, usize, String)]) -> String {
         .join("\n")
 }
 
-/// 源码文本命中：HTTP 面 crate 名 + 宿主面旧路径段
+/// 源码文本命中：HTTP 面 / 组合层 crate 名 + 宿主面旧路径段
 fn find_face_refs(files: &[String]) -> Vec<(String, usize, String)> {
     let mut hits = Vec::new();
     for rel in files {
         let src = read_file(&crate_root().join(rel));
-        for pos in find_word_positions(&src, HTTP_FACE_CRATE) {
-            hits.push((rel.clone(), line_number(&src, pos), line_content(&src, pos)));
+        for needle in [HTTP_FACE_CRATE, CORE_CRATE] {
+            for pos in find_word_positions(&src, needle) {
+                hits.push((rel.clone(), line_number(&src, pos), line_content(&src, pos)));
+            }
         }
         for seg in HOST_FACE_SEGMENTS {
             for seg_start in find_segment_positions(&src, seg) {
@@ -269,12 +281,26 @@ fn crate_manifests_keep_faces_independent_and_downward_only() {
             "I2 违反：依赖清单缺少 `{required}`——内核/基础面被复制进本面或清单被误删"
         );
     }
+    let base_entry = own
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("wasmnest-base ="))
+        .unwrap_or("");
+    assert!(
+        base_entry.contains("\"transport\""),
+        "I2 违反：`wasmnest-base` 必须显式开启 `transport` feature（face 契约住在基底；{base_entry}）"
+    );
 
-    // 对侧：HTTP 面不得横向依赖本面，也不得反向依赖宿主 crate
+    // 对侧：HTTP 面不得横向依赖本面，也不得反向依赖宿主 / 退役薄壳 crate
     let http_manifest = crate_root().join("..").join("wasmnest-server-http").join("Cargo.toml");
     let http_manifest_text = read_file(&http_manifest);
     let http_deps = dependency_table(&http_manifest_text);
-    for forbidden in &["wasmnest-server-websocket", "wasmnest-desktop"] {
+    for forbidden in &[
+        "wasmnest-server-websocket",
+        "wasmnest-server-core",
+        "wasmnest-server-transport-api",
+        "wasmnest-desktop",
+    ] {
         assert!(
             !http_deps.contains(*forbidden),
             "I1/反向依赖违反：wasmnest-server-http 的依赖清单出现 `{forbidden}`"

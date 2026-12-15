@@ -108,7 +108,7 @@ fn denied() -> String {
     "permission denied: peer".to_string()
 }
 
-/// 引擎函数返回 `wasmnest_server_base::Result<T>`（AppError）——WASM 边界统一转可读字符串
+/// 引擎函数返回 `wasmnest_base::Result<T>`（AppError）——WASM 边界统一转可读字符串
 fn sync_result<T>(r: crate::Result<T>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
@@ -609,10 +609,7 @@ pub fn peer_start_node(
             registry.acquire(crate::service::PEER_NODE_SERVICE_KEY, &holder).await
         })
         .map_err(|e| e.to_string())?;
-        return Ok(matches!(
-            outcome,
-            wasmnest_server_base::service::AcquireOutcome::Started
-        ));
+        return Ok(matches!(outcome, wasmnest_base::service::AcquireOutcome::Started));
     }
     warn_no_lease_assembly("host_peer_start_node");
     let ctx = ports.peer_ctx()?;
@@ -655,9 +652,10 @@ pub fn peer_stop_node(ports: &Arc<dyn PeerPorts>, plugin_id: &str) -> Result<boo
         })
         .map_err(|e| e.to_string())?;
         return match outcome {
-            wasmnest_server_base::service::ReleaseOutcome::NotHeld => Err("not owner of peer node".to_string()),
-            wasmnest_server_base::service::ReleaseOutcome::Released
-            | wasmnest_server_base::service::ReleaseOutcome::Stopped => Ok(true),
+            wasmnest_base::service::ReleaseOutcome::NotHeld => Err("not owner of peer node".to_string()),
+            wasmnest_base::service::ReleaseOutcome::Released | wasmnest_base::service::ReleaseOutcome::Stopped => {
+                Ok(true)
+            }
         };
     }
     warn_no_lease_assembly("host_peer_stop_node");

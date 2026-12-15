@@ -1,15 +1,14 @@
 //! HTTP 面的组合装配实现（`TransportFace` 契约）
 //!
-//! 实现收进本 crate 之前，face 适配器住在宿主组合根 `server/composition.rs` 里
-//! （http 面当时还是宿主模块）；此后宿主壳只做「把 faces 交给 `core::app::serve`」，
-//! 不再认识面内类型（`TrafficFilter` 等）。
+//! 面内中间件（`TrafficFilter`）随面下沉；对等面路径门禁已上移组合层，
+//! 本面不再负责 WS 路由的安全装配。
 
 use actix_service::boxed::BoxService;
 use actix_web::body::BoxBody;
 use actix_web::dev::{ServiceRequest, ServiceResponse, Transform};
 use actix_web::{web, Error};
 use futures_util::FutureExt;
-use wasmnest_server_core::TransportFace;
+use wasmnest_base::transport::TransportFace;
 
 use crate::middleware::http_filter::TrafficFilter;
 
@@ -18,8 +17,8 @@ type FaceService = BoxService<ServiceRequest, ServiceResponse<BoxBody>, Error>;
 
 /// HTTP 面：路由装配 + `TrafficFilter` 中间件
 ///
-/// `TrafficFilter` 挂在 face 层（= 拆分前的最内层位置）：CORS/日志层拒绝的请求
-/// 不进入缓冲逻辑，链为空时零介入。
+/// `TrafficFilter` 挂在 face 层：CORS / 日志层拒绝的请求不进入缓冲逻辑，
+/// 链为空时零介入。
 pub struct HttpTransportFace;
 
 impl TransportFace for HttpTransportFace {
@@ -35,14 +34,6 @@ impl TransportFace for HttpTransportFace {
             .now_or_never()
             .and_then(|result| result.ok())
             .expect("TrafficFilter 中间件装配失败（new_transform 契约为 Ready + InitError=()）");
-        let service = actix_service::boxed::service(service);
-        // 配对窗口路径闸门挂最外层：被拒请求不进入缓冲/过滤链。
-        // 普通面与已匹配 peer 面的 `pairing=false`，零介入。
-        let guarded = actix_web::middleware::from_fn(crate::peer_face::peer_face_guard)
-            .new_transform(service)
-            .now_or_never()
-            .and_then(|result| result.ok())
-            .expect("peer face guard 中间件装配失败（new_transform 契约为 Ready + InitError=()）");
-        actix_service::boxed::service(guarded)
+        actix_service::boxed::service(service)
     }
 }

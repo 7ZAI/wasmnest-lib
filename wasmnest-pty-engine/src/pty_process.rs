@@ -15,9 +15,9 @@ use crate::lifecycle::{PtyTerminated, PtyTerminationGate};
 use crate::output_sink::PtyOutputSink;
 use crate::pty_reader::PtyReader;
 use crate::PtyEngineConfig;
-use wasmnest_server_base::error::{AppError, Result};
+use wasmnest_base::error::{AppError, Result};
 #[cfg(target_os = "windows")]
-use wasmnest_server_base::process::create_command;
+use wasmnest_base::process::create_command;
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtyPair, PtySize};
 use std::io::Write;

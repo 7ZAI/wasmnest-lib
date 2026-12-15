@@ -1,19 +1,20 @@
-//! 任务单元执行器策略接口（C4：core-task 只依赖接口，不依赖具体域函数）
+//! 任务单元执行器策略接口（core-task 只依赖接口，不依赖具体域函数）
 //!
-//! `manager::task` 的 execute_unit 原本按 kind 字符串直调 `host_api::{fs,http,
+//! `exec::task` 的 execute_unit 原本按 kind 字符串直调 `host_api::{fs,http,
 //! process}` 具体函数（manager → host_api 具体实现的横向耦合）。本 trait 由各
-//! 能力域实现（fs / process / http 执行器），`manager::task` 经注册表（组合根 /
+//! 能力域实现（fs / process / http 执行器），`exec::task` 经注册表（组合根 /
 //! 测试装配注入）按 kind 分发——依赖方向收束为「host_api 定义接口、manager 组合
 //! 实现」，单元执行语义零变化（wire 不变量不变，params 原样透传）。
 //!
-//! ## 为什么接口留在内核（批次 05 对清单的修正）
+//! ## 为什么接口留在内核（对清单的修正）
 //!
-//! 本 trait 的**消费方是留内核的任务引擎**（`manager::task` 的执行器注册表与
-//! dispatch）——C4 的「消费方定义接口」判据下，引擎不迁则接口不迁。随域迁出的是
-//! **执行器实现**（`FsUnitExecutor` / `HttpUnitExecutor` 留在各自域文件、
-//! `ProcessUnitExecutor` 随 host-process 域迁宿主），它们的**注册**改走下方
-//! 「自报收集」面：域文件 `submit_unit_executor!` 自报，内核装配点遍历收集——
-//! 内核注册点不点名任何具体执行器，宿主侧执行器迁入后内核装配代码零改动。
+//! 本 trait 的**消费方是留内核的任务引擎**（`exec::task` 的执行器注册表与
+//! dispatch）—— 的「消费方定义接口」判据下，引擎不迁则接口不迁。随域迁出的是
+//! **执行器实现**：`FsUnitExecutor` 留内核域文件；`ProcessUnitExecutor` 与
+//! `HttpUnitExecutor` 随各自域迁宿主。它们的**注册**走下方「自报收集」面：
+//! 域文件 `submit_unit_executor!` 自报，内核装配点遍历收集——内核注册点不点名
+//! 任何具体执行器，宿主侧执行器（`process.run-sync` / `http.fetch`）与内核
+//! 执行器共用同一个收集/校验入口。
 
 use std::any::Any;
 use std::sync::Arc;
@@ -78,35 +79,54 @@ pub fn collected_unit_executors() -> impl Iterator<Item = &'static UnitExecutorE
     inventory::iter::<UnitExecutorEntry>.into_iter()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 内核内自报的执行器（fs / http——随各自域文件 `submit_unit_executor!`）
-    /// 必须被收集到（本测试二进制不链宿主 lib，process 执行器不在场属预期）
-    #[test]
-    fn in_crate_executors_are_self_reported_and_collected() {
-        let names: Vec<&str> = collected_unit_executors().map(|e| e.name).collect();
-        assert!(
-            names.contains(&"fs."),
-            "fs 执行器自报必须在场（漏报 = fs.* 单元运行期 unknown kind），实际: {names:?}"
-        );
-        assert!(
-            names.contains(&"http.fetch"),
-            "http 执行器自报必须在场（漏报 = http.fetch 单元运行期 unknown kind），实际: {names:?}"
-        );
-        assert!(
-            !names.contains(&"process.run-sync"),
-            "process 执行器已随域迁宿主（内核测试二进制不链宿主 lib，不应出现）: {names:?}"
-        );
-        // 工厂真的能造出对象（matches 契约抽查）
-        for entry in collected_unit_executors() {
-            let executor = (entry.make)();
-            match entry.name {
-                "fs." => assert!(executor.matches("fs.read")),
-                "http.fetch" => assert!(executor.matches("http.fetch")),
-                other => panic!("未预期的内核执行器自报: {other}（登记进本用例后再放行）"),
-            }
+/// 校验一批自报条目的装配唯一性（重复名 = 装配期编程错误）
+///
+/// 为什么按 `name` 判重：`name` 是装配日志与 kind 前缀的人读锚点，也是宿主声明
+/// 「本执行器负责哪类单元」的唯一显式标识。同名两条会让 `execute_unit` 的
+/// `find` 结果取决于 inventory 链接顺序——同一份源码在不同链接布局下可能把
+/// kind 分发给不同实现，属于不可接受的隐性非确定。
+///
+/// 工厂类型不同但 name 相同的条目同样判重：去重按 `type_id` 只能挡住「同一
+/// 执行器被注册两次」，挡不住两个不同实现抢同一个名字。
+pub(crate) fn validate_unit_executor_entries<'a>(
+    entries: impl IntoIterator<Item = &'a UnitExecutorEntry>,
+) -> std::result::Result<(), String> {
+    let mut seen: Vec<&'static str> = Vec::new();
+    for entry in entries {
+        if seen.contains(&entry.name) {
+            return Err(format!(
+                "unit executor self-report name `{}` appears more than once — each kind namespace \
+                 must be claimed by exactly one executor",
+                entry.name
+            ));
         }
+        seen.push(entry.name);
     }
+    Ok(())
 }
+
+/// 校验当前二进制里全部自报执行器的名称唯一性
+pub(crate) fn validate_collected_unit_executors() -> std::result::Result<(), String> {
+    validate_unit_executor_entries(collected_unit_executors())
+}
+
+/// 收集并注册全部自报执行器（组合根唯一装配入口；校验失败即返回 Err）
+///
+/// 宿主 crate 与内核组合根共用本函数：`register` 回调只负责把实例放进本侧
+/// 注册表（生产是 `exec::task::register_unit_executor`，探针/测试可换成
+/// 局部收集器）。返回实际注册的条目数，便于装配日志与漏链接诊断。
+pub fn register_collected_unit_executors_with(
+    mut register: impl FnMut(&'static str, Arc<dyn UnitExecutor>),
+) -> std::result::Result<usize, String> {
+    validate_collected_unit_executors()?;
+    let mut count = 0usize;
+    for entry in collected_unit_executors() {
+        register(entry.name, (entry.make)());
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+#[path = "../tests/host_api/unit_executor/tests.rs"]
+mod tests;

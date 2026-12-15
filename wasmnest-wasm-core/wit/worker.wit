@@ -3,7 +3,7 @@ package wasmnest:plugin@0.1.0;
 /// worker 计算接口（worker 组件的唯一导出；1 submit = 1 run）
 ///
 /// JSON in/out（WIT `string` 承载 UTF-8 JSON）；输入 / 输出 1 MiB 上限的真源在
-/// `wasmnest-server-base` constants（`PLUGIN_WORKER_INPUT_MAX_BYTES` /
+/// `wasmnest-base` constants（`PLUGIN_WORKER_INPUT_MAX_BYTES` /
 /// `PLUGIN_WORKER_OUTPUT_MAX_BYTES`），宿主侧执行闸门——guest 侧超限同样由宿主
 /// 在受理 / 投递时拒绝，本接口不做形状约定（纯 string 透传）。
 ///
@@ -32,8 +32,10 @@ interface worker {
 /// 共享名字空间（同名即 `duplicate item named` 解析失败），导出接口名必须是契约名
 /// `worker`，故 world 侧取「guest 组件世界」语义的后缀。
 ///
-/// 一期 wasip2 only（p3 有真实需求再放行，只改文档不改装配）；worker 组件版本
-/// 不匹配 = 实例化失败（版本进 import/export 名，fail-visible）。
+/// **产物目标 = WASI 0.3（wasip3）**：worker 组件按 `wasm32-wasip3` 构建，宿主
+/// worker linker 只装配 p3 面（`manager::runtime::wasi::add_to_linker_for_worker`）
+/// ——wasip2 产物在实例化期即失败（fail-visible，不静默跑起来）。worker 组件版本
+/// 不匹配同样 = 实例化失败（版本进 import/export 名）。
 ///
 /// 排版约束：本文件的 `package` 行必须保持文件首个非空白内容——与 core.wit
 /// 同目录合成同一 package 时，wit-parser 只允许一处 package 带文档注释（`//`

@@ -1,6 +1,6 @@
 //! host-http 能力域的宿主端口（边界层）
 //!
-//! ## 设计依据（`wasmnest-server-base::ports` 先例；ws / peer-net / mdns 三域同款）
+//! ## 设计依据（`wasmnest-base::ports` 先例；ws / peer-net / mdns 三域同款）
 //!
 //! 消费方（本 crate）声明端口，宿主实现。本 crate **不依赖 tauri、不依赖宿主
 //! bin crate**，故出站域的机制面（客户端池 / 跳转裁决 / 响应体上限 / SSE 切分 /

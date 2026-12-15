@@ -36,7 +36,7 @@ fn bearer_credential_extraction_matrix() {
 #[test]
 fn no_runtime_context_denies_every_credential() {
     assert!(
-        wasmnest_server_base::ports::get().is_none(),
+        wasmnest_base::ports::get().is_none(),
         "本用例前提：单测上下文未注入宿主端口实现"
     );
     for token in ["not-a-jwt", "a.b.c", "", "eyJhbGciOiJIUzI1NiJ9.e30.x"] {

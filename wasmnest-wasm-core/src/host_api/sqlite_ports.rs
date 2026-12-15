@@ -8,7 +8,7 @@
 //! | 方法 | 为什么需要它 |
 //! | --- | --- |
 //! | [`SqlitePorts::check_permission`] | 权限门（`storage`——主库位 `database:main` 已随 2026-10-09 host-database 退役）是**宿主安全闸门**（四类薄壳之二），判定与拒绝 `warn` 只在宿主一处 ⇒ 域只问结果 |
-//! | [`SqlitePorts::plugin_db`] | 插件私有库句柄（每插件独立库 / 独立连接，**懒创建**：目录根来自 `app_data_dir()/plugins/<id>` 或无头测试注入的根）。创建是 async 且属宿主策略，故经端口要 |
+//! | [`SqlitePorts::plugin_db`] | 插件私有库窄句柄（每插件独立库 / 独立连接，**懒创建**：目录根来自 `app_data_dir()/plugins` 或无头测试注入的根，布局与打开由 `PluginDbFactory` 实现决定）。创建是 async 且属宿主策略，故经端口要 |
 //! | [`SqlitePorts::block_on_any`] | 同步↔异步桥：guest 侧 host function 是同步的，而取句柄/加锁是 async。**桥的实现在宿主**（`runtime_util::block_on_async`，wasmtime-wasi ambient runtime 与 actix `current_thread` 自锁规避是实测产物），本域不复制第二份 |
 //! | [`SqlitePorts::forward_storage_get`] / `_set` / `_delete` | 能力路由（core-plugin-manager）：`host-storage` 能力由系统组件提供时按调用方命名空间转发到它的同形导出，否则 `None` ⇒ 走宿主原语。**返回 `Option`** 是契约的一部分（`None` = 无提供者，不是错误） |
 //! | [`SqlitePorts::storage_get`] / `_set` / `_delete` | 宿主键值存储（`plugin_storage` 表，`wasm_core::storage::PluginStorage`）。**同步端口方法**：内部 async，宿主用那份唯一的桥驱动完再交结果 |
@@ -16,7 +16,7 @@
 //! ## 为什么 kv 不经「给域一个 `PluginStorage` 句柄」
 //!
 //! `PluginStorage` 是**宿主服务对象**（15 处宿主调用方，含审批记录与预授权路径读取），
-//! 它带一个 `pub(crate)` 的裸主库句柄访问器（R-10 纪律：只有 crate 内的安全/能力模块
+//! 它带一个 `pub(crate)` 的裸主库句柄访问器（纪律：只有 crate 内的安全/能力模块
 //! 能摸）。把它整体交给域，那条访问器必须放宽成跨模块 `pub` ——为了三个原语而拆一道
 //! 安全纪律，不划算。故 kv 经**窄端口方法**要，域拿不到裸句柄。
 //!
@@ -38,7 +38,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::db::Database;
+use wasmnest_host_api_core::plugin_db::PluginDbHandle;
 
 /// 类型擦除的「同步驱动异步」入参（[`SqlitePorts::block_on_any`]）
 ///
@@ -52,10 +52,13 @@ pub type BoxedBlocked<'a> = Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + S
 /// 插件私有库句柄的取用出口（[`SqlitePorts::plugin_db`]）
 ///
 /// **带生命周期参数**（同 [`BoxedBlocked`]）：生产端口持宿主上下文的借用，懒创建
-/// future 借用它（与 `DbScope::get_or_create_plugin_db` 同一形状，见
-/// `host_api::context`）——无需为 `'static` 硬造一份 `Arc<WasmHostContext>`。
+/// future 借用它（与 `WasmHostContext::get_or_create_plugin_db_handle` 同一形状，
+/// 见 `host_api::context`）——无需为 `'static` 硬造一份 `Arc<WasmHostContext>`。
+///
+/// 返回的是**窄句柄**：调用方只能执行语句 / 逐行取结果，拿不到
+/// `rusqlite::Connection`，也看不到连接加固与超时实现。
 pub type PluginDbFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Arc<std::sync::Mutex<Database>>, String>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<Arc<dyn PluginDbHandle>, String>> + Send + 'a>>;
 
 /// 宿主能力端口
 ///

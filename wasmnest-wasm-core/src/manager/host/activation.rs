@@ -1,4 +1,4 @@
-//! `activation` — PluginHost 职责面拆分（P2）
+//! `activation` — PluginHost 职责面拆分
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
@@ -65,7 +65,7 @@ impl PluginHost {
             }
         }
 
-        // 残留属主清扫（I6）：Error 态 / 未走 deactivate 的实例不得留孤儿属主任务
+        // 残留属主清扫：Error 态 / 未走 deactivate 的实例不得留孤儿属主任务
         // （属主任务持着 Store，进程退出前必须收敛；已在 deactivate 中停过的是幂等 no-op）
         self.shutdown_all_owners().await;
 
@@ -101,7 +101,21 @@ impl PluginHost {
         if result.is_ok() {
             // 启动**成功**后按 manifest 声明建运行期传输租约（服务端型应用）：
             // 界面挂载 / 卸载不参与，停用 / Error 由 `release_services_for` 回收。
-            self.acquire_background_transport(plugin_id).await;
+            //
+            // 并发重复激活在 inner 里被幂等短路（状态仍是 Activating），此时端点
+            // 尚未登记；照常建租约只会得到「声明了 backgroundTransport 却没有端点」
+            // 的误导性警告。租约只跟**已完成**的激活走——Activated / Degraded 的
+            // 重复调用仍会幂等重试（覆盖上次启动失败后的恢复）。
+            let activating = {
+                let plugins = self.plugins.read().await;
+                plugins
+                    .get(plugin_id)
+                    .map(|loaded| matches!(loaded.state, PluginState::Activating))
+                    .unwrap_or(false)
+            };
+            if !activating {
+                self.acquire_background_transport(plugin_id).await;
+            }
         } else {
             self.release_services_for(plugin_id, "activation failed")
                 .await;
@@ -135,7 +149,7 @@ impl PluginHost {
         let Some(registry) = self.wasm_host_ctx.service_registry() else {
             return;
         };
-        if !registry.has(wasmnest_server_base::service::TRANSPORT_SERVICE_KEY) {
+        if !registry.has(wasmnest_base::service::TRANSPORT_SERVICE_KEY) {
             tracing::debug!(
                 plugin_id = %plugin_id,
                 "backgroundTransport declared, but net.transport is not assembled on this host \
@@ -143,8 +157,13 @@ impl PluginHost {
             );
             return;
         }
-        let uses_transport = wasmnest_server_http::registry::count_by_owner(plugin_id) > 0
-            || wasmnest_server_websocket::endpoint::count_by_owner(plugin_id) > 0;
+        // 端点是否已注册由宿主装配的传输端点使用面回答：桌面宿主经 HTTP 域
+        // installer 注入（HTTP/WS 两个注册表的 `count_by_owner`），移动无传输面
+        // 时保持缺省 false。核心不直接点名 HTTP 提供者。
+        let uses_transport = self
+            .wasm_host_ctx
+            .transport_endpoint_usage()
+            .has_endpoints(plugin_id);
         if !uses_transport {
             tracing::warn!(
                 plugin_id = %plugin_id,
@@ -154,10 +173,7 @@ impl PluginHost {
             return;
         }
         match registry
-            .acquire(
-                wasmnest_server_base::service::TRANSPORT_SERVICE_KEY,
-                plugin_id,
-            )
+            .acquire(wasmnest_base::service::TRANSPORT_SERVICE_KEY, plugin_id)
             .await
         {
             Ok(outcome) => tracing::info!(
@@ -480,7 +496,7 @@ impl PluginHost {
         if plan.source.has_wasm_backend(&plan.rust_library) {
             // 实例就绪性 + WASI 预打开目录漂移检测（合并为一次判定，避免连续重建）：
             // ① `event-loop` 实例在上次停用后属主已停（store 已丢）⇒ 必须重建才能
-            //    再入（停用即丢 store 是 I3③ 的语义）；
+            // 再入（停用即丢 store 是 的语义）；
             // ② 声明了预打开目录且当前实例未覆盖「现在已授权」的目录 ⇒ 重建。
             //    首次启用时授权经 activate() 内 fs_request_auth 弹窗才落库（早于
             //    实例化），实例预打开为空；重试激活（停用再启用）时授权已持久化，
@@ -489,6 +505,21 @@ impl PluginHost {
             //    **仅 worker 类别可达**：非 worker 声明 preopen 在加载期
             //    被显性拒绝，主 wasm-app 数据目录走 host-fs + fs_request_auth，
             //    无实例漂移——本分支是 worker 预留能力的重建前置。
+            // 两段式启动：业务应用不在 boot 期编译，首次激活时按需加载（幂等）。
+            // 先确保实例存在，再走「属主已停 / 预打开目录漂移」的重建判定。
+            if self.get_instance(plugin_id).await.is_none() {
+                if let Err(e) = self.ensure_wasm_instance(plugin_id).await {
+                    tracing::error!(
+                        plugin_id = %plugin_id,
+                        error = %e,
+                        "WASM plugin load failed on demand"
+                    );
+                    self.mark_error(plugin_id, format!("WASM module not loaded: {e}"))
+                        .await;
+                    return Err(e);
+                }
+            }
+
             let rebuild_reason: Option<String> = {
                 let entry = self.get_instance(plugin_id).await;
                 match &entry {
@@ -497,7 +528,7 @@ impl PluginHost {
                             .to_string(),
                     ),
                     Some(entry) if !plan.declared_preopen_dirs.is_empty() => {
-                        let resolved = crate::manager::runtime::resolve_preopen_dirs(
+                        let resolved = crate::runtime::resolve_preopen_dirs(
                             &self.wasm_host_ctx,
                             plugin_id,
                             &plan.declared_preopen_dirs,
@@ -513,10 +544,8 @@ impl PluginHost {
                             )
                         })
                     }
-                    // 实例缺失：走重建路径补建（与 reload 语义一致）
-                    None if !plan.declared_preopen_dirs.is_empty() => {
-                        Some("no wasm instance".to_string())
-                    }
+                    // 实例缺失：上面已按需加载；仍缺失时走重建路径再试一次（fail-visible）
+                    None => Some("no wasm instance".to_string()),
                     _ => None,
                 }
             };
@@ -545,8 +574,13 @@ impl PluginHost {
             // 提交的在途 job 随登记一并撤销——新实例不认识旧 job。
             self.wasm_runtime.workers().declare(
                 plugin_id,
-                crate::manager::worker::WorkerSet::new(&plan.extension_path, plan.workers),
+                crate::exec::worker::WorkerSet::new(&plan.extension_path, plan.workers),
             );
+
+            // worker 产物后台预热：在独立线程里编译，**不阻塞**本函数
+            // 后续的 guest activate()、不占 job 并发位；失败只记日志并退回首次现编。
+            // 放在 declare 之后：预热线程按声明集取路径，早于它会读不到。
+            self.wasm_runtime.workers().prewarm(plugin_id);
 
             match self.call_guest(plugin_id, GuestOp::Activate).await {
                 Ok(GuestReply::Code(0)) => {
@@ -681,21 +715,18 @@ impl PluginHost {
             .api_registry()
             .register(plugin_id, &api_list)
             .map_err(|e| {
-                // fail-closed（S-01）：api 名被其它激活插件占用时激活显性失败，
+                // fail-closed：api 名被其它激活插件占用时激活显性失败，
                 // 避免被拒后插件仍在运行但其 api 静默不可达（fail-visible）
                 crate::AppError::Plugin(format!("插件 '{}' 登记互调 api 失败: {}", plugin_id, e))
             })?;
 
-        // manifest 声明的 WS 端点登记（expand——声明式静态路由与宿主硬编码
-        // 分发并存）。这里的登记必须以「激活期」为锚点：deactivate 会 `purge_for_plugin`
-        // 回收该插件全部 ws 端点，只有激活期重登记才能让 deactivate→activate 循环后
-        // 声明端点不丢（与 httpEndpoints 的 load 期登记不同——ws 端点生命周期随激活）。
-        // 插件未导出 `events-ws` 的端点帧投递会降级为丢弃（宿主不缓存），
-        // 声明了但没接事件的插件即时看到的形态是可连但无回包——fail-visible 需按插件端
-        // 是否实现回调判定，宿主只负责「按声明登记、按声明可达」。
+        // manifest 声明的 WS 端点：核心只做权限门 + 声明下发（宿主激活钩子完成
+        // 具体登记）。登记必须以「激活期」为锚点：deactivate 会回收该插件全部 ws
+        // 端点，只有激活成功后的钩子才能让 deactivate→activate 循环后不丢。
+        // 宿主未接激活钩子时 `dispatch_declared_ws_endpoints` 记 error（端点不可达），
+        // 不阻断激活（与既有非法声明 warn + 跳过语义一致）。
         if !plan.ws_endpoints.is_empty() {
-            self.register_declared_ws_endpoints(plugin_id, &plan.ws_endpoints)
-                .await;
+            self.dispatch_declared_ws_endpoints(plugin_id, &plan.ws_endpoints);
         }
 
         // L1 基础服务激活后装配能力注册表——实例化时探测到的可路由能力导出
@@ -757,7 +788,7 @@ impl PluginHost {
             );
             return;
         };
-        // 元数据外提（I1）：能力探测结果在实例元数据里，不锁实例
+        // 元数据外提：能力探测结果在实例元数据里，不锁实例
         let exported = entry.meta().exported_capabilities.clone();
         if exported.is_empty() {
             tracing::warn!(
@@ -855,7 +886,7 @@ impl PluginHost {
 
         // 并发任务域（ABI v20）：插件停用即 cancel 其全部在册任务 + 清回调队列
         // （只碰本人；运行中单元协作式跑完或超时，未开始单元 skipped）
-        crate::manager::task::purge_for_plugin(plugin_id);
+        crate::exec::task::purge_for_plugin(plugin_id);
 
         // WASM 插件：调用 on_shutdown + __wasmnest_deactivate
         //
@@ -871,7 +902,7 @@ impl PluginHost {
         //    订阅摘除）与本门无关，任何状态都照常执行——跳过 guest 不等于跳过回收。
         //
         // 步骤 ① 已停属主：`event-loop` 实例的 store 已丢，guest 清理**无法执行**
-        // ——按 spec I3③ 显性告警 + 计数（fail-visible），不静默跳过；`mutex`
+        // ——按 显性告警 + 计数（fail-visible），不静默跳过；`mutex`
         // 实例仍走原路径（行为与改造前逐字一致）。
         let guest_gate = {
             let plugins = self.plugins.read().await;
@@ -980,7 +1011,7 @@ impl PluginHost {
         // `on_shutdown` / `deactivate`，在飞单元可能在 purge 之后才跑完并补投终态事件。
         // guest 清理结束后再收一次（幂等：已终态任务 cancel 返回 false、注册表条目与
         // 回调队列已摘除），补上这个次序小窗。
-        crate::manager::task::purge_for_plugin(plugin_id);
+        crate::exec::task::purge_for_plugin(plugin_id);
 
         // 插件派生进程（`process_run`）随停用回收：停用是唯一销毁点，不依赖
         // guest 自己 `process_kill`（guest 清理可能被跳过或失败）。放在 guest
@@ -1159,7 +1190,7 @@ fn find_duplicate_id_claim(
 ///
 /// 双投窗口语义：改名插件激活时除现名 api 外，还把旧名 api 一并登记到
 /// `ApiRegistry`（属主仍是本插件）——未更新的旧调用方按旧名互调（`wasmnest.api
-/// .com.wasmnest.session.*`）时照常可达；`owner_of` 解旧名时也落到本插件，
+/// .com.wasmnest.session.*`）时照常可达；属主解析（`gate`）解旧名时也落到本插件，
 /// 回复道 sender 校验口径一致。与 HTTP 前缀别名（`legacy_http_alias`）同一决策；
 /// 窗口关闭（全量更新后）时删除本条即可。
 const LEGACY_API_PLUGIN_ALIASES: &[(&str, &str)] =
@@ -1189,179 +1220,5 @@ fn with_api_aliases(plugin_id: &str, apis: &[String]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ==================== guest 生命周期门（状态短路判据） ====================
-
-    /// 短路门只放开「guest `activate()` 真跑过」的两个状态
-    ///
-    /// 逐个状态点名，防止后续把 `Error`（激活失败，实例可能未建）或 `Activating`
-    /// （在途激活）当成可清理态放回 guest 钩子。放回的两个既有故障形态：
-    /// ① 启动重放卸载对刚创建、从未 activate 的实例调 `export=deactivate` → guest
-    /// trap（`on_shutdown` 侥幸返回，deactivate 仍炸）；② 先停用撤权、再走卸载 →
-    /// guest 清理在无权限上下文里执行，报 `permission denied`。
-    #[test]
-    fn guest_hooks_run_only_for_initialized_states() {
-        assert!(
-            guest_lifecycle_runnable(&PluginState::Activated),
-            "Activated：guest 已初始化，清理钩子必须执行"
-        );
-        assert!(
-            guest_lifecycle_runnable(&PluginState::Degraded {
-                error: "on_startup 失败".into()
-            }),
-            "Degraded：实例可用，guest 侧状态已建立"
-        );
-        for not_initialized in [
-            PluginState::Loaded,
-            PluginState::Activating,
-            PluginState::NeedsApproval,
-            PluginState::Deactivated,
-            PluginState::Error {
-                error: "activate 失败".into(),
-            },
-        ] {
-            assert!(
-                !guest_lifecycle_runnable(&not_initialized),
-                "{not_initialized:?} 状态下 guest 未初始化（或已清理），不得调用钩子"
-            );
-        }
-    }
-
-    // ==================== 插件名唯一性（用户裁定 ⑨，激活期最终闸门） ====================
-
-    fn loaded_plugin(id: &str) -> LoadedPlugin {
-        LoadedPlugin {
-            manifest: crate::manifest::PluginManifest {
-                id: id.to_string(),
-                name: id.to_string(),
-                version: "1.0.0".to_string(),
-                ..Default::default()
-            },
-            state: PluginState::Activated,
-            extension_path: String::new(),
-            activated_at: None,
-            source: PluginSource::Wasm,
-        }
-    }
-
-    fn map_of(entries: Vec<(&str, &str)>) -> std::collections::HashMap<String, LoadedPlugin> {
-        // (键, manifest.id)
-        entries
-            .into_iter()
-            .map(|(key, id)| (key.to_string(), loaded_plugin(id)))
-            .collect()
-    }
-
-    /// 正常注册表：目标 id 的记录以自身为键 → 无冲突
-    #[test]
-    fn duplicate_claim_absent_in_normal_registry() {
-        let map = map_of(vec![
-            ("com.a.plugin", "com.a.plugin"),
-            ("com.b.plugin", "com.b.plugin"),
-        ]);
-        assert!(find_duplicate_id_claim(&map, "com.a.plugin").is_none());
-        assert!(find_duplicate_id_claim(&map, "com.b.plugin").is_none());
-    }
-
-    /// 竞态/异常插入：另一条记录以**其他键**声明了同一 manifest.id → 点名冲突键
-    #[test]
-    fn duplicate_claim_detected_on_rogue_insert() {
-        let map = map_of(vec![
-            ("com.a.plugin", "com.a.plugin"),
-            ("rogue-key", "com.a.plugin"), // 冒名记录插在别的键下
-        ]);
-        assert_eq!(
-            find_duplicate_id_claim(&map, "com.a.plugin").as_deref(),
-            Some("rogue-key")
-        );
-        // 目标插件自身（正常键）不构成冲突
-        assert!(find_duplicate_id_claim(&map, "rogue-key").is_none());
-    }
-
-    /// 同名不同插件（manifest.id 不同）互不干扰
-    #[test]
-    fn duplicate_claim_ignores_distinct_ids() {
-        let map = map_of(vec![
-            ("com.a.plugin", "com.a.plugin"),
-            ("com.b.plugin", "com.b.plugin"),
-        ]);
-        assert!(find_duplicate_id_claim(&map, "com.nonexistent").is_none());
-    }
-
-    /// 空表：无冲突
-    #[test]
-    fn duplicate_claim_absent_in_empty_registry() {
-        let map: std::collections::HashMap<String, LoadedPlugin> = std::collections::HashMap::new();
-        assert!(find_duplicate_id_claim(&map, "anything").is_none());
-    }
-
-    fn apis(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
-
-    /// 改名插件：旧 api 名补齐、新名保留、无重复
-    #[test]
-    fn aliases_latest_renamed_plugin_apis() {
-        let out = with_api_aliases(
-            "com.wasmnest.bedcode",
-            &apis(&[
-                "com.wasmnest.bedcode.pairing-code-generate",
-                "com.wasmnest.bedcode.config-list",
-            ]),
-        );
-        assert_eq!(
-            out,
-            apis(&[
-                "com.wasmnest.bedcode.pairing-code-generate",
-                "com.wasmnest.bedcode.config-list",
-                "com.wasmnest.session.pairing-code-generate",
-                "com.wasmnest.session.config-list",
-            ])
-        );
-    }
-
-    /// 已在清单里显式声明旧名：去重，不重复登记
-    #[test]
-    fn aliases_dedupe_explicit_old_name() {
-        let out = with_api_aliases(
-            "com.wasmnest.bedcode",
-            &apis(&[
-                "com.wasmnest.bedcode.trust-list",
-                "com.wasmnest.session.trust-list",
-            ]),
-        );
-        assert_eq!(
-            out,
-            apis(&[
-                "com.wasmnest.bedcode.trust-list",
-                "com.wasmnest.session.trust-list",
-            ]),
-            "显式旧名不得重复"
-        );
-    }
-
-    /// 未改名插件 / 未知前缀：原样返回，不生成别名
-    #[test]
-    fn aliases_off_for_other_plugins() {
-        let out = with_api_aliases(
-            "com.wasmnest.file-transfer",
-            &apis(&["com.wasmnest.file-transfer.list-remote"]),
-        );
-        assert_eq!(out, apis(&["com.wasmnest.file-transfer.list-remote"]));
-        // 前缀必须精确命中改名插件 id（不得把其它 id 误当改名者）
-        let out = with_api_aliases(
-            "com.wasmnest.bedcode-extra",
-            &apis(&["com.wasmnest.bedcode-extra.x"]),
-        );
-        assert_eq!(out, apis(&["com.wasmnest.bedcode-extra.x"]));
-    }
-
-    /// 空清单：返回空（不生成无意义别名）
-    #[test]
-    fn aliases_empty_list_stays_empty() {
-        let out = with_api_aliases("com.wasmnest.bedcode", &[]);
-        assert!(out.is_empty());
-    }
-}
+#[path = "../../tests/manager/host/activation/tests.rs"]
+mod tests;

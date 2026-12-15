@@ -8,7 +8,7 @@
 //! 各自独立的守护进程——mDNS 基础能力服务收敛后，守护句柄
 //! 由宿主壳经 `MdnsPort` 端口层**注入**本模块（[`spawn_peer_mdns_daemon`] 的
 //! `daemon` 参数），本模块不再自建 `ServiceDaemon`（端口 trait 定义见
-//! `wasmnest-server-base` 的 `MdnsPort`）。因此「多实例共存」不是本模块可依赖的
+//! `wasmnest-base` 的 `MdnsPort`）。因此「多实例共存」不是本模块可依赖的
 //! 性质：新增发现服务必须走同一个共享守护，否则会出现两个守护争抢同一组播端口。
 //! 本模块不触碰旧链路与 file_service announce（冻结区）。
 //!
@@ -632,7 +632,7 @@ async fn run_reannounce_loop(daemon: ServiceDaemon, service_info: ServiceInfo, m
                     break;
                 }
                 match daemon.register(service_info.clone()) {
-                    Ok(()) => tracing::debug!("peer mDNS re-announce sent"),
+                    Ok(()) => tracing::trace!("peer mDNS re-announce sent"),
                     Err(e) => tracing::warn!(error = %e, "peer mDNS re-announce register failed"),
                 }
             }
@@ -726,7 +726,7 @@ async fn run_requery_loop(request_requery: Arc<dyn Fn() + Send + Sync>, mut shut
             break;
         }
         (request_requery)();
-        tracing::debug!("peer mDNS periodic requery issued");
+        tracing::trace!("peer mDNS periodic requery issued");
     }
     tracing::debug!("peer mDNS requery loop exited");
 }
@@ -744,13 +744,13 @@ fn sweep_and_log(cache: &DiscoveryCache) {
 fn handle_browse_event(cache: &DiscoveryCache, own_node_id: &NodeId, event: ServiceEvent) {
     match event {
         ServiceEvent::SearchStarted(ty) => {
-            tracing::debug!(service_type = %ty, "peer mDNS search started");
+            tracing::trace!(service_type = %ty, "peer mDNS search started");
         }
         ServiceEvent::SearchStopped(ty) => {
-            tracing::debug!(service_type = %ty, "peer mDNS search stopped");
+            tracing::trace!(service_type = %ty, "peer mDNS search stopped");
         }
         ServiceEvent::ServiceFound(_, fullname) => {
-            tracing::debug!(instance = %fullname, "peer mDNS instance found, waiting for resolve");
+            tracing::trace!(instance = %fullname, "peer mDNS instance found, waiting for resolve");
         }
         ServiceEvent::ServiceResolved(info) => {
             let Some(ip) = info
@@ -782,14 +782,34 @@ fn handle_browse_event(cache: &DiscoveryCache, own_node_id: &NodeId, event: Serv
                     if record.node_id == *own_node_id {
                         return;
                     }
-                    tracing::info!(
-                        name = %record.device_name,
-                        cap = format!("{:#x}", record.capabilities),
-                        ver = record.protocol_version,
-                        peer = %record.addr,
-                        short = %record.node_id.short_fingerprint(),
-                        "peer discovered"
-                    );
+                    // 周期重查会重放中枢缓存，同一记录每轮都会再次 resolved；只有首次
+                    // 发现或地址 / 展示元数据变化才是对用户有意义的发现事件，重复
+                    // 续期降为 trace，避免日志按重查节拍反复刷屏。
+                    let changed = cache.get(&record.node_id).is_none_or(|prev| {
+                        prev.addr != record.addr
+                            || prev.device_name != record.device_name
+                            || prev.protocol_version != record.protocol_version
+                            || prev.capabilities != record.capabilities
+                    });
+                    if changed {
+                        tracing::info!(
+                            name = %record.device_name,
+                            cap = format!("{:#x}", record.capabilities),
+                            ver = record.protocol_version,
+                            peer = %record.addr,
+                            short = %record.node_id.short_fingerprint(),
+                            "peer discovered"
+                        );
+                    } else {
+                        tracing::trace!(
+                            name = %record.device_name,
+                            cap = format!("{:#x}", record.capabilities),
+                            ver = record.protocol_version,
+                            peer = %record.addr,
+                            short = %record.node_id.short_fingerprint(),
+                            "peer discovery refreshed"
+                        );
+                    }
                     cache.observe(record);
                 }
                 None => {

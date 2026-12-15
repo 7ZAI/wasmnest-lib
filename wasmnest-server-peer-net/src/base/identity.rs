@@ -213,7 +213,7 @@ impl NodeIdentity {
     /// 原子抢占创建身份文件：返回 `false` = 已存在（并发首启）
     ///
     /// 「不覆盖既有文件」与「读者看不到半截 JSON」两个约束由
-    /// [`wasmnest_server_base::private_file::create_private_file_exclusive`] 承担：
+    /// [`wasmnest_base::private_file::create_private_file_exclusive`] 承担：
     /// 写同目录 tmp 再发布，目标已存在即让位；发布步在 Android 上避开被 SELinux
     /// 拒绝的 `hard_link`（详见该原语的模块文档，2026-11-11 移动端首启崩溃的根因）。
     fn create_new_file(&self, path: &Path) -> Result<bool> {
@@ -224,12 +224,14 @@ impl NodeIdentity {
         };
         let content = serde_json::to_string_pretty(&file).map_err(|e| PeerNetError::IdentitySerialize { source: e })?;
 
-        let outcome = wasmnest_server_base::private_file::create_private_file_exclusive(path, content.as_bytes())
-            .map_err(|source| PeerNetError::IdentityCreate {
-                path: path.to_path_buf(),
-                source,
+        let outcome =
+            wasmnest_base::private_file::create_private_file_exclusive(path, content.as_bytes()).map_err(|source| {
+                PeerNetError::IdentityCreate {
+                    path: path.to_path_buf(),
+                    source,
+                }
             })?;
-        let created = outcome == wasmnest_server_base::private_file::CreateOutcome::Created;
+        let created = outcome == wasmnest_base::private_file::CreateOutcome::Created;
         if created {
             tracing::debug!("saved peer-net node identity to {}", path.display());
         }

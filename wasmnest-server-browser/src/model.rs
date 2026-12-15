@@ -51,6 +51,59 @@ pub struct PageSpec {
     pub content: Option<String>,
 }
 
+/// 截图图片格式（与 WIT `image-format` 逐项对应）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageFormat {
+    /// PNG
+    Png,
+    /// JPEG
+    Jpeg,
+}
+
+impl ImageFormat {
+    /// 线协议 / 文件扩展名取值
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+
+    /// data URL 的 MIME 类型
+    pub const fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+}
+
+/// 截图请求：宽度与质量由闸门收敛，高度由端实现按上限截断
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureSpec {
+    /// 整页截图
+    pub full_page: bool,
+    /// 视口宽度（CSS 像素）
+    pub width: u32,
+    /// 图片格式
+    pub format: ImageFormat,
+    /// JPEG 质量（PNG 忽略）
+    pub quality: u8,
+}
+
+/// 截图结果：data URL 与像素尺寸
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedPage {
+    /// `data:image/...;base64,...`
+    pub image: String,
+    /// 实际像素宽
+    pub width: u32,
+    /// 实际像素高
+    pub height: u32,
+    /// 页面高度或图片体积超过上限
+    pub truncated: bool,
+}
+
 /// 一次渲染请求
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserRequest {
@@ -66,6 +119,8 @@ pub struct BrowserRequest {
     pub extract_list: Option<ListSpec>,
     /// 正文提取规格
     pub extract_page: Option<PageSpec>,
+    /// 可选截图规格
+    pub capture: Option<CaptureSpec>,
 }
 
 /// 列表条目；`url` 已绝对化
@@ -98,6 +153,8 @@ pub struct BrowserResponse {
     pub items: Vec<ExtractedItem>,
     /// 任一字段被上限截断即 true
     pub truncated: bool,
+    /// 请求带截图时返回渲染快照
+    pub captured: Option<CapturedPage>,
 }
 
 #[cfg(test)]

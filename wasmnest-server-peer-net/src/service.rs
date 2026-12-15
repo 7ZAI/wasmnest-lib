@@ -1,7 +1,7 @@
 //! `net.peer-node` 应用作用域服务
 //!
 //! 把对等网络节点的生命周期映射到
-//! [`wasmnest_server_base::service::ScopedService`]：0→1 装配节点监听 +
+//! [`wasmnest_base::service::ScopedService`]：0→1 装配节点监听 +
 //! `_wasmnest-peer._tcp` 广播 + host service 登记，1→0 排水连接 / 退订 browse /
 //! 注销广播。引用记账（多应用共享、最后引用关停）在注册表模板里。
 //!
@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmnest_server_base::service::{ScopedService, ServiceError, ServiceRegistry};
+use wasmnest_base::service::{ScopedService, ServiceError, ServiceRegistry};
 
 use crate::PeerCtx;
 

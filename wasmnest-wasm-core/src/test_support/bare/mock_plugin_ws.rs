@@ -5,7 +5,7 @@
 //! 前提下复现两端点的帧协议，供移动端 Rust 单测（crate 内 `#[path]` 引入）与
 //! `src-tauri/tests/` 集成测试复用（事件通道 / 终端流 / 闭环场景）。
 //!
-//! ## 帧形状锚点（对齐桌面 wire，勿凭 spec 印象改字段名——字段名漂移即测试红）
+//! ## 帧形状锚点（对齐桌面 wire，勿凭印象改字段名——字段名漂移即测试红）
 //!
 //! 桌面协议事实来源：应用仓桌面 bedcode 的 `rust/src/ws_control.rs`
 //! 与 `ws_terminal.rs`。JSON 值比较按 `serde_json::Value` 语义（键序无关），
@@ -32,9 +32,8 @@
 //! `send_text` / `send_binary` / `send_event` 按需注入服务端帧；连接数可观测；
 //! 启停释放端口。夹具自身单测见 `tests/mock_plugin_ws_fixture.rs`。
 
-// 多消费者共享：不同测试只用到子集方法，整文件豁免 dead_code
-// （与 tests/common/mod.rs 的既有规则一致）
-#![allow(dead_code)]
+// 多消费者共享夹具：模块与全部条目均为 `pub`（经 `test_support::bare` 可达），
+// 单个测试只用到子集方法——无死代码，不需要 `dead_code` 豁免。
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;

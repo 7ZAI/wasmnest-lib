@@ -23,6 +23,7 @@ use super::*;
 use crate::ports::{
     BoxedTask, ReconnectPolicy, WsClientPorts, WsFrameCrypto, WsFrameCryptoFactory, WsTask,
 };
+use crate::wire::{frame_envelope, WS_FRAME_HEADER_LEN, WS_FRAME_KIND_BINARY, WS_FRAME_KIND_TEXT};
 
 /// 握手请求/应答间轮询等待上限（真实 TCP 交互的收敛窗口）
 const POLL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -504,6 +505,48 @@ async fn purge_removes_only_owner_entries() {
 
 // ==================== 7. 入参校验 ====================
 
+/// `client-wss` 打开后 `wss://` 通过 scheme 校验；非 ws scheme 仍拒绝。
+#[cfg(feature = "client-wss")]
+#[test]
+fn wss_scheme_is_accepted_by_validation() {
+    let secure: ConnectConfig =
+        serde_json::from_str(r#"{"url":"wss://secure.example/"}"#).expect("valid config");
+    validate_config(&secure).expect("wss must pass scheme validation with client-wss");
+
+    let plain: ConnectConfig =
+        serde_json::from_str(r#"{"url":"http://plain/"}"#).expect("valid config");
+    let err = validate_config(&plain).expect_err("non-ws scheme still rejected");
+    assert!(err.contains("url scheme not supported"), "{err}");
+}
+
+/// 缺省 1 MiB；插件可调大，硬顶 16 MiB；超过硬顶在握手前显性拒绝。
+#[test]
+fn message_limit_defaults_to_base_and_respects_hard_cap() {
+    let parse = |json: &str| serde_json::from_str::<ConnectConfig>(json).expect("valid config");
+
+    let default = parse(r#"{"url":"ws://example/"}"#);
+    assert_eq!(message_limit(&default), MAX_MESSAGE_BYTES_DEFAULT);
+
+    let raised = parse(r#"{"url":"ws://example/","maxMessageBytes":4194304}"#);
+    assert_eq!(
+        message_limit(&raised),
+        4 * 1024 * 1024,
+        "插件可把帧上限调到缺省值以上"
+    );
+
+    let at_cap = parse(&format!(
+        r#"{{"url":"ws://example/","maxMessageBytes":{MAX_MESSAGE_BYTES_CAP}}}"#
+    ));
+    assert_eq!(message_limit(&at_cap), MAX_MESSAGE_BYTES_CAP);
+
+    let over = parse(&format!(
+        r#"{{"url":"ws://example/","maxMessageBytes":{}}}"#,
+        MAX_MESSAGE_BYTES_CAP + 1
+    ));
+    let err = validate_config(&over).expect_err("超过硬顶必须显性拒绝");
+    assert!(err.contains("must be <="), "{err}");
+}
+
 /// url 非 `ws://` 开头 / 空串 / 非法 JSON / 非法 header 名 → 明确错误（握手前拦截）
 #[tokio::test]
 async fn connect_input_validation() {
@@ -511,13 +554,18 @@ async fn connect_input_validation() {
     let ports = StubPorts::shared(&[&owner]);
     let p: Arc<dyn WsClientPorts> = ports.clone();
 
-    let err = connect(&p, &owner, r#"{"url":"wss://secure.example/"}"#)
-        .await
-        .expect_err("wss must be rejected");
-    assert!(
-        err.contains("url scheme not supported") && err.contains("wss"),
-        "{err}"
-    );
+    // 默认形态（移动 / 无 TLS 宿主）拒绝 wss://；桌面开 client-wss 后由
+    // `wss_scheme_is_accepted_by_validation` 覆盖接受路径。
+    #[cfg(not(feature = "client-wss"))]
+    {
+        let err = connect(&p, &owner, r#"{"url":"wss://secure.example/"}"#)
+            .await
+            .expect_err("wss must be rejected without client-wss");
+        assert!(
+            err.contains("url scheme not supported") && err.contains("wss"),
+            "{err}"
+        );
+    }
     let err = connect(&p, &owner, r#"{"url":"http://plain/"}"#)
         .await
         .expect_err("non-ws scheme");

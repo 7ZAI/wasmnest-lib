@@ -1,4 +1,4 @@
-//! `register` — PluginHost 职责面拆分（P2）
+//! `register` — PluginHost 职责面拆分
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
@@ -60,24 +60,19 @@ impl PluginHost {
             .await;
     }
 
-    /// 登记 manifest 声明的 WS 端点（contributes.wsEndpoints）
+    /// 激活成功期下发 manifest 声明的 WS 端点（具体登记由宿主激活钩子完成）
     ///
-    /// 与 HTTP 端点的**登记时机不同**：httpEndpoints 在 load 期经
-    /// `register_plugin_contributions` 一次性登记进 registry（生命周期随 load），而
-    /// WS 端点的生命周期**随激活**——deactivate 会 `purge_for_plugin` 回收该插件全部
-    /// WS 端点（`wasmnest_server_websocket::endpoint` 表）。因此声明端点必须在**激活成功**时
-    /// 登记，才能在 deactivate→activate 循环后不丢（否则首次激活后 deactivate 即丢，
-    /// reactivate 不重登记）。调用方：`activate_plugin_inner` 激活成功分支。
-    ///
-    /// 路径校验与运行时 `ws_register_endpoint` 同口径（非空、不含 `/` 与 `.`、
-    /// 不超长）；认证档位缺省 = `none`（WS 面历史行为，与 `host-websocket`
-    /// `register-endpoint` 一致）。非法条目 → warn + 跳过（不致命，插件仍激活，
-    /// 该端点不可达）；本方法幂等（重复登记由端点表冲突判定拦截）。
-    pub(crate) async fn register_declared_ws_endpoints(
+    /// 核心只做机制侧三件事：权限门、声明序列化、钩子遍历；端点表 / 认证档位解析 /
+    /// 注册失败的 warn 都在宿主 `plugin/ws.rs`。返回实际调用的宿主钩子数：
+    /// 0 = 宿主未接激活钩子（端点不可达，显性 error，不阻断激活）。
+    pub(crate) fn dispatch_declared_ws_endpoints(
         &self,
         plugin_id: &str,
         endpoints: &[crate::manifest::WsEndpointContribution],
-    ) {
+    ) -> usize {
+        if endpoints.is_empty() {
+            return 0;
+        }
         if !self
             .permission
             .check(plugin_id, crate::permission::PERMISSION_WS_SERVER)
@@ -86,73 +81,30 @@ impl PluginHost {
                 plugin_id = %plugin_id,
                 "manifest declared ws endpoints skipped: missing ws:server permission"
             );
-            return;
+            return 0;
         }
-        // ws 域脱绑后（能力域脱绑 P3）端点认证档位为 `wasmnest_server_websocket::wire`
-        // 自持副本（与 SDK 原版漂移锁钉死）；manifest 声明面仍用 SDK 类型解析
-        // `auth_raw`，判定面（register 签名）换 ws 域 wire 版。
-        use wasmnest_server_websocket::wire::EndpointAuth;
-        for endpoint in endpoints {
-            let path = endpoint.path().trim();
-            // 与 ws host_api 同一形状校验：空 / 含 `/` / 含 `.` / 超长 → 跳过
-            if path.is_empty()
-                || path.contains('/')
-                || path.contains('.')
-                || path.chars().count() > crate::system::constants::PLUGIN_WS_ENDPOINT_PATH_MAX_LEN
-            {
-                tracing::warn!(
+        let declarations_json = match serde_json::to_string(endpoints) {
+            Ok(json) => json,
+            Err(error) => {
+                tracing::error!(
                     plugin_id = %plugin_id,
-                    declared = %endpoint.path(),
-                    "manifest declared ws endpoint path invalid, endpoint not registered (unreachable by design)"
+                    error = %error,
+                    "manifest declared ws endpoints could not be serialized; not registered"
                 );
-                continue;
+                return 0;
             }
-            // WS 面缺省档 = none（与 host-websocket register-endpoint 一致）；
-            // 未知取值报错 + 跳过（绝不静默降级为较宽档位）
-            let auth = match EndpointAuth::parse_with(endpoint.auth_raw(), EndpointAuth::None) {
-                Ok(auth) => auth,
-                Err(e) => {
-                    tracing::warn!(
-                        plugin_id = %plugin_id,
-                        declared = %endpoint.path(),
-                        error = %e,
-                        "manifest declared ws endpoint has invalid auth, not registered"
-                    );
-                    continue;
-                }
-            };
-            match wasmnest_server_websocket::endpoint::register(
-                plugin_id,
-                path,
-                auth,
-                None,
-                None,
-                Arc::new(crate::bus::HostBusPort::new(
-                    self.message_bus.clone(),
-                    // 帧投递窄端口：必须与本总线同源（多上下文下错绑会把帧投进别的实例）。
-                    // 本处仍是内核侧构造 —— 批次 03 第 4 步 adapter 迁宿主后由宿主注入，
-                    // 见票面「批次 03 · 第 2–4 步设计定稿」。
-                    Arc::new(crate::bus::BusBoundWsPorts::new(self.message_bus.clone())),
-                )),
-            ) {
-                Ok(entry) => {
-                    tracing::info!(
-                        plugin_id = %plugin_id,
-                        endpoint_id = %entry.endpoint_id,
-                        mount_path = %entry.mount_path,
-                        auth = auth.as_str(),
-                        "manifest-declared ws endpoint registered"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        plugin_id = %plugin_id,
-                        declared = %endpoint.path(),
-                        error = %e,
-                        "plugin ws endpoint registration failed"
-                    );
-                }
-            }
+        };
+        let called = wasmnest_host_kit::DomainHooksRegistry::collected().on_plugin_activate(
+            self.wasm_host_ctx.as_ref(),
+            plugin_id,
+            &declarations_json,
+        );
+        if called == 0 {
+            tracing::error!(
+                plugin_id = %plugin_id,
+                "no host activation hook installed for manifest-declared ws endpoints; they are unreachable"
+            );
         }
+        called
     }
 }

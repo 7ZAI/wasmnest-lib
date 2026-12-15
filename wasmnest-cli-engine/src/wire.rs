@@ -47,7 +47,7 @@ pub enum Decision {
 #[serde(rename_all = "camelCase")]
 pub struct WireError {
     pub code: String,
-    /// 缺省 `null` 视作无参（与 server-base 信封口径一致）
+    /// 缺省 `null` 视作无参（与 wasmnest-base 信封口径一致）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
 }

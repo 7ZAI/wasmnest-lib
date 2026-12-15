@@ -15,7 +15,7 @@
 //!   `-http` / `-websocket`（传输面）、`wasmnest-desktop`（宿主）、`tauri` / `actix`
 //!   （传输栈）。反向的「内核反向认识传输面」若发生，表现正是本
 //!   crate 清单里长出传输面依赖，故一并由本锁覆盖。
-//! - **必须向下取用**：清单**必须**含 `wasmnest-server-base`（错误类型 /
+//! - **必须向下取用**：清单**必须**含 `wasmnest-base`（错误类型 /
 //!   `error_boundary` / 端口 traits）——缺了说明有人把宿主内模块复制进本 crate，
 //!   或清单被误删。
 //! - **叶子性**：其余三个 server lib 清单**不得**依赖本 crate（peer-net 是叶子，
@@ -55,7 +55,7 @@ const FORBIDDEN_DEPS: &[&str] = &[
 ];
 
 /// 必须出现在本 crate 依赖清单里的 crate（D5 向下取用；底座机制已并入本 crate）
-const REQUIRED_DEPS: &[&str] = &["wasmnest-server-base"];
+const REQUIRED_DEPS: &[&str] = &["wasmnest-base"];
 
 /// 不得出现在本 crate 源码里的传输面 crate 名（词边界匹配）
 const FORBIDDEN_FACE_CRATES: &[&str] = &[
@@ -80,7 +80,7 @@ const FORBIDDEN_SOURCE_PREFIXES: &[&str] = &[
 
 /// 其余 server lib 清单（本 crate 是叶子，反向依赖同样违规）
 const SIBLING_LIB_MANIFESTS: &[&str] = &[
-    "wasmnest-server-base",
+    "wasmnest-base",
     "wasmnest-crypto-engine",
     "wasmnest-server-core",
     "wasmnest-server-http",
@@ -311,7 +311,7 @@ fn peer_net_source_never_reaches_faces_or_back_into_host() {
         hits.is_empty(),
         "违反：peer-net 源码出现横向引用或宿主回接形态\n{}\n\
          （传输面 crate 名 / crate::server:: / server::peer_net / tauri:: / \
-         wasm_core:: / AppContext:: ——需要宿主能力一律经 wasmnest_server_base::ports 端口注入）",
+         wasm_core:: / AppContext:: ——需要宿主能力一律经 wasmnest_base::ports 端口注入）",
         format_hits(&hits)
     );
 }
@@ -354,17 +354,17 @@ fn matching_follows_word_and_prefix_boundaries() {
     );
 
     // 依赖清单解析：只看 [dependencies] 段，dev-dependencies / build-dependencies 不得污染判定
-    let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nwasmnest-server-base = \"1\"\n\n\
+    let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nwasmnest-base = \"1\"\n\n\
                     [dev-dependencies]\nwasmnest-server-core = \"1\"\n";
-    assert!(dependency_table(manifest).contains("wasmnest-server-base"));
+    assert!(dependency_table(manifest).contains("wasmnest-base"));
     assert!(!dependency_table(manifest).contains("wasmnest-server-core"));
 
     // 段内方括号（`features = ["derive"]`）不得截断清单
     let with_features = "[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n\
-                        wasmnest-server-base = { path = \"../../../wasmnest-lib/wasmnest-server-base\" }\n\n\
+                        wasmnest-base = { path = \"../../../wasmnest-lib/wasmnest-base\" }\n\n\
                         [build-dependencies]\ntauri = \"2\"\n";
     assert!(
-        dependency_table(with_features).contains("wasmnest-server-base"),
+        dependency_table(with_features).contains("wasmnest-base"),
         "段内方括号截断了依赖清单：{:?}",
         dependency_table(with_features)
     );

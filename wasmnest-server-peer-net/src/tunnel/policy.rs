@@ -15,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::RwLock;
 
 use uuid::Uuid;
-use wasmnest_server_base::constants::DEFAULT_SERVER_PORT;
+use wasmnest_base::constants::DEFAULT_SERVER_PORT;
 
 use crate::base::identity::NodeId;
 use crate::tunnel::frame::TunnelKind;

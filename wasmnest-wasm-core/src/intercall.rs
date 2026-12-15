@@ -18,14 +18,14 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::manager::runtime::WasmHostContext;
+use crate::host_api::context::WasmHostContext;
 use crate::{AppError, Result};
 
 /// 宿主→插件互调默认超时（毫秒）：单次操作远快于此，超时视为故障走拒绝（fail-closed）
-pub const INTERCALL_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const INTERCALL_TIMEOUT_MS: u64 = 5_000;
 
 /// 认证中心调用超时（毫秒）——沿用互调默认档，单独具名以便审计
-pub const AUTH_CENTER_TIMEOUT_MS: u64 = INTERCALL_TIMEOUT_MS;
+pub(crate) const AUTH_CENTER_TIMEOUT_MS: u64 = INTERCALL_TIMEOUT_MS;
 
 /// 宿主互调请求 id 计数器（全局单调）
 ///
@@ -34,7 +34,7 @@ pub const AUTH_CENTER_TIMEOUT_MS: u64 = INTERCALL_TIMEOUT_MS;
 static HOST_REQUEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 取下一个全局唯一的宿主请求 id
-pub fn next_host_request_id() -> String {
+pub(crate) fn next_host_request_id() -> String {
     let n = HOST_REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
     format!("host-req-{n}")
 }
@@ -83,25 +83,5 @@ pub fn call_api(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 请求 id 全局单调递增且带宿主前缀（回复 topic 用它寻址，重复即串台）
-    #[test]
-    fn request_ids_are_unique_and_prefixed() {
-        let a = next_host_request_id();
-        let b = next_host_request_id();
-        assert_ne!(a, b, "id 必须唯一（否则并发调用串台）");
-        for id in [&a, &b] {
-            assert!(id.starts_with("host-req-"), "前缀约定: {id}");
-            assert!(
-                id["host-req-".len()..].parse::<u64>().is_ok(),
-                "尾部是计数: {id}"
-            );
-        }
-        // 单调
-        let a_n: u64 = a["host-req-".len()..].parse().expect("n");
-        let b_n: u64 = b["host-req-".len()..].parse().expect("n");
-        assert!(b_n > a_n, "必须单调递增: {a} -> {b}");
-    }
-}
+#[path = "tests/intercall/tests.rs"]
+mod tests;

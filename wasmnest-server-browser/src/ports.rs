@@ -18,7 +18,7 @@ use std::sync::Arc;
 use url::Url;
 
 use crate::error::BrowserError;
-use crate::model::WaitUntil;
+use crate::model::{CaptureSpec, CapturedPage, WaitUntil};
 
 /// 实例级端口槽的强类型 key（issue #19：装配 / 取用两侧共用，错型编译不过）
 ///
@@ -27,15 +27,17 @@ use crate::model::WaitUntil;
 pub const PORTS_KEY: wasmnest_host_kit::ports::PortKey<dyn BrowserPorts> =
     wasmnest_host_kit::ports::PortKey::new(crate::MODULE_NAME);
 
-/// 后端渲染结果：状态、最终 URL 与页面脚本返回的 JSON 文本
+/// 后端渲染结果：状态、最终 URL、可选脚本输出与可选截图
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedPage {
     /// 目标最终 HTTP 状态码
     pub status: u16,
     /// 重定向后的最终 URL
     pub final_url: String,
-    /// 页面脚本返回值（JSON 文本）
-    pub payload: String,
+    /// 页面脚本返回值（JSON 文本）；仅截图请求时为 `None`
+    pub payload: Option<String>,
+    /// 请求带截图时返回的渲染快照
+    pub captured: Option<CapturedPage>,
 }
 
 /// 一次渲染作业（能力域已完成闸门与脚本生成）
@@ -47,8 +49,10 @@ pub struct RenderRequest<'a> {
     pub wait_until: WaitUntil,
     /// 收敛后的总超时（毫秒）
     pub timeout_ms: u32,
-    /// 页面内提取脚本
-    pub script: &'a str,
+    /// 页面内提取脚本；仅截图请求时为 `None`
+    pub script: Option<&'a str>,
+    /// 收敛后的截图规格
+    pub capture: Option<CaptureSpec>,
 }
 
 /// 端实现端口
@@ -144,7 +148,8 @@ mod tests {
             url: &Url::parse("https://example.com/").expect("url"),
             wait_until: WaitUntil::Load,
             timeout_ms: 1_000,
-            script: "() => null",
+            script: Some("() => null"),
+            capture: None,
         };
         let error = ports.render("plugin", &request).expect_err("unsupported");
         assert_eq!(error.kind(), BrowserErrorKind::Unsupported);

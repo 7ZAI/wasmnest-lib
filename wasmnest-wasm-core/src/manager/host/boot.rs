@@ -1,4 +1,4 @@
-//! `boot` — PluginHost 职责面拆分（P2）
+//! `boot` — PluginHost 职责面拆分
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
@@ -12,7 +12,7 @@ use super::*;
 /// 判据本身不能只能靠端到端观察。
 ///
 /// `registered_owner` = L2 层激活完毕后注册表里的认证中心属主（`None` = 无人注册）。
-/// 单中心（K4）下只判「有没有中心」，**不比对属主**：L2 层允许多插件共存
+/// 单中心下只判「有没有中心」，**不比对属主**：L2 层允许多插件共存
 /// （auth-center + monitor），逐插件要求「自己是中心」会在正常启动时误报全拒
 /// （2026-10-26 dev 实证：auth-center 已在册，monitor 激活后仍刷「认证面全部拒绝」）。
 fn l2_auth_center_unready(kind: PluginKind, registered_owner: Option<&str>) -> bool {
@@ -24,14 +24,14 @@ impl PluginHost {
     ///
     /// **WASM 插件不在这里回调**：它们的 `on_startup` 已在 `activate_plugin()`
     /// 中自动调用。原「静态注册 Rust 插件的 on_startup 分发」随该面整面退役
-    /// （2026-12-04，issue #16），本方法因此只承担前端 `lifecycle-startup` 通知。
+    /// （2026-12-04），本方法因此只承担前端 `lifecycle-startup` 通知。
     ///
     /// 无头/测试上下文无 AppHandle（`self.wasm_host_ctx().app_handle()` 为
     /// `None`）：降级为纯日志跳过（与统一异常通道同策略）。
     pub async fn notify_startup(&self) {
-        // TS-only 插件：通过 Tauri 事件通知
-        if let Some(handle) = self.wasm_host_ctx().app_handle() {
-            let _ = handle.emit(LIFECYCLE_STARTUP, serde_json::json!({}));
+        // TS-only 插件：经宿主事件口通知（无头 / 未装配 = 静默跳过）
+        if let Some(sink) = self.wasm_host_ctx().events() {
+            let _ = sink.emit(LIFECYCLE_STARTUP, serde_json::json!({}));
         }
 
         tracing::info!("PluginHost notify_startup completed");
@@ -39,15 +39,15 @@ impl PluginHost {
 
     /// 通知应用即将关闭（前端生命周期事件）
     ///
-    /// **职责边界（M-08）**：WASM 插件的 `on_shutdown` 由 `deactivate_plugin()`
+    /// **职责边界**：WASM 插件的 `on_shutdown` 由 `deactivate_plugin()`
     /// 负责，不在本方法里；原「静态注册 Rust 插件的 on_shutdown 分发」随该面
-    /// 整面退役（2026-12-04，issue #16）。调用方（`system/lifecycle.rs` 的
+    /// 整面退役（2026-12-04）。调用方（`system/lifecycle.rs` 的
     /// shutdown 链）仍保持 `notify_shutdown`（优先级 15）先于 `deactivate_all`
     /// （优先级 20）的顺序，语义不变（前者只发前端事件）。
     pub async fn notify_shutdown(&self) {
-        // TS-only 插件：通过 Tauri 事件通知（无头/测试上下文降级跳过，同 notify_startup）
-        if let Some(handle) = self.wasm_host_ctx().app_handle() {
-            let _ = handle.emit(LIFECYCLE_SHUTDOWN, serde_json::json!({}));
+        // TS-only 插件：经宿主事件口通知（无头/测试上下文降级跳过，同 notify_startup）
+        if let Some(sink) = self.wasm_host_ctx().events() {
+            let _ = sink.emit(LIFECYCLE_SHUTDOWN, serde_json::json!({}));
         }
 
         tracing::info!("PluginHost notify_shutdown completed");
@@ -284,7 +284,7 @@ impl PluginHost {
             }
         }
 
-        // 最终计数报**实际成功数**（M-18）：尝试数在部分失败时误导诊断
+        // 最终计数报**实际成功数**：尝试数在部分失败时误导诊断
         tracing::info!(
             "[PluginHost] Auto-activated {} plugin(s) from persisted state",
             activated_count
@@ -293,44 +293,5 @@ impl PluginHost {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::l2_auth_center_unready;
-    use crate::manifest::PluginKind;
-
-    /// C-1（正例）：L2 整层激活完但注册表空 → 未就位（fail-closed 全拒，必须点名）
-    #[test]
-    fn l2_activation_without_registered_center_is_flagged() {
-        assert!(l2_auth_center_unready(PluginKind::InternalBusiness, None));
-    }
-
-    /// C-2（反例，回归 2026-10-26）：中心已在册即就位——非属主的同级 L2 插件
-    /// （monitor）不得再被误判为「认证中心未就位」刷全拒错误。
-    #[test]
-    fn non_owner_l2_is_not_flagged_when_center_is_registered() {
-        assert!(!l2_auth_center_unready(
-            PluginKind::InternalBusiness,
-            Some("com.wasmnest.auth-center")
-        ));
-        // 中心属主为自身的边界同样不得误报
-        assert!(!l2_auth_center_unready(
-            PluginKind::InternalBusiness,
-            Some("com.wasmnest.bedcode")
-        ));
-    }
-
-    /// C-3（反例）：L1 / L3 永不参与该判据——L1 无认证中心语义，L3 未注册是正常态
-    #[test]
-    fn non_l2_kinds_are_never_flagged() {
-        for kind in [PluginKind::BasicService, PluginKind::BusinessApp] {
-            assert!(
-                !l2_auth_center_unready(kind, None),
-                "{} 不得被判为认证中心未就位",
-                kind.label()
-            );
-            assert!(!l2_auth_center_unready(
-                kind,
-                Some("com.wasmnest.auth-center")
-            ));
-        }
-    }
-}
+#[path = "../../tests/manager/host/boot/tests.rs"]
+mod tests;

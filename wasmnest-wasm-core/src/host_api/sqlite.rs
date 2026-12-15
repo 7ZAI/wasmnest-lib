@@ -36,7 +36,7 @@ use std::any::Any;
 ///
 /// **借用而非持有 `Arc`**：调用点（`component.rs` 的 `Host` impl）手上只有
 /// `&WasmHostContext`（经 `HostPorts::as_any` 取回），而 `plugin_db` 的懒创建 future
-/// 本就借用上下文（同 `DbScope::get_or_create_plugin_db`）——不为了 `'static` 在调用点
+/// 本就借用上下文（同 `WasmHostContext::get_or_create_plugin_db_handle`）——不为了 `'static` 在调用点
 /// 造一份 `Arc`。零分配，且端口永远与**本次调用**的上下文同形。
 pub struct HostSqlitePorts<'a> {
     /// 宿主上下文（权限门 / 主库 / kv / 能力路由 / 异步桥的来源）
@@ -72,7 +72,7 @@ impl SqlitePorts for HostSqlitePorts<'_> {
         // future 借用上下文（`'a` 生命周期由端口 trait 传递），无需克隆任何东西。
         let ctx = self.ctx;
         Box::pin(async move {
-            ctx.get_or_create_plugin_db(&plugin_id)
+            ctx.get_or_create_plugin_db_handle(&plugin_id)
                 .await
                 .map_err(|e| e.to_string())
         })

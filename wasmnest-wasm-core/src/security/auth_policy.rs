@@ -1,8 +1,7 @@
 //! 授权策略与授权记录的宿主真源（授权策略增强后）
 //!
-//! 两张宿主主库表（`plugin_auth_policies` / `plugin_auth_records`，DDL 见
-//! `src-tauri/src/db/schema.sql`——SQLite 能力域 crate 撤销后引擎面与
-//! 本模块同在宿主内）承载两件不同的事：
+//! 两张宿主主库表（`plugin_auth_policies` / `plugin_auth_records`，DDL 唯一真源是
+//! `wasmnest-host-sqlite/src/schema.sql`）承载两件不同的事：
 //!
 //! - **授权策略**：每个 (wasm 应用, 受管资源) 至多一条，回答「遇到授权记录未覆盖的
 //!   目标时，要不要问用户」——三档 `always_ask` / `default` / `always_allow`；
@@ -31,15 +30,10 @@
 //! （[`AuthPolicyStore::set_strategy`]，设置页策略控件的数据源）；档位到动作的
 //! 求值不在这里，在 `super::strategy`（fs / network 共用同一处顺序裁决）。
 
-use crate::db::Database;
-use crate::error::DbResultExt;
 use crate::monitor::MetricsRegistry;
 use crate::security::fs_auth::FirstPartyDirEntry;
 use std::sync::{Arc, RwLock};
-// db 锁形态统一为 std Mutex（单形态收口，与 storage.rs 同款裁决）：
-// 锁获取行统一为同步锁 + 短临界区（auth_policy 内无跨 await 持有的锁——
-// guard 非 Send，编译器强制）；`.await` 形态随 tokio 锁一并退役。
-use std::sync::Mutex;
+use wasmnest_host_api_core::auth::{AuthLedger, EditOutcome, LedgerError, LedgerRow};
 
 /// 每 (应用, 资源) 的授权记录条数上限
 ///
@@ -47,7 +41,7 @@ use std::sync::Mutex;
 /// 数量天然有限，但共用同一条上限）。超出即**丢弃新记录**并在 core-monitor 计数——
 /// 丢弃只影响「留痕」，放行判定仍然照常（`always_allow` 的语义是「不问」，不是
 /// 「留不下痕就不放行」）。
-pub const AUTH_RECORDS_CAP: usize = 500;
+pub(crate) const AUTH_RECORDS_CAP: usize = 500;
 
 /// 落账结果（`grant` 的返回；调用方按它决定要不要留痕）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,8 +135,8 @@ impl AuthStrategy {
 /// 与库值一一对应（`plugin_auth_records.source`），语义见
 /// - [`User`](Self::User)：用户在弹窗里确认并「记住」；
 /// - [`AlwaysAllow`](Self::AlwaysAllow)：`always_allow` 档免询问自动放行（界面标「未经确认」）；
-/// - [`Service`](Self::Service)：**随包服务型插件**的声明路径免询问放行（issue #6 D4；
-///   与 `AlwaysAllow` 的区别是判据来自加载来源 + 角色，不是用户配的策略档，界面需能区分）；
+/// - [`Service`](Self::Service)：**随包服务型插件**的声明路径免询问放行
+///   （与 `AlwaysAllow` 的区别是判据来自加载来源 + 角色，不是用户配的策略档，界面需能区分）；
 /// - [`Legacy`](Self::Legacy)：旧版遗留记录（`fs_granted_paths` 首次迁入新表时的来源位，本期只读不做迁移）；
 /// - [`UserDeny`](Self::UserDeny)：用户显式拒绝（弹窗「以后都拒绝」或管理界面撤销）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +170,7 @@ pub const AUTH_EFFECT_DENY: &str = "deny";
 /// 前缀 / 段边界匹配留在调用侧做——SQL 里做不了 `Path` 组件语义（`.wasmnest` 与
 /// `.wasmnest-other` 必须分开），且 fs 侧同一形状将来网络侧要按 origin 段边界复用。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthRecordMatch {
+pub(crate) struct AuthRecordMatch {
     /// 记录目标（fs: 规范路径；network: 归一化 origin，可带 path 前缀）
     pub target: String,
     /// `allow` | `deny`
@@ -240,10 +234,13 @@ pub struct PluginAuthOverview {
 
 /// 授权策略与记录真源
 ///
-/// 与 `PluginStorage` 同一形态：持 `Arc<Mutex<Database>>`，每次调用短暂持锁做
-/// 只读查询。判定路径（02–06 票）会在这里加查询方法；本票只有读模型装配。
+/// **账本走窄仓储**：SQL 全部迁入
+/// 宿主装配的 `AuthLedger` 实现（生产 = 唯一 SQLite 实现），本类型只保留**安全状态转移**——
+/// 三档策略求值输入、容量上限、`user` 来源优先、allow 操作集合并、deny 优先、
+/// revoke 的两步边界、purge 的清空面。端口不解释语义（见
+/// `wasmnest_host_api_core::auth` 的边界说明）。
 pub struct AuthPolicyStore {
-    db: Arc<Mutex<Database>>,
+    ledger: Arc<dyn AuthLedger>,
     /// core-monitor 句柄（记录容量丢弃计数；两阶段注入，见 [`Self::set_monitor`]）
     ///
     /// `Option` + 内部可变：core-monitor 生于 `WasmRuntime`，晚于校验器构造
@@ -252,16 +249,28 @@ pub struct AuthPolicyStore {
     monitor: RwLock<Option<Arc<MetricsRegistry>>>,
 }
 
+/// 端口错误 → 既有 `AppError` 分类（`Database` / `Internal` 分别还原）
+fn ledger_err(err: LedgerError) -> crate::AppError {
+    match err {
+        LedgerError::Database(m) => crate::AppError::Database(m),
+        LedgerError::Internal(m) => crate::AppError::Internal(m),
+    }
+}
+
 impl AuthPolicyStore {
-    pub fn new(db: Arc<Mutex<Database>>) -> Self {
+    /// 以宿主装配好的授权账本构造（唯一入口）
+    ///
+    /// 不再有「传主库句柄」的兼容构造：账本由宿主持有（与 KV 面共用同一把
+    /// 库锁），核心只做安全状态转移。
+    pub fn with_ledger(ledger: Arc<dyn AuthLedger>) -> Self {
         Self {
-            db,
+            ledger,
             monitor: RwLock::new(None),
         }
     }
 
     /// 注入 core-monitor 句柄（两阶段初始化；重复注入覆盖）
-    pub fn set_monitor(&self, monitor: Arc<MetricsRegistry>) {
+    pub(crate) fn set_monitor(&self, monitor: Arc<MetricsRegistry>) {
         *self
             .monitor
             .write()
@@ -282,9 +291,38 @@ impl AuthPolicyStore {
         name: &str,
         first_party_dirs: Vec<FirstPartyDirEntry>,
     ) -> crate::Result<PluginAuthOverview> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let strategies = load_strategies(db.conn(), plugin_id)?;
-        let records = load_records(db.conn(), plugin_id)?;
+        let mut strategies = Vec::with_capacity(AuthResource::ALL.len());
+        for resource in AuthResource::ALL {
+            let raw = self
+                .ledger
+                .read_strategy(plugin_id, resource.as_str())
+                .map_err(ledger_err)?;
+            let strategy = raw
+                .as_deref()
+                .map(AuthStrategy::parse)
+                .unwrap_or(AuthStrategy::Default);
+            strategies.push(ResourceStrategy {
+                resource: resource.as_str().to_string(),
+                strategy: strategy.as_str().to_string(),
+            });
+        }
+        let records = self
+            .ledger
+            .overview_records(plugin_id)
+            .map_err(ledger_err)?
+            .into_iter()
+            .map(|(resource, row)| AuthRecord {
+                id: row.id,
+                plugin_id: plugin_id.to_string(),
+                resource,
+                target: row.target,
+                effect: row.effect,
+                ops: row.ops,
+                prefix_match: row.prefix_match,
+                source: row.source,
+                created_at: row.created_at,
+            })
+            .collect();
         let first_party_dirs = first_party_dirs
             .into_iter()
             .filter(|entry| entry.plugin_id == plugin_id)
@@ -308,17 +346,14 @@ impl AuthPolicyStore {
         plugin_id: &str,
         resource: AuthResource,
     ) -> crate::Result<AuthStrategy> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = db.conn().query_row(
-            "SELECT strategy FROM plugin_auth_policies WHERE plugin_id = ?1 AND resource = ?2",
-            rusqlite::params![plugin_id, resource.as_str()],
-            |row| row.get::<_, String>(0),
-        );
-        match raw {
-            Ok(value) => Ok(AuthStrategy::parse(&value)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(AuthStrategy::Default),
-            Err(e) => Err(crate::AppError::Database(e.to_string())),
-        }
+        let raw = self
+            .ledger
+            .read_strategy(plugin_id, resource.as_str())
+            .map_err(ledger_err)?;
+        Ok(raw
+            .as_deref()
+            .map(AuthStrategy::parse)
+            .unwrap_or(AuthStrategy::Default))
     }
 
     // ==================== 判定链读面（fs / network 判定侧自行做目标匹配） ====================
@@ -327,41 +362,23 @@ impl AuthPolicyStore {
     ///
     /// 判定链每次判定实时读取、不缓存（缓存会让「已改成总是询问却仍在放行」
     /// 这类漂移无法解释）。每 (应用, 资源) 记录数有上限，单次加载是小的。
-    pub async fn records_for_match(
+    pub(crate) async fn records_for_match(
         &self,
         plugin_id: &str,
         resource: AuthResource,
     ) -> crate::Result<Vec<AuthRecordMatch>> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = db
-            .conn()
-            .prepare(
-                "SELECT id, target, effect, ops, prefix_match FROM plugin_auth_records \
-             WHERE plugin_id = ?1 AND resource = ?2 ORDER BY effect, target",
-            )
-            .db()?;
-        let rows = stmt
-            .query_map(rusqlite::params![plugin_id, resource.as_str()], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                ))
+        Ok(self
+            .ledger
+            .records_for_match(plugin_id, resource.as_str())
+            .map_err(ledger_err)?
+            .into_iter()
+            .map(|row| AuthRecordMatch {
+                target: row.target,
+                effect: row.effect,
+                ops: row.ops,
+                prefix_match: row.prefix_match,
             })
-            .db()?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, target, effect, ops, prefix_match) = row.db()?;
-            out.push(AuthRecordMatch {
-                target,
-                effect,
-                ops: parse_ops(&ops, plugin_id, id)?,
-                prefix_match: prefix_match != 0,
-            });
-        }
-        Ok(out)
+            .collect())
     }
 
     // ==================== 写面（策略档位 / 落账 / 撤销） ====================
@@ -377,17 +394,9 @@ impl AuthPolicyStore {
         resource: AuthResource,
         strategy: AuthStrategy,
     ) -> crate::Result<()> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let now = chrono::Utc::now().timestamp_millis();
-        db.conn()
-            .execute(
-                "INSERT INTO plugin_auth_policies (plugin_id, resource, strategy, updated_at) \
-             VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT(plugin_id, resource) DO UPDATE SET strategy = ?3, updated_at = ?4",
-                rusqlite::params![plugin_id, resource.as_str(), strategy.as_str(), now],
-            )
-            .db()?;
-        Ok(())
+        self.ledger
+            .write_strategy(plugin_id, resource.as_str(), strategy.as_str())
+            .map_err(ledger_err)
     }
 
     /// 落账一条 allow 记录（新记录一律进本表，`fs_granted_paths` 不再被写入）
@@ -411,85 +420,65 @@ impl AuthPolicyStore {
         ops: &[String],
         source: AuthRecordSource,
     ) -> crate::Result<GrantOutcome> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = db.conn();
         let now = chrono::Utc::now().timestamp_millis();
-        let existing = conn.query_row(
-            "SELECT id, ops, source FROM plugin_auth_records \
-             WHERE plugin_id = ?1 AND resource = ?2 AND target = ?3 AND effect = ?4",
-            rusqlite::params![plugin_id, resource.as_str(), target, AUTH_EFFECT_ALLOW],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        );
-        match existing {
-            Ok((id, raw_ops, existing_source)) => {
-                let mut merged = parse_ops(&raw_ops, plugin_id, id)?;
-                for op in ops {
-                    if !merged.iter().any(|known| known == op) {
-                        merged.push(op.clone());
+        // 单目标行级会话：读 → （合并 / 容量判定）→ 写 全程在同一把库锁内
+        let outcome = self
+            .ledger
+            .edit_records(plugin_id, resource.as_str(), target, &mut |session| {
+                if let Some(row) = session.read(AUTH_EFFECT_ALLOW)? {
+                    let mut merged = row.ops.clone();
+                    for op in ops {
+                        if !merged.iter().any(|known| known == op) {
+                            merged.push(op.clone());
+                        }
                     }
+                    let next_source = if row.source == AuthRecordSource::User.as_str() {
+                        row.source.clone()
+                    } else {
+                        source.as_str().to_string()
+                    };
+                    session.update(&LedgerRow {
+                        ops: merged,
+                        source: next_source,
+                        created_at: now,
+                        ..row
+                    })?;
+                    return Ok(EditOutcome::Stored);
                 }
-                let next_source = if existing_source == AuthRecordSource::User.as_str() {
-                    existing_source
-                } else {
-                    source.as_str().to_string()
-                };
-                conn.execute(
-                    "UPDATE plugin_auth_records SET ops = ?1, source = ?2, created_at = ?3 \
-                     WHERE id = ?4",
-                    rusqlite::params![serde_json::to_string(&merged)?, next_source, now, id],
-                )
-                .db()?;
-                Ok(GrantOutcome::Stored)
-            }
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                let stored: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM plugin_auth_records WHERE plugin_id = ?1 AND resource = ?2",
-                    rusqlite::params![plugin_id, resource.as_str()],
-                    |row| row.get(0),
-                ).db()?;
-                if stored as usize >= AUTH_RECORDS_CAP {
-                    if let Some(monitor) = self
-                        .monitor
-                        .read()
-                        .expect("auth policy monitor lock poisoned")
-                        .as_ref()
-                    {
-                        monitor.plugin(plugin_id).record_authz_record_dropped();
-                    }
-                    tracing::warn!(
-                        plugin_id = %plugin_id,
-                        resource = resource.as_str(),
-                        cap = AUTH_RECORDS_CAP,
-                        target = %target,
-                        source = source.as_str(),
-                        "auth_policy: 授权记录已达容量上限，本次落账丢弃（core-monitor 已计数）"
-                    );
-                    return Ok(GrantOutcome::DroppedByCap);
+                let stored = session.count_all()?;
+                if stored >= AUTH_RECORDS_CAP {
+                    // 既有目标不受上限影响：这里只拦「新增行」（无界增长的那一半）
+                    return Ok(EditOutcome::DroppedByCap);
                 }
-                conn.execute(
-                    "INSERT INTO plugin_auth_records \
-                     (plugin_id, resource, target, effect, ops, prefix_match, source, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
-                    rusqlite::params![
-                        plugin_id,
-                        resource.as_str(),
-                        target,
-                        AUTH_EFFECT_ALLOW,
-                        serde_json::to_string(ops)?,
-                        source.as_str(),
-                        now
-                    ],
-                )
-                .db()?;
-                Ok(GrantOutcome::Stored)
+                session.insert(AUTH_EFFECT_ALLOW, ops, false, source.as_str(), now)?;
+                Ok(EditOutcome::Stored)
+            })
+            .map_err(ledger_err)?;
+
+        match outcome {
+            EditOutcome::Stored => Ok(GrantOutcome::Stored),
+            EditOutcome::DroppedByCap => {
+                if let Some(monitor) = self
+                    .monitor
+                    .read()
+                    .expect("auth policy monitor lock poisoned")
+                    .as_ref()
+                {
+                    monitor.plugin(plugin_id).record_authz_record_dropped();
+                }
+                tracing::warn!(
+                    plugin_id = %plugin_id,
+                    resource = resource.as_str(),
+                    cap = AUTH_RECORDS_CAP,
+                    target = %target,
+                    source = source.as_str(),
+                    "auth_policy: 授权记录已达容量上限，本次落账丢弃（core-monitor 已计数）"
+                );
+                Ok(GrantOutcome::DroppedByCap)
             }
-            Err(e) => Err(crate::AppError::Database(e.to_string())),
+            EditOutcome::Removed(_) => Err(crate::AppError::Internal(
+                "auth_policy: grant 编辑会话返回 Removed（实现违约）".to_string(),
+            )),
         }
     }
 
@@ -503,39 +492,22 @@ impl AuthPolicyStore {
         target: &str,
         source: AuthRecordSource,
     ) -> crate::Result<()> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = db.conn();
         let now = chrono::Utc::now().timestamp_millis();
-        let updated = conn
-            .execute(
-                "UPDATE plugin_auth_records SET source = ?1, created_at = ?2 \
-             WHERE plugin_id = ?3 AND resource = ?4 AND target = ?5 AND effect = ?6",
-                rusqlite::params![
-                    source.as_str(),
-                    now,
-                    plugin_id,
-                    resource.as_str(),
-                    target,
-                    AUTH_EFFECT_DENY
-                ],
-            )
-            .db()?;
-        if updated == 0 {
-            conn.execute(
-                "INSERT INTO plugin_auth_records \
-                 (plugin_id, resource, target, effect, ops, prefix_match, source, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, '[]', 0, ?5, ?6)",
-                rusqlite::params![
-                    plugin_id,
-                    resource.as_str(),
-                    target,
-                    AUTH_EFFECT_DENY,
-                    source.as_str(),
-                    now
-                ],
-            )
-            .db()?;
-        }
+        self.ledger
+            .edit_records(plugin_id, resource.as_str(), target, &mut |session| {
+                if let Some(row) = session.read(AUTH_EFFECT_DENY)? {
+                    // 幂等：同目标已有 deny 行只刷新来源/时间，不堆重复行
+                    session.update(&LedgerRow {
+                        source: source.as_str().to_string(),
+                        created_at: now,
+                        ..row
+                    })?;
+                    return Ok(EditOutcome::Removed(0));
+                }
+                session.insert(AUTH_EFFECT_DENY, &[], false, source.as_str(), now)?;
+                Ok(EditOutcome::Removed(0))
+            })
+            .map_err(ledger_err)?;
         Ok(())
     }
 
@@ -554,15 +526,17 @@ impl AuthPolicyStore {
         target: &str,
     ) -> crate::Result<usize> {
         let target = resolve_revoke_target(resource, target)?;
-        let removed = {
-            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.conn()
-                .execute(
-                    "DELETE FROM plugin_auth_records \
-                 WHERE plugin_id = ?1 AND resource = ?2 AND target = ?3 AND effect = ?4",
-                    rusqlite::params![plugin_id, resource.as_str(), target, AUTH_EFFECT_ALLOW],
-                )
-                .db()?
+        // 第一步：删 allow（一次编辑会话）；第二步：落 deny（另一次编辑会话）。
+        // **两步之间没有跨步骤事务**——与迁移前 `revoke` 的边界逐字一致。
+        let removed = self
+            .ledger
+            .edit_records(plugin_id, resource.as_str(), &target, &mut |session| {
+                Ok(EditOutcome::Removed(session.delete(AUTH_EFFECT_ALLOW)?))
+            })
+            .map_err(ledger_err)?;
+        let removed = match removed {
+            EditOutcome::Removed(n) => n,
+            _ => 0,
         };
         self.deny(plugin_id, resource, &target, AuthRecordSource::UserDeny)
             .await?;
@@ -578,16 +552,16 @@ impl AuthPolicyStore {
         resource: AuthResource,
         target: &str,
     ) -> crate::Result<usize> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let removed = db
-            .conn()
-            .execute(
-                "DELETE FROM plugin_auth_records \
-             WHERE plugin_id = ?1 AND resource = ?2 AND target = ?3 AND effect = ?4",
-                rusqlite::params![plugin_id, resource.as_str(), target, AUTH_EFFECT_DENY],
-            )
-            .db()?;
-        Ok(removed)
+        let removed = self
+            .ledger
+            .edit_records(plugin_id, resource.as_str(), target, &mut |session| {
+                Ok(EditOutcome::Removed(session.delete(AUTH_EFFECT_DENY)?))
+            })
+            .map_err(ledger_err)?;
+        Ok(match removed {
+            EditOutcome::Removed(n) => n,
+            _ => 0,
+        })
     }
 
     /// 清空某应用的授权策略与授权记录（**卸载**清空面）
@@ -600,20 +574,7 @@ impl AuthPolicyStore {
     /// 返回被清掉的 (记录数, 策略数)，供调用方记日志：清零无声意味着「重装后授权
     /// 记录凭空消失」这类问题无从追查（真源侧动作要留痕）。
     pub async fn purge_plugin(&self, plugin_id: &str) -> crate::Result<(usize, usize)> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = db.conn();
-        let records = conn
-            .execute(
-                "DELETE FROM plugin_auth_records WHERE plugin_id = ?1",
-                rusqlite::params![plugin_id],
-            )
-            .db()?;
-        let policies = conn
-            .execute(
-                "DELETE FROM plugin_auth_policies WHERE plugin_id = ?1",
-                rusqlite::params![plugin_id],
-            )
-            .db()?;
+        let (records, policies) = self.ledger.purge(plugin_id).map_err(ledger_err)?;
         tracing::info!(
             plugin_id = %plugin_id,
             records = records,
@@ -647,89 +608,6 @@ fn resolve_revoke_target(resource: AuthResource, target: &str) -> crate::Result<
     Ok(expanded.to_string_lossy().into_owned())
 }
 
-/// 解析 `ops` 列（JSON 数组文本）
-///
-/// 解析失败即报错、不降级成空数组：空 ops 在判定里等于「该子树不含任何操作」
-/// = 一条有效拒绝，静默降级会把脏数据伪装成用户的拒绝决定。错误带应用与记录行
-/// 上下文，否则脏数据只能靠人肉翻库定位。
-fn parse_ops(raw: &str, plugin_id: &str, record_id: i64) -> crate::Result<Vec<String>> {
-    serde_json::from_str(raw).map_err(|e| {
-        crate::AppError::Internal(format!(
-            "授权记录 ops 列不是合法 JSON 数组（plugin_id={plugin_id}, record_id={record_id}）: {e}"
-        ))
-    })
-}
-
-/// 读某应用两类资源的策略：缺行 / 非法值都回落 `default`（见 [`AuthStrategy::parse`]）
-fn load_strategies(
-    conn: &rusqlite::Connection,
-    plugin_id: &str,
-) -> crate::Result<Vec<ResourceStrategy>> {
-    let mut out = Vec::with_capacity(AuthResource::ALL.len());
-    for resource in AuthResource::ALL {
-        let raw = conn.query_row(
-            "SELECT strategy FROM plugin_auth_policies WHERE plugin_id = ?1 AND resource = ?2",
-            rusqlite::params![plugin_id, resource.as_str()],
-            |row| row.get::<_, String>(0),
-        );
-        let strategy = match raw {
-            Ok(value) => AuthStrategy::parse(&value),
-            Err(rusqlite::Error::QueryReturnedNoRows) => AuthStrategy::Default,
-            Err(e) => return Err(crate::AppError::Database(e.to_string())),
-        };
-        out.push(ResourceStrategy {
-            resource: resource.as_str().to_string(),
-            strategy: strategy.as_str().to_string(),
-        });
-    }
-    Ok(out)
-}
-
-/// 读某应用全部授权记录（allow + deny）
-///
-/// 排序 `(resource, created_at, id)`：资源分区稳定、同批落账按落账顺序，
-/// 界面直接渲染即可（不再依赖前端二次排序）。
-fn load_records(conn: &rusqlite::Connection, plugin_id: &str) -> crate::Result<Vec<AuthRecord>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, plugin_id, resource, target, effect, ops, prefix_match, source, created_at \
-         FROM plugin_auth_records WHERE plugin_id = ?1 \
-         ORDER BY resource, created_at, id",
-    ).db()?;
-    let rows = stmt
-        .query_map(rusqlite::params![plugin_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, i64>(8)?,
-            ))
-        })
-        .db()?;
-
-    let mut out = Vec::new();
-    for row in rows {
-        let (id, plugin_id, resource, target, effect, ops, prefix_match, source, created_at) =
-            row.db()?;
-        let ops = parse_ops(&ops, &plugin_id, id)?;
-        out.push(AuthRecord {
-            id,
-            plugin_id,
-            resource,
-            target,
-            effect,
-            ops,
-            prefix_match: prefix_match != 0,
-            source,
-            created_at,
-        });
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
+#[path = "../tests/security/auth_policy/tests.rs"]
 mod tests;

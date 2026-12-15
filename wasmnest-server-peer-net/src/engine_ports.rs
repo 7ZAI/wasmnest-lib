@@ -19,7 +19,7 @@
 //! `mdns_advertiser` / `lifecycle` / `runtime` / `config`）。窄聚合让新增宿主
 //! （移动端 / 无头测试宿主）只装配自己真正要实现的五个端口，并在**类型上**
 //! 保证 peer 引擎引用不到无关端口。端口 trait 词汇全部复用
-//! `wasmnest-server-base::ports`，不新造第二套。
+//! `wasmnest-base::ports`，不新造第二套。
 //!
 //! **mDNS 复用（用户指令「mdns 能力面尽量复用」）**：`mdns` 端口的实现方接
 //! `wasmnest-discovery-engine` 的共享守护与类型中枢——桌面见
@@ -31,7 +31,7 @@
 use std::sync::Arc;
 
 use crate::base::{FileLanding, SharedDirRoot, SharedDirStore, SharedSafAccess};
-use wasmnest_server_base::ports::{BusPort, EventSink, MdnsPort, PathsPort, SystemInfoPort};
+use wasmnest_base::ports::{BusPort, EventSink, MdnsPort, PathsPort, SystemInfoPort};
 
 /// 对等网络引擎的宿主端口聚合（五个 + 一个可选平台缝；字段与安装对象的
 /// `Arc` 同源，clone 廉价）

@@ -15,7 +15,11 @@
 //! ## 扫描面
 //!
 //! 本 crate 的父目录（= 能力仓根）。排除 `target` / `.git` 与 `Cargo.lock`
-//! （包管理器生成的锁文件不是源码面）、以及本文件自身（needle 字面量的定义处）。
+//! （包管理器生成的锁文件不是源码面）、工具与代理会话的本地工作目录
+//! （`.codebuddy` / `.workbuddy` / `.box-agent` / `.box-agent-scratch` /
+//! `.security`——仓根 `.gitignore` 已把它们标为非源码、不入库；它们的内容是
+//! 会话记忆与工具回执，不属能力仓全文，扫进去只会让本锁对着非仓库内容报红）、
+//! 以及本文件自身（needle 字面量的定义处）。
 //!
 //! ## 登记豁免（唯一）
 //!
@@ -47,7 +51,19 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// 递归收集待扫描文本文件（跳过构建产物与版本控制目录）
+/// 工具与代理会话的本地工作目录（非源码、不入库，见仓根 `.gitignore`）
+///
+/// 与 `target` / `.git` 同类：它们不是能力仓内容，扫进去只会让本锁对着会话记忆
+/// 与工具回执报红。判定本身（needle 集合 / ALLOWLIST / 反向自检）不受影响。
+const TOOL_ARTIFACT_DIRS: &[&str] = &[
+    ".codebuddy",
+    ".workbuddy",
+    ".box-agent",
+    ".box-agent-scratch",
+    ".security",
+];
+
+/// 递归收集待扫描文本文件（跳过构建产物、版本控制与工具工作目录）
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -56,7 +72,9 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if matches!(name, "target" | ".git" | "node_modules" | "dist") {
+            if matches!(name, "target" | ".git" | "node_modules" | "dist")
+                || TOOL_ARTIFACT_DIRS.contains(&name)
+            {
                 continue;
             }
             collect_files(&path, out);

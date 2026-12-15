@@ -1,4 +1,4 @@
-//! `wasm` — PluginHost 职责面拆分（P2）
+//! `wasm` — PluginHost wasm 实例职责面（自 `host` 拆分而来）
 //!
 //! 自 `host.rs` 主 impl 拆出；经 `use super::*` 继承 host 模块的
 //! 全部导入与常量，方法与字段可见性规则与内联时一致。
@@ -34,45 +34,23 @@ impl PluginHost {
             return (loaded.clone(), None);
         }
 
-        let wasm_path = Path::new(&loaded.extension_path).join(format!(
-            "{}{}",
-            manifest.rust_library,
-            crate::system::constants::WASM_FILE_EXT
-        ));
-        if !wasm_path.exists() {
-            tracing::error!(
-                plugin_id = %manifest.id,
-                path = %wasm_path.display(),
-                "WASM module not found for plugin; plugin kept as Error state"
-            );
-            return (
-                LoadedPlugin {
-                    state: PluginState::Error {
-                        error: format!("WASM module not found: {}", wasm_path.display()),
+        let wasm_path = match Self::resolve_wasm_path(loaded) {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::error!(
+                    plugin_id = %manifest.id,
+                    error = %error,
+                    "WASM module unavailable for plugin; plugin kept as Error state"
+                );
+                return (
+                    LoadedPlugin {
+                        state: PluginState::Error { error },
+                        ..loaded.clone()
                     },
-                    ..loaded.clone()
-                },
-                None,
-            );
-        }
-        // 双保险（第一道 = manifest 校验拒绝路径成分）：目录内符号链接仍可把
-        // `{rustLibrary}.wasm` 指到目录外，而审批哈希只覆盖插件目录内容。
-        if !wasm_path_inside_plugin_dir(Path::new(&loaded.extension_path), &wasm_path) {
-            tracing::error!(
-                plugin_id = %manifest.id,
-                path = %wasm_path.display(),
-                "WASM module escapes plugin dir; plugin kept as Error state"
-            );
-            return (
-                LoadedPlugin {
-                    state: PluginState::Error {
-                        error: format!("WASM module escapes plugin dir: {}", wasm_path.display()),
-                    },
-                    ..loaded.clone()
-                },
-                None,
-            );
-        }
+                    None,
+                );
+            }
+        };
 
         match self.wasm_runtime.load_plugin_from_file(
             &wasm_path,
@@ -163,11 +141,22 @@ impl PluginHost {
     /// `std::thread` 不继承 runtime 上下文。并发度按 CPU 数与
     /// [`MAX_PARALLEL_INSTANTIATIONS`] 取小，避免编译峰值内存按插件数叠加。
     pub(crate) async fn instantiate_scanned_wasm_plugins(&self) {
+        self.instantiate_scanned_wasm_plugins_where(|_| true).await;
+    }
+
+    /// 启动扫描路径的实例化：只处理 `filter` 选中的记录
+    ///
+    /// 两段式启动用它在第二段只编译角色驱动层（L1/L2 服务），业务应用留给
+    /// [`Self::ensure_wasm_instance`] 按需加载。
+    pub(crate) async fn instantiate_scanned_wasm_plugins_where(
+        &self,
+        filter: impl Fn(&LoadedPlugin) -> bool,
+    ) {
         let candidates: Vec<LoadedPlugin> = {
             let plugins = self.plugins.read().await;
             plugins
                 .values()
-                .filter(|p| !p.manifest.rust_library.is_empty())
+                .filter(|p| !p.manifest.rust_library.is_empty() && filter(p))
                 .cloned()
                 .collect()
         };
@@ -219,6 +208,114 @@ impl PluginHost {
         }
     }
 
+    /// 扫描期部署完整性预检：只查 wasm 产物存在 / 不逃逸插件目录，**不编译**
+    ///
+    /// 与全量实例化的诊断口径一致（缺失 → Error 态入表，清单可见可诊断），
+    /// 但零编译成本——两段式启动不能为了发现「产物没打进来」去编译全部应用。
+    pub(crate) async fn validate_wasm_artifacts(&self) {
+        let mut plugins = self.plugins.write().await;
+        for loaded in plugins.values_mut() {
+            if loaded.manifest.rust_library.is_empty() {
+                continue;
+            }
+            if let Err(error) = Self::resolve_wasm_path(loaded) {
+                tracing::error!(
+                    plugin_id = %loaded.manifest.id,
+                    error = %error,
+                    "WASM module unavailable for plugin; plugin kept as Error state"
+                );
+                loaded.state = PluginState::Error { error };
+            }
+        }
+    }
+
+    /// 解析插件 wasm 产物路径并做目录逃逸校验（扫描实例化 / 按需加载共用）
+    ///
+    /// 双保险（第一道 = manifest 校验拒绝路径成分）：目录内符号链接仍可把
+    /// `{rustLibrary}.wasm` 指到目录外，而审批哈希只覆盖插件目录内容。
+    fn resolve_wasm_path(loaded: &LoadedPlugin) -> std::result::Result<PathBuf, String> {
+        let wasm_path = Path::new(&loaded.extension_path).join(format!(
+            "{}{}",
+            loaded.manifest.rust_library,
+            wasmnest_base::constants::WASM_FILE_EXT
+        ));
+        if !wasm_path.exists() {
+            return Err(format!("WASM module not found: {}", wasm_path.display()));
+        }
+        if !wasm_path_inside_plugin_dir(Path::new(&loaded.extension_path), &wasm_path) {
+            return Err(format!(
+                "WASM module escapes plugin dir: {}",
+                wasm_path.display()
+            ));
+        }
+        Ok(wasm_path)
+    }
+
+    /// 确保插件的 WASM 后端已编译并实例化（幂等，按插件去重）
+    ///
+    /// 两段式启动的按需入口：业务应用首次激活时才编译，避免启动期把用户
+    /// 不打开的应用全部现编。同一插件只编译一次（后台预载与首次激活撞车时
+    /// 由按插件门串行化）；不同插件各持一把门，点击的应用不必排在预载队列后。
+    ///
+    /// 编译在 `spawn_blocking`：组件编译是 CPU 密集段，不占 async worker。
+    pub async fn ensure_wasm_instance(&self, plugin_id: &str) -> crate::Result<()> {
+        let loaded = {
+            let plugins = self.plugins.read().await;
+            let Some(loaded) = plugins.get(plugin_id) else {
+                return Err(crate::AppError::Plugin(format!(
+                    "Plugin not found: {plugin_id}"
+                )));
+            };
+            if loaded.manifest.rust_library.is_empty() {
+                return Ok(());
+            }
+            loaded.clone()
+        };
+
+        if self.wasm_plugins.read().await.contains_key(plugin_id) {
+            return Ok(());
+        }
+
+        let gate = {
+            let mut locks = self.wasm_load_locks.lock().await;
+            locks
+                .entry(plugin_id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _gate = gate.lock().await;
+        // 二次检查：两个入口（后台预载 / 首次激活）撞同一插件时只编译一次
+        if self.wasm_plugins.read().await.contains_key(plugin_id) {
+            return Ok(());
+        }
+
+        let wasm_path = Self::resolve_wasm_path(&loaded).map_err(crate::AppError::Plugin)?;
+        let runtime = self.wasm_runtime.clone();
+        let ctx = self.wasm_host_ctx.clone();
+        let runtime_handle = tokio::runtime::Handle::current();
+        let id = plugin_id.to_string();
+        let preopen = loaded.manifest.wasi_preopen_dirs.clone();
+        let overrides = loaded.manifest.resource_overrides;
+        let instance = tokio::task::spawn_blocking(move || {
+            // 实例化路径可能 `tokio::spawn`（event-loop 属主任务）：blocking 线程
+            // 不继承调用方的 runtime 上下文，显式 enter（与扫描实例化同口径）。
+            let _runtime = runtime_handle.enter();
+            runtime.load_plugin_from_file(&wasm_path, &id, ctx, &preopen, overrides.as_ref())
+        })
+        .await
+        .map_err(|e| {
+            crate::AppError::Plugin(format!("WASM load task failed for '{plugin_id}': {e}"))
+        })??;
+
+        let entry = self.assemble_instance_entry(instance);
+        self.wasm_plugins
+            .write()
+            .await
+            .insert(plugin_id.to_string(), entry);
+        tracing::info!(plugin_id = %plugin_id, "WASM plugin loaded on demand");
+        Ok(())
+    }
+
     /// 重建 WASM 插件实例（load_plugin_from_file + 替换 map 条目）
     ///
     /// 激活路径：声明 WASI 预打开目录的插件首次授权后实例未覆盖新授权目录时
@@ -248,7 +345,7 @@ impl PluginHost {
             )));
         }
 
-        // 先停旧属主再动 map（I3③：旧实例的 store 丢弃后才做后续回收；
+        // 先停旧属主再动 map（旧实例的 store 丢弃后才做后续回收；
         // 禁止先替换 Arc——那会让旧属主与资源回收竞争）
         let old_entry = { self.wasm_plugins.read().await.get(plugin_id).cloned() };
         if let Some(old_entry) = old_entry {

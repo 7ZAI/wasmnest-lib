@@ -2,7 +2,7 @@
 //!
 //! **为什么自带错误类型**（与 `wasmnest-crypto-engine::error` 同判据）：本 crate 是
 //! 中性机制引擎，不含业务语义、不含平台判断，也不该为了拿一个错误信封把宿主框架
-//! （`server-base` 的 `AppError` 及其 tauri / rusqlite / sysinfo 传递面）钉进自己的
+//! （`wasmnest-base` 的 `AppError` 及其 tauri / rusqlite / sysinfo 传递面）钉进自己的
 //! 正常依赖树。语义变体按「调用方能据此行动的事」划分，不是按后端内部错误码划分。
 //!
 //! **消费方映射责任**：能力域层（`plugin_binding`）把本类型 `.to_string()` 成 WIT

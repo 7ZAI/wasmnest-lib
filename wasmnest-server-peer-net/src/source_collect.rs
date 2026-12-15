@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use wasmnest_server_base::error::{AppError, Result};
+use wasmnest_base::error::{AppError, Result};
 
 use crate::base::OutgoingFile;
 

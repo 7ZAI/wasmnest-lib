@@ -6,21 +6,23 @@
 //!
 //! **位置纪律（wasm_core 依赖单向化）**：原定义在
 //! `crate::manager::storage`，使 `security` / `host_api` 只为用它就
-//! 反向依赖 manager（见 `.scratch/2026-09-24-wasm-core-decouple/spec.md` C6）。
-//! 归位到本中立层后只依赖 `crate::db`（SQLite 引擎，同在宿主内——此前的 crate 化已撤销），可被 `manager` / `host_api` / `security` 任意引用，
+//! 反向依赖 manager（持久化面与任务编排面必须保持单向依赖）。
+//! 归位到本中立层后可被 `manager` / `host_api` / `security` 任意引用，
 //! 自身不依赖任何 wasm_core 兄弟模块。
+//!
+//! **T09起只持窄仓储**：KV 与授权账本都是宿主注入的
+//! `Arc<dyn …>`（`wasmnest_host_api_core::{kv,auth}`），本类型不再认识 SQLite，
+//! 也不再提供「传主库句柄」的构造。
 
-use crate::db::Database;
-use crate::error::DbResultExt;
-use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::Arc;
-// db 锁形态统一为 std Mutex（单形态）：方法体内锁获取后只有**同步**
-// rusqlite 操作、无跨锁 await（guard 非 Send，编译器强制），std 锁免
-// block_on 绕行（移动同步 host fn 直锁；桌面 async fn 内同步持锁同样安全）。
-// 与 auth_policy.rs / context.rs / sqlite_ports 同款裁决（锁收敛为同步锁 +
-// 短临界区）。
-use std::sync::Mutex;
+use wasmnest_host_api_core::auth::AuthLedger;
+use wasmnest_host_api_core::kv::PluginKvRepository;
+
+#[cfg(any(test, feature = "test-support"))]
+mod memory;
+#[cfg(any(test, feature = "test-support"))]
+pub use memory::{MemoryAuthLedger, MemoryKvRepository};
 
 /// 系统级 plugin_id，用于存储非插件私有的全局数据
 ///
@@ -32,41 +34,45 @@ pub(crate) use wasmnest_host_api_core::storage::SYSTEM_PLUGIN_ID;
 const ACTIVATION_STATE_KEY: &str = "activation_state";
 
 /// 插件存储管理器
+///
+/// **T05起 KV 面走窄仓储**：读写全部经
+/// [`PluginKvRepository`]（`Arc<dyn>`）；**T09起授权账本也由宿主
+/// 注入**。本类型只保留机制语义——系统空间 key、旧文件迁移编排、损坏值恢复、
+/// `AppError` 分类；不拼 SQL、不认识连接。
 pub struct PluginStorage {
-    db: Arc<Mutex<Database>>,
+    repo: Arc<dyn PluginKvRepository>,
+    auth: Arc<dyn AuthLedger>,
 }
 
 impl PluginStorage {
-    pub fn new(db: Arc<Mutex<Database>>) -> Self {
-        Self { db }
+    /// 以宿主装配好的两个窄仓储构造（双端宿主唯一入口）
+    ///
+    /// 两个端口**必须绑定同一份主库**（同一把锁）才能保持既有的跨面原子性：
+    /// KV 与授权记录共用主库，宿主用同一个 `Arc` 构造两个实现即可。
+    pub fn from_ports(repo: Arc<dyn PluginKvRepository>, auth: Arc<dyn AuthLedger>) -> Self {
+        Self { repo, auth }
     }
 
-    /// 测试构造（内存库 + 生产 schema 初始化）——跨模块测试共用夹具
-    /// （迁移自宿主 plugin/storage.rs 同名函数；底库 = crate Database）。
-    /// 可见性 = crate 测试 + 宿主 test-support feature（下游 dev-dependencies）。
-    /// 常编译（单形态）：共享测试夹具——`bare-host` / `common-host` 形态
-    /// feature 已于 2026-10-13 收口退休，本夹具双端共用，不再有任何门控。
+    /// 测试构造（内存 KV + 内存授权账本）——跨模块测试共用夹具
+    ///
+    /// 不再开真实 SQLite：核心测试面与移动宿主 `test-support` 消费面
+    /// 都不再需要 SQLite 驱动。需要真实 SQL 语义的用例随实现住
+    /// `wasmnest-host-sqlite`，不在这里复制。
+    #[cfg(any(test, feature = "test-support"))]
     pub fn test_storage() -> Arc<PluginStorage> {
-        let db = Arc::new(Mutex::new({
-            let db = Database::new(std::path::Path::new(":memory:")).expect("open in-memory db");
-            db.init_schema().expect("init schema");
-            db
-        }));
-        Arc::new(PluginStorage::new(db))
+        Arc::new(PluginStorage::from_ports(
+            Arc::new(MemoryKvRepository::default()),
+            Arc::new(MemoryAuthLedger::default()),
+        ))
     }
 
-    /// 共享底层数据库句柄（只给需要**直接查宿主主库表**的宿主组件用）
+    /// 授权账本句柄（与 KV 仓储同一把库锁；安全模块与宿主命令桥用它构造
+    /// [`crate::security::auth_policy::AuthPolicyStore`]）
     ///
-    /// 当前唯一消费者是授权策略与授权记录真源（`security::auth_policy`，表
-    /// `plugin_auth_policies` / `plugin_auth_records` 不在 `plugin_storage` 里）：
-    /// 它由 `FsAuthChecker` 从本模块取得句柄构造，避免 `WasmRuntime` 再多传一路 db。
-    /// 插件可见面仍只有 `get` / `set` / `delete`——本访问器不进任何原语。
-    ///
-    /// `pub(crate)`（R-10）：全量 `Arc<Mutex<Database>>` 句柄暴露给任意持有者
-    /// 会绕过窄存储隔离直读宿主每张表；本句柄只应在 crate 内（安全/能力模块）
-    /// 出现，外部（SDK / 其它 crate）不得触达。
-    pub(crate) fn db(&self) -> Arc<Mutex<Database>> {
-        self.db.clone()
+    /// 不再暴露 `Arc<Mutex<Database>>`：授权真源只经窄端口读写信道。
+    /// 宿主面授权管理命令经本入口取账本，不直接持主库连接。
+    pub fn auth_ledger(&self) -> Arc<dyn AuthLedger> {
+        self.auth.clone()
     }
 
     /// 获取插件存储值
@@ -75,26 +81,13 @@ impl PluginStorage {
         plugin_id: &str,
         key: &str,
     ) -> crate::Result<Option<serde_json::Value>> {
-        let db = self
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let conn = db.conn();
-        let mut stmt = conn
-            .prepare("SELECT value FROM plugin_storage WHERE plugin_id = ?1 AND key = ?2")
-            .db()?;
-
-        let result = stmt.query_row(rusqlite::params![plugin_id, key], |row| {
-            row.get::<_, String>(0)
-        });
-
-        match result {
-            Ok(json_str) => {
-                let value: serde_json::Value = serde_json::from_str(&json_str)?;
-                Ok(Some(value))
-            }
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(crate::AppError::Database(e.to_string())),
+        let raw = self
+            .repo
+            .get_json(plugin_id, key)
+            .map_err(crate::AppError::Database)?;
+        match raw {
+            Some(json_str) => Ok(Some(serde_json::from_str(&json_str)?)),
+            None => Ok(None),
         }
     }
 
@@ -105,81 +98,83 @@ impl PluginStorage {
         key: &str,
         value: serde_json::Value,
     ) -> crate::Result<()> {
-        let db = self
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 序列化在核心侧完成：`AppError::Serialization` 的分类不外溢到实现
         let json_str = serde_json::to_string(&value)?;
-        let now = Utc::now().to_rfc3339();
-
-        db.conn()
-            .execute(
-                "INSERT INTO plugin_storage (plugin_id, key, value, updated_at) \
-             VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT(plugin_id, key) DO UPDATE SET value = ?3, updated_at = ?4",
-                rusqlite::params![plugin_id, key, json_str, now],
-            )
-            .db()?;
-
-        Ok(())
+        self.repo
+            .set_json(plugin_id, key, &json_str)
+            .map_err(crate::AppError::Database)
     }
 
     /// 删除插件存储值
     pub async fn delete(&self, plugin_id: &str, key: &str) -> crate::Result<()> {
-        let db = self
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.conn()
-            .execute(
-                "DELETE FROM plugin_storage WHERE plugin_id = ?1 AND key = ?2",
-                rusqlite::params![plugin_id, key],
-            )
-            .db()?;
-        Ok(())
+        self.repo
+            .delete(plugin_id, key)
+            .map_err(crate::AppError::Database)
     }
 
-    /// 原子读-改-写（同一 DB 锁内完成 get → f → set，跨调用窗口串行化同 key 并发修改）
+    /// 原子读-改-写（实现内同一把锁完成 get → f → set，跨调用窗口串行化同 key 并发修改）
     ///
     /// 现有 `get` / `set` 各自独立加锁，读-改-写跨锁：并发写同一 key 时后提交覆盖
     /// 先提交（lost update）。本原语把整段读写放进一次锁持有，读到的必是最近提交值、
     /// 写出的必落在下一个读者之前——比如审批记录的 approve/revoke
     /// （`security::approval`）两个实例并发时不再互相覆盖。
     ///
-    /// `f` 返回写入的 value（始终 upsert）；实现内直接读写 conn，**不得**再调
-    /// `get` / `set` / `delete`（它们会再抢同一把锁 → 自死锁）。
+    /// `f` 返回写入的 value（始终 upsert）；端口保证**恰好调用一次**、返回 `Err`
+    /// 时不写。`f` 内**不得**再调 `get` / `set` / `delete`（会再抢同一把锁 → 自死锁）。
     pub async fn update<F>(&self, plugin_id: &str, key: &str, f: F) -> crate::Result<()>
     where
         F: FnOnce(Option<serde_json::Value>) -> crate::Result<serde_json::Value>,
     {
-        let db = self
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let conn = db.conn();
-        let previous = {
-            let mut stmt = conn
-                .prepare("SELECT value FROM plugin_storage WHERE plugin_id = ?1 AND key = ?2")
-                .db()?;
-            match stmt.query_row(rusqlite::params![plugin_id, key], |row| {
-                row.get::<_, String>(0)
-            }) {
-                Ok(json_str) => Some(serde_json::from_str::<serde_json::Value>(&json_str)?),
-                Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(crate::AppError::Database(e.to_string())),
+        // 公开 `FnOnce` → 端口 `FnMut` 的一次性适配。**错误必须原样带回**：
+        // 端口只有 `String`，故用侧信道保留调用方 `AppError` 与 `serde_json::Error`
+        // 的原对象，分类与文案与迁移前逐字一致（不能把 `Auth` 错报成 `Database`）。
+        let mut once = Some(f);
+        let mut caller_err: Option<crate::AppError> = None;
+        let mut serde_err: Option<serde_json::Error> = None;
+        let mut adapter = |previous: Option<String>| -> Result<String, String> {
+            let f = once.take().ok_or_else(|| "__double_call__".to_string())?;
+            let previous = match previous {
+                Some(json_str) => match serde_json::from_str::<serde_json::Value>(&json_str) {
+                    Ok(value) => Some(value),
+                    Err(e) => {
+                        serde_err = Some(e);
+                        return Err("__serde__".to_string());
+                    }
+                },
+                None => None,
+            };
+            let next = match f(previous) {
+                Ok(value) => value,
+                Err(e) => {
+                    caller_err = Some(e);
+                    return Err("__caller__".to_string());
+                }
+            };
+            match serde_json::to_string(&next) {
+                Ok(json_str) => Ok(json_str),
+                Err(e) => {
+                    serde_err = Some(e);
+                    Err("__serde__".to_string())
+                }
             }
         };
-        let next = f(previous)?;
-        let json_str = serde_json::to_string(&next)?;
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO plugin_storage (plugin_id, key, value, updated_at) \
-             VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT(plugin_id, key) DO UPDATE SET value = ?3, updated_at = ?4",
-            rusqlite::params![plugin_id, key, json_str, now],
-        )
-        .db()?;
-        Ok(())
+        match self.repo.update_json_once(plugin_id, key, &mut adapter) {
+            Ok(()) => Ok(()),
+            Err(marker) => match marker.as_str() {
+                "__caller__" => Err(caller_err.unwrap_or_else(|| {
+                    crate::AppError::Internal("kv update: caller error was lost".to_string())
+                })),
+                "__serde__" => Err(serde_err
+                    .map(crate::AppError::Serialization)
+                    .unwrap_or_else(|| {
+                        crate::AppError::Internal("kv update: serde error was lost".to_string())
+                    })),
+                "__double_call__" => Err(crate::AppError::Internal(
+                    "kv update callback invoked more than once".to_string(),
+                )),
+                other => Err(crate::AppError::Database(other.to_string())),
+            },
+        }
     }
 
     /// 插件是否还有任何存储行（重装前置：判断是否存在可恢复的旧 KV）
@@ -187,33 +182,16 @@ impl PluginStorage {
     /// 只读判定，与 [`Self::clear_all`] 同一张表：keep_data 卸载后主库 KV 行仍在，
     /// 重装时由壳层据此提示「是否恢复旧应用数据」。
     pub async fn has_any(&self, plugin_id: &str) -> crate::Result<bool> {
-        let db = self
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stmt = db
-            .conn()
-            .prepare("SELECT EXISTS(SELECT 1 FROM plugin_storage WHERE plugin_id = ?1)")
-            .db()?;
-        let exists: i64 = stmt
-            .query_row(rusqlite::params![plugin_id], |row| row.get(0))
-            .db()?;
-        Ok(exists != 0)
+        self.repo
+            .has_any(plugin_id)
+            .map_err(crate::AppError::Database)
     }
 
     /// 清空插件所有存储（插件卸载时使用）
     pub async fn clear_all(&self, plugin_id: &str) -> crate::Result<()> {
-        let db = self
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.conn()
-            .execute(
-                "DELETE FROM plugin_storage WHERE plugin_id = ?1",
-                rusqlite::params![plugin_id],
-            )
-            .db()?;
-        Ok(())
+        self.repo
+            .clear_all(plugin_id)
+            .map_err(crate::AppError::Database)
     }
 
     // ==================== System-level: Activation State ====================
@@ -232,9 +210,9 @@ impl PluginStorage {
 
     /// 加载插件激活状态映射
     ///
-    /// 首次启动或数据损坏时返回空 HashMap，**并真正清掉坏行**（R-06）——
+    /// 首次启动或数据损坏时返回空 HashMap，**并真正清掉坏行**——
     /// 旧实现损坏时返回 Err 且不重整：损坏行每次启动都失败，激活状态从此
-    /// 永不恢复（与 approval S-10 同一 fail-visible 反面教材）。复位后下次
+    /// 永不恢复（与 approval 同一 fail-visible 反面教材）。复位后下次
     /// 启动从干净状态继续。
     pub async fn load_activated_plugins(&self) -> crate::Result<HashMap<String, bool>> {
         match self.get(SYSTEM_PLUGIN_ID, ACTIVATION_STATE_KEY).await? {
@@ -253,12 +231,12 @@ impl PluginStorage {
             None => Ok(HashMap::new()),
         }
     }
-    // ==================== 旧 JSON 文件存储迁移（移动装配面，fork 迁入，批次 03） ====================
+    // ==================== 旧 JSON 文件存储迁移（移动装配面，fork 迁入） ====================
     //
     // 常编译（单形态）：移动宿主 lib.rs 启动迁移仍在消费（旧 JSON 文件存储
-    // 存量数据 → 主库）；桌面宿主永不调用。绑定归位（T-05）时随移动宿主收口或退役。
+    // 存量数据 → 主库）；桌面宿主永不调用。绑定归位时随移动宿主收口或退役。
 
-    /// 旧版 JSON 文件存储 → 主库一次性迁移（批次 2b 自宿主 plugin/storage.rs 迁入；
+    /// 旧版 JSON 文件存储 → 主库一次性迁移（自宿主 plugin/storage.rs 迁入；
     /// 旧 `app_data_dir/plugins/{plugin_id}.json` 导入 `plugin_storage` 表后删除，
     /// 旧读路径删除 = fail-visible 三形态①）
     ///
@@ -268,14 +246,10 @@ impl PluginStorage {
     /// - 只挑 `.json` 后缀（插件私有库 `plugins/<sanitized_id>.db` 不碰）；
     /// - 任一文件解析失败仅记日志跳过（best-effort，与 peer_migration 同款口径）。
     pub fn migrate_file_store_to_db(&self, app_data_dir: &std::path::Path) -> crate::Result<()> {
-        let plugins_dir = app_data_dir.join(crate::system::constants::PLUGIN_STORAGE_DIR);
+        let plugins_dir = app_data_dir.join(wasmnest_base::constants::PLUGIN_STORAGE_DIR);
         if !plugins_dir.exists() {
             return Ok(());
         }
-        let db = self
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entries = match std::fs::read_dir(&plugins_dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -314,16 +288,12 @@ impl PluginStorage {
             if map.is_empty() {
                 continue;
             }
-            let now = chrono::Utc::now().to_rfc3339();
             for (key, value) in &map {
                 let json_str = serde_json::to_string(value)?;
-                db.conn()
-                    .execute(
-                        "INSERT OR IGNORE INTO plugin_storage (plugin_id, key, value, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                        rusqlite::params![plugin_id, key, json_str, now],
-                    )
-                    .db()?;
+                // insert-if-absent：DB 已有值优先，重复执行无副作用（端口契约）
+                self.repo
+                    .insert_json_if_absent(&plugin_id, key, &json_str)
+                    .map_err(crate::AppError::Database)?;
             }
             // 全部成功导入后才删除旧文件（旧读路径彻底移除，fail-visible ①）
             if let Err(e) = std::fs::remove_file(&path) {
@@ -336,91 +306,5 @@ impl PluginStorage {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    async fn test_db() -> Arc<Mutex<Database>> {
-        let db = Database::new(&std::path::Path::new(":memory:")).unwrap();
-        db.init_schema().unwrap();
-        Arc::new(Mutex::new(db))
-    }
-
-    #[tokio::test]
-    async fn test_storage_get_set_delete() {
-        let db = test_db().await;
-        let storage = PluginStorage::new(db);
-
-        assert!(storage.get("plugin-1", "key1").await.unwrap().is_none());
-
-        storage
-            .set("plugin-1", "key1", serde_json::json!("hello"))
-            .await
-            .unwrap();
-        let val = storage.get("plugin-1", "key1").await.unwrap();
-        assert_eq!(val, Some(serde_json::json!("hello")));
-
-        storage
-            .set("plugin-1", "key1", serde_json::json!("world"))
-            .await
-            .unwrap();
-        let val = storage.get("plugin-1", "key1").await.unwrap();
-        assert_eq!(val, Some(serde_json::json!("world")));
-
-        storage.delete("plugin-1", "key1").await.unwrap();
-        assert!(storage.get("plugin-1", "key1").await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn test_storage_has_any_tracks_retained_kv() {
-        let db = test_db().await;
-        let storage = PluginStorage::new(db);
-
-        assert!(
-            !storage.has_any("plugin-1").await.unwrap(),
-            "空表 = 无旧数据"
-        );
-        storage
-            .set("plugin-1", "key1", serde_json::json!("v"))
-            .await
-            .unwrap();
-        assert!(storage.has_any("plugin-1").await.unwrap());
-        assert!(
-            !storage.has_any("plugin-2").await.unwrap(),
-            "判据必须按插件隔离"
-        );
-
-        storage.clear_all("plugin-1").await.unwrap();
-        assert!(!storage.has_any("plugin-1").await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn test_storage_isolation() {
-        let db = test_db().await;
-        let storage = PluginStorage::new(db);
-
-        storage
-            .set("plugin-a", "key1", serde_json::json!("a"))
-            .await
-            .unwrap();
-        storage
-            .set("plugin-b", "key1", serde_json::json!("b"))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            storage.get("plugin-a", "key1").await.unwrap(),
-            Some(serde_json::json!("a"))
-        );
-        assert_eq!(
-            storage.get("plugin-b", "key1").await.unwrap(),
-            Some(serde_json::json!("b"))
-        );
-
-        storage.clear_all("plugin-a").await.unwrap();
-        assert!(storage.get("plugin-a", "key1").await.unwrap().is_none());
-        assert_eq!(
-            storage.get("plugin-b", "key1").await.unwrap(),
-            Some(serde_json::json!("b"))
-        );
-    }
-}
+#[path = "tests/storage/tests.rs"]
+mod tests;

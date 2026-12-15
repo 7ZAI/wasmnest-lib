@@ -1,6 +1,6 @@
 //! 宿主事件 topic 词汇（pty / ws 域事件常量与订阅 topic 构建器）
 //!
-//! 批 2 自桌面 SDK 收口上提（平台仓 issue #36）：事件名与 topic 形态是
+//! 自桌面 SDK 收口上提：事件名与 topic 形态是
 //! 宿主→插件的总线 wire 契约，真源归机制层；SDK 侧同名拷贝是 guest 编译期
 //! 消费面（guest 据此在 `activate` 期 `bus_subscribe`），一致性由跨端漂移锁断言。
 //!
@@ -39,28 +39,5 @@ pub fn ws_event_topic(event: &str, plugin_id: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use wasmnest_host_api_core::bus::topic_owner;
-
-    #[test]
-    fn pty_topic_is_owner_private() {
-        assert_eq!(pty_event_topic(PTY_EXIT, "com.x"), "com.x::pty:exit");
-        assert_eq!(
-            topic_owner(&pty_event_topic(PTY_OUTPUT, "com.x")),
-            Some("com.x")
-        );
-    }
-
-    #[test]
-    fn ws_topic_is_owner_private() {
-        assert_eq!(
-            ws_event_topic(WS_CLIENT_CONNECT, "com.y"),
-            "com.y::ws:client-connect"
-        );
-        assert_eq!(
-            topic_owner(&ws_event_topic(WS_CLOSE, "com.y")),
-            Some("com.y")
-        );
-    }
-}
+#[path = "../tests/host_api/topics/tests.rs"]
+mod tests;

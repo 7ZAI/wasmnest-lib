@@ -68,6 +68,7 @@
 //! 只有 `content://` 开这道分支：`file://` / `http://` 等其它 scheme 仍按普通路径
 //! 走进规范化（并失败），不得借它绕开路径授权。
 
+use crate::host_api::ports::PromptSink;
 use crate::security::auth_policy::{
     AuthPolicyStore, AuthRecordSource, AuthResource, AuthStrategy, GrantOutcome, AUTH_EFFECT_ALLOW,
     AUTH_EFFECT_DENY,
@@ -77,7 +78,6 @@ use crate::storage::PluginStorage;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::Emitter;
 use tokio::sync::{oneshot, Mutex};
 
 /// 弹窗授权请求的等待上限（无应答即拒——fail-safe 默认）
@@ -86,9 +86,9 @@ use tokio::sync::{oneshot, Mutex};
 /// 否则「超时不落账」这条契约要等 30 秒才验得到。
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 命中的授权层（日志与拒绝文案用它说明判据来源）
+/// 命中的授权层（判定链按层区分来源）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FsGrantLayer {
+pub(crate) enum FsGrantLayer {
     /// 第一方集成目录预授权（按插件 id 归属）
     FirstPartyDir,
     /// 「始终允许」档的免询问放行（记录已按 `source='always_allow'` 落账）
@@ -99,20 +99,9 @@ pub enum FsGrantLayer {
     LegacyGrant,
 }
 
-impl FsGrantLayer {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::FirstPartyDir => "first-party-dir",
-            Self::AlwaysAllow => "always-allow",
-            Self::RecordGrant => "record-grant",
-            Self::LegacyGrant => "legacy-grant",
-        }
-    }
-}
-
 /// 第一方免弹窗目录的形态
 ///
-/// **纯净性收口（P0-2）**：本类型是判定语义（机制）留在本 crate；
+/// **纯净性收口**：本类型是判定语义（机制）留在本 crate；
 /// **产品清单不在本 crate**——`FIRST_PARTY_TRUSTED_DIRS` 常量已删除，清单由
 /// 宿主 lib 装配时经 `FsAuthChecker::new` 注入（`Vec<(&'static str, Vec<TrustedDir>)>`），
 /// 空表 = 无免弹窗项（无头 / 测试 / 未装配宿主语义逐字不变）。
@@ -211,7 +200,7 @@ impl FsOps {
     }
 
     /// 落库形态（`plugin_auth_records.ops` 的 JSON 数组元素，顺序固定 read → write）
-    pub fn to_wire(self) -> Vec<String> {
+    pub(crate) fn to_wire(self) -> Vec<String> {
         let mut out = Vec::new();
         if self.contains(FsOp::Read) {
             out.push(FsOp::Read.as_str().to_string());
@@ -238,7 +227,7 @@ impl FsOps {
     }
 
     /// 日志 / 弹窗 payload 用的展示值：`read` / `write` / `read+write`
-    pub fn as_wire_str(self) -> &'static str {
+    pub(crate) fn as_wire_str(self) -> &'static str {
         match self.0 {
             0b01 => "read",
             0b10 => "write",
@@ -256,7 +245,7 @@ impl FsOps {
 ///   的 `pick-*`）——用户表达的是「这个目录里的东西可以用」；若只落账到单个文件，
 ///   同目录下换个文件再选就会重新弹框（一次选 N 个文件 → N 次弹窗）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrantScope {
+pub(crate) enum GrantScope {
     /// 精确：目录 → 目录本身；文件 → 文件本身（`save_granted_path` 的既有规则）
     Exact,
     /// 目录：目录 → 自身；文件 → 所在父目录
@@ -274,7 +263,7 @@ impl GrantScope {
 
 /// 弹窗请求的来源（弹窗文案用它说清「谁在要这个目录」）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthOrigin {
+pub(crate) enum AuthOrigin {
     /// 插件直接请求文件访问（既有全部调用方）
     Fs,
     /// 用户刚在**系统文件选择器**里选中这些路径（`host-platform.pick-*`）
@@ -331,7 +320,7 @@ impl FsDecision {
     }
 
     /// 本次是否放行（落账细节在 [`FsAuthChecker::respond`]，与放行方向无关）
-    pub const fn is_allow(self) -> bool {
+    pub(crate) const fn is_allow(self) -> bool {
         matches!(self, Self::AllowOnce | Self::AllowRemember)
     }
 }
@@ -342,7 +331,8 @@ impl FsDecision {
 /// `AppHandle`，而「弹窗按弹出时档位渲染 / 应答落账 / 超时不落账」这些契约必须
 /// 在**真实判定链**上验证（只测纯函数的教训：落账粒度一类的契约必须在同一条链上验）。
 /// `None` = 无头上下文 ⇒ 询问层不可用 ⇒ 拒绝。
-pub type PromptEmitter = Arc<dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub(crate) type PromptEmitter =
+    Arc<dyn Fn(&str, serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 /// 待处理的授权请求
 struct PendingRequest {
@@ -428,13 +418,12 @@ impl FsAuthChecker {
     /// lib 装配时注入**（`src-tauri/src/first_party_dirs.rs`）；传空表 = 无免弹窗项。
     pub fn new(
         storage: Arc<PluginStorage>,
-        app_handle: Option<Arc<tauri::AppHandle>>,
+        prompts: Option<Arc<dyn PromptSink>>,
         first_party_dirs: Vec<(&'static str, Vec<TrustedDir>)>,
     ) -> Self {
-        let emit = app_handle.map(|handle| {
-            let handle = handle.clone();
+        let emit = prompts.map(|sink| {
             Arc::new(move |event: &str, payload: serde_json::Value| {
-                handle.emit(event, payload).map_err(|e| e.to_string())
+                sink.emit_prompt(event, payload)
             }) as PromptEmitter
         });
         Self::assemble(storage, emit, first_party_dirs)
@@ -445,7 +434,7 @@ impl FsAuthChecker {
         emit: Option<PromptEmitter>,
         first_party_dirs: Vec<(&'static str, Vec<TrustedDir>)>,
     ) -> Self {
-        let auth_records = AuthPolicyStore::new(storage.db());
+        let auth_records = AuthPolicyStore::with_ledger(storage.auth_ledger());
         Self {
             storage,
             auth_records,
@@ -601,7 +590,7 @@ impl FsAuthChecker {
             // 硬闸门（deny 记录 / 路径规范化 / manifest 声明 / 配额）全在本步之前或
             // 之外，档位管不着。
             Tier::AutoAllow => {
-                // 审计义务随档位携带（S-11）：类型上防止「match 后什么都不做」——
+                // 审计义务随档位携带：类型上防止「match 后什么都不做」——
                 // 删除落账会让本断言（debug 测试构建）与行为测试同时转红
                 debug_assert!(
                     step.must_land_auto_allow(),
@@ -837,7 +826,7 @@ impl FsAuthChecker {
         }
     }
 
-    /// 随包服务型插件的**免询问放行**（issue #6 D4）
+    /// 随包服务型插件的**免询问放行**
     ///
     /// 判据不在这里：调用方（`PluginHost::preauthorize_plugin`）先按「来源非
     /// `UserInstalled` **且** manifest 角色驱动（L1/L2）」裁定，本方法只做
@@ -1395,7 +1384,7 @@ impl FsAuthChecker {
 
     /// 规范化路径（解析 `.` / `..` / 符号链接，绝对化）
     ///
-    /// **禁止「路径不存在就原样返回」的兜底**（2026-11-02 安全审查 #40 / P0-1）：
+    /// **禁止「路径不存在就原样返回」的兜底**（2026-11-02 安全审查）：
     /// 未解析的 `..` 只是普通组件，组件级前缀匹配（`strip_prefix`）照样命中，
     /// 于是 `<授权目录>/x/../../outside` 被判成「在授权目录内」，而落盘时 OS 解析
     /// `..` 真的写到授权目录外——一个 `fs:write` 授权即可覆写任意文件（含 `~/.bashrc`
@@ -1460,9 +1449,9 @@ impl FsAuthChecker {
     /// 供**真实 IO** 复用的规范化入口（授权判定与落盘必须用同一份已解析路径）
     ///
     /// 「校验一份、落盘另一份」本身就是洞的温床：只要两侧对 `..` / 符号链接的解释
-    /// 有任何一处不同，校验通过的路径就会写去别处（2026-11-02 审查 #40 修复建议 2）。
+    /// 有任何一处不同，校验通过的路径就会写去别处（2026-11-02 审查修复建议 2）。
     /// `host_api::fs` 的读 / 写 / 复制 / 删除都在授权后按本函数的返回值落盘。
-    pub fn resolve_for_io(path: &str) -> Option<PathBuf> {
+    pub(crate) fn resolve_for_io(path: &str) -> Option<PathBuf> {
         Self::canonicalize_path(path)
     }
 }
@@ -1488,14 +1477,14 @@ impl FsAuthChecker {
 ///   `ContentResolver` 报错，不在这里二次猜测。
 /// - 仅 `content://` 开这一道：`file://` / `http://` / `data:` 等其它 scheme 仍按
 ///   普通路径走进规范化（并失败），不得借这条分支绕开路径授权。
-pub fn is_content_uri(path: &str) -> bool {
+pub(crate) fn is_content_uri(path: &str) -> bool {
     path.starts_with("content://")
 }
 
 /// 授权判定 / 落账用的目标键：内容 URI 原样保留，其余走真实路径规范化
 ///
 /// 两者不能混用：内容 URI 交给 `canonicalize_path` 恒失败，而路径若跳过规范化
-/// 就会丢掉 `..` / 符号链接解析（2026-11-02 审查 #40 的洞）。唯一的分派点在此，
+/// 就会丢掉 `..` / 符号链接解析（2026-11-02 审查的洞）。唯一的分派点在此，
 /// 判定侧（[`FsAuthChecker::check`] 等）与落账侧（`grant_target`）都经它取键。
 fn authorization_key(path: &str) -> Option<PathBuf> {
     if is_content_uri(path) {
@@ -1543,7 +1532,7 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 /// `home = None` 时 `Home` 形态**不放开**（只剩段名形态可用）：取不到家目录就把
 /// `~/.agents` 这类清单退化成「任意位置的 `.agents` 段」是反向的降级。
 ///
-/// **纯净性收口（P0-2）**：清单改为参数注入（[`FsAuthChecker::new`] 第 3 参），
+/// **纯净性收口**：清单改为参数注入（[`FsAuthChecker::new`] 第 3 参），
 /// 判定逻辑（机制）留本 crate 不变；空表 = 恒不命中。
 fn first_party_dir_matches_with_home(
     table: &[(&'static str, Vec<TrustedDir>)],
@@ -1576,6 +1565,7 @@ fn path_has_named_segment(canonical: &Path, seg: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/security/fs_auth/tests.rs"]
 mod tests;
 
 // ==================== FsAuthGate 端口实现（常编译） ====================
@@ -1588,7 +1578,7 @@ mod tests;
 // `Arc<dyn FsAuthGate>`（超集，见 `host_api/context.rs` 字段注释），桌面形态把
 // 具体 `FsAuthChecker` 注入为 trait 对象——本 impl 不常编译则桌面 lib 编译红。
 // 移动宿主在 `移动宿主` 侧实现同一 trait（其 SAF URI / 白名单管理语义
-// 与桌面实现不同，B5 裁决保持注入式超集，不迁移）。
+// 与桌面实现不同，裁决保持注入式超集，不迁移）。
 
 #[async_trait::async_trait]
 impl crate::host_api::ports::FsAuthGate for FsAuthChecker {

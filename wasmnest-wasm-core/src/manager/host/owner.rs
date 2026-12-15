@@ -1,4 +1,4 @@
-//! 插件实例属主任务（事件循环属主，P1）
+//! 插件实例属主任务（事件循环属主模型）
 //!
 //! ## 为什么需要它
 //!
@@ -14,24 +14,24 @@
 //!
 //! ## 不变式（每条都有测试或结构锁）
 //!
-//! - **I1** 同一实例至多一个属主：`LoadedWasmPlugin`（Store + Instance）整块移入属主
+//! - **唯一属主**：同一实例至多一个属主，`LoadedWasmPlugin`（Store + Instance）整块移入属主
 //!   任务，宿主侧不存在第二个 Store 入口（装配表只暴露 [`OwnerHandle`]）。
-//! - **I2** 任何单次 guest 调用**不阻塞属主循环**：start 同步返回，慢调用挂起为 task。
+//! - **调用不阻塞属主**：任何单次 guest 调用**不阻塞属主循环**——start 同步返回，慢调用挂起为 task。
 //!   ⚠ 同实例后续调用会被 wasmtime 的实例级 `do_not_enter` 推迟（官方
 //!   产物同样如此，推迟非死锁）⇒ 本模块只承诺「属主不占死、请求不丢、有界失败」，
 //!   **不承诺「同实例并发执行」**。
-//! - **I3** trap / panic = 整实例不可用（与 `mutex` 模型逐字等价：task trap 同样污染
+//! - **失败即整实例不可用**：trap / panic = 整实例不可用（与 `mutex` 模型逐字等价：task trap 同样污染
 //!   store）；发生时在等请求**逐条显式失败**（不排队、不静默重试），实例级收敛交给
 //!   [`OwnerFailureSink`]（通知前端 + 限频调度重载）。
-//! - **I4** 启动顺序 = 入队顺序：`select! { biased; }` + **单点 start**（只在收消息
+//! - **启动顺序 = 入队顺序**：`select! { biased; }` + **单点 start**（只在收消息
 //!   分支里 start），天然满足。
-//! - **I6** 生命周期：属主任务随 [`OwnerHandle`] 结束；`stop()` 等属主退出
+//! - **生命周期**：属主任务随 [`OwnerHandle`] 结束；`stop()` 等属主退出
 //!   （store 随任务结束 drop）后才返回。
 //!
-//! ## 已知边界（不在 P1 解决）
+//! ## 已知边界（本模块不解决）
 //!
-//! 嵌套等待（能力转发 / 互调：guest 栈内同步等另一实例）在 P1 仍占住**调用方属主**，
-//! 与 `mutex` 模型逐字等价；P1 只加超时兜底（见 `manager/capability.rs`）。
+//! 嵌套等待（能力转发 / 互调：guest 栈内同步等另一实例）仍占住**调用方属主**，
+//! 与 `mutex` 模型逐字等价；本模块只加超时兜底（见 `manager/capability.rs`）。
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -46,8 +46,8 @@ use tokio::sync::{mpsc, oneshot};
 use wasmtime::component::{Accessor, ComponentNamedList, Instance, Lift, Lower};
 
 use super::LoadedWasmPlugin;
-use crate::manager::runtime::{OptionalExports, WasmPluginState};
 use crate::monitor::{CallTimer, LifecycleEvent, PluginMetrics};
+use crate::runtime::{OptionalExports, WasmPluginState};
 use crate::AppError;
 
 // ==================== 导出名（ItemName 路径语法） ====================
@@ -305,7 +305,7 @@ impl OpKind {
     /// 覆盖面与 mutex 模型的宿主侧调用面一致：命令面与事件 / WS 投递
     /// （这些调用点都走宿主统一恢复）。生命周期导出与能力转发的失败各自由
     /// 调用方处理（`mark_error` / Degraded / 能力回落宿主原语），在此重复
-    /// 通知与重载调度会改变既有语义（I5）
+    /// 通知与重载调度会改变既有语义（破坏与 `mutex` 模型的逐字等价）
     pub(crate) fn recovers_after_failure(self) -> bool {
         matches!(
             self,
@@ -321,7 +321,7 @@ impl OpKind {
     }
 }
 
-// ==================== mutex 模型的 op 分派（I5 by construction） ====================
+// ======== mutex 模型的 op 分派（返回值与错误串逐字等价靠结构保证） ========
 
 /// 把 [`GuestOp`] 分派到 `LoadedWasmPlugin` 的既有导出方法（`mutex` 模型分支）
 ///
@@ -567,17 +567,17 @@ pub(crate) struct OwnerStats {
     started: AtomicU64,
     /// 已结算数（含 trap / 失败）
     settled: AtomicU64,
-    /// 请求方放弃等待（应答通道已关闭）而丢弃返回值的次数（I3④：任务不取消）
+    /// 请求方放弃等待（应答通道已关闭）而丢弃返回值的次数（任务不取消，仍跑完）
     detached: AtomicU64,
     /// 队列满拒绝次数（有界失败，fail-visible）
     queue_full: AtomicU64,
     /// 当前在飞 task 数
     in_flight: AtomicU64,
-    /// 属主退出时被放弃的在等请求数（I3② 的观测量）
+    /// 属主退出时被放弃的在等请求数（实例级失败 / 停属主时的观测量）
     abandoned: AtomicU64,
     /// trap 次数（实例级失败）
     traps: AtomicU64,
-    /// 属主未在宽限内退出、被 abort 兜底的次数（I6 观测量）
+    /// 属主未在宽限内退出、被 abort 兜底的次数（生命周期兜底观测量）
     forced_abort: AtomicU64,
     /// 自增请求 id（在等请求表的键）
     next_id: AtomicU64,
@@ -760,7 +760,7 @@ impl OwnerHandle {
 
     /// 停止属主：发停止信号 → 等属主退出（store 已 drop）→ 超时 abort 兜底
     ///
-    /// I3③/I6：调用方拿到返回值即代表**该实例的 Store 已不可达**，此后做资源回收
+    /// 调用方拿到返回值即代表**该实例的 Store 已不可达**（store 随属主退出 drop）：
     /// （pty/ws/http/mdns/task purge）不会与在飞 guest task 竞争。
     pub(crate) async fn stop(&self) -> ShutdownReport {
         // 通道关闭 = 属主已死，无需再发信号
@@ -834,7 +834,7 @@ pub(crate) fn spawn_owner(
     let task_stats = stats.clone();
     let task_alive = alive.clone();
     let task_plugin_id = plugin_id.clone();
-    let join = crate::system::error_boundary::spawn_with_error_boundary(
+    let join = wasmnest_base::error_boundary::spawn_with_error_boundary(
         "plugin_instance_owner",
         async move {
             // panic 兜底：宿主函数 panic 会穿透 wasmtime 调用栈（mutex 模型靠
@@ -852,7 +852,7 @@ pub(crate) fn spawn_owner(
                     sink.on_owner_failed(&task_plugin_id, kind, &detail).await;
                 }
                 Err(panic) => {
-                    let msg = crate::manager::runtime::panic_payload_to_string(&panic);
+                    let msg = crate::runtime::panic_payload_to_string(&panic);
                     tracing::error!(
                         plugin_id = %task_plugin_id,
                         panic = %msg,
@@ -892,7 +892,7 @@ async fn owner_body(
     let optional = plugin.optional_exports();
 
     // 在等请求表（`id → 应答通道`）在作用域之外：实例级失败/停属主时必须能对
-    // **仍在等**的请求逐条显式失败（I3②）。在飞 future 表在作用域之内——
+    // **仍在等**的请求逐条显式失败（实例级失败收敛的要求）。在飞 future 表在作用域之内——
     // 它们借用 `&Accessor`（wasmtime 不提供自持 accessor 的公开构造），
     // 且析构即取消（挂起的宿主 future 随 store 一起回收）
     let mut pending: HashMap<u64, Pending> = HashMap::new();
@@ -904,7 +904,7 @@ async fn owner_body(
             let mut inflight: FuturesUnordered<BoxFuture<'_, Settled>> = FuturesUnordered::new();
             loop {
                 tokio::select! {
-                    // I4：先收请求再结算。单点 start（只在收消息分支里 start）+ 每轮
+                    // 先收请求再结算（保证启动顺序 = 入队顺序）。单点 start（只在收消息分支里 start）+ 每轮
                     // 至多启动一个 task ⇒ 启动顺序严格等于入队顺序
                     biased;
                     msg = rx.recv() => match msg {
@@ -953,7 +953,7 @@ async fn owner_body(
     // `run_concurrent` 顶层 Err：guest task trap 会**从事件循环冒出**（而不是从
     // `finish_call_concurrent` 返回——那是短命作用域 `call_async` 的形态），
     // 按实例级失败收敛，并把 trap 文案归属到**最早的在飞请求**：
-    // mutex 模型下调用串行（单在飞是常态），归属后错误串与 mutex 逐字等价（I5）
+    // mutex 模型下调用串行（单在飞是常态），归属后错误串与 mutex 逐字等价
     let mut blamed: Option<(u64, String)> = None;
     if let Err(e) = loop_result {
         let trap = e.to_string();
@@ -967,7 +967,7 @@ async fn owner_body(
         };
     }
 
-    // 在等请求逐条显式失败（I3②：不排队等重载、不静默重试）
+    // 在等请求逐条显式失败（不排队等重载、不静默重试）
     let fail_msg = match &exit {
         OwnerExit::Shutdown => format!(
             "plugin '{}' instance stopped before the call completed",
@@ -1082,7 +1082,7 @@ fn settle(
     }
 }
 
-/// 应答发送（请求方放弃等待 = 计数 + debug 日志，**不取消任务**：I3④）
+/// 应答发送（请求方放弃等待 = 计数 + debug 日志，**不取消任务**）
 fn send_reply(
     kind: OpKind,
     stats: &OwnerStats,
@@ -1542,102 +1542,5 @@ fn refill_fuel(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 造一个「属主停摆」的句柄：接收端握在用例手里不消费，队列由用例直接填
-    fn stalled_owner() -> (Arc<OwnerHandle>, mpsc::Receiver<OwnerMsg>) {
-        let (tx, rx) = mpsc::channel(OWNER_QUEUE_CAP);
-        let handle = Arc::new(OwnerHandle {
-            plugin_id: "com.wasmnest.owner-test".to_string(),
-            tx,
-            join: StdMutex::new(None),
-            alive: Arc::new(AtomicBool::new(true)),
-            stats: Arc::new(OwnerStats::default()),
-        });
-        (handle, rx)
-    }
-
-    /// 把一条调用塞进队列而不等应答（模拟已排队的请求）
-    fn park(handle: &OwnerHandle) {
-        let (reply, _requester) = oneshot::channel();
-        handle
-            .tx
-            .try_send(OwnerMsg::Call {
-                op: GuestOp::OnWorkerEvent {
-                    event_json: "{}".to_string(),
-                },
-                reply,
-            })
-            .expect("queue still has room");
-    }
-
-    fn worker_event(job_id: &str) -> GuestOp {
-        GuestOp::OnWorkerEvent {
-            event_json: format!(r#"{{"jobId":"{job_id}"}}"#),
-        }
-    }
-
-    /// 队列满时两种门面的分野：默认门面立即显性拒绝（有界失败）；背压门面等到
-    /// 有空位才投递，投递后照常等应答——「不丢」是它与默认门面的全部区别
-    #[tokio::test]
-    async fn waiting_facade_blocks_on_a_full_queue_instead_of_rejecting() {
-        let (handle, mut rx) = stalled_owner();
-        for _ in 0..OWNER_QUEUE_CAP {
-            park(&handle);
-        }
-
-        // 队列已满：默认门面立即拒绝，不占队列
-        let rejected = handle.call(worker_event("rejected")).await;
-        let rejected = rejected.expect_err("队列满时默认门面必须拒绝");
-        assert!(
-            rejected.to_string().contains("queue is full"),
-            "拒绝原因必须是队列满，got: {rejected}"
-        );
-
-        // 背压门面：队列仍满时既不返回 Err 也不返回 Ok——在等空位
-        let waiter = {
-            let handle = Arc::clone(&handle);
-            tokio::spawn(async move { handle.call_waiting(worker_event("waits")).await })
-        };
-        let mut waiter = waiter;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), &mut waiter)
-                .await
-                .is_err(),
-            "队列仍满时背压门面不得提前返回"
-        );
-        assert_eq!(
-            handle.stats().queue_full,
-            1,
-            "背压门面等待空位不计入队列满拒绝"
-        );
-
-        // 属主开始消费：腾出一个空位后，等待中的投递排到队尾进入队列——它前面
-        // 还有 OWNER_QUEUE_CAP - 1 条先到的请求，属主要取满一轮再多一条才到它
-        let admitted = tokio::time::timeout(Duration::from_secs(5), async {
-            for _ in 0..=OWNER_QUEUE_CAP {
-                let OwnerMsg::Call { op, reply } = rx.recv().await.expect("owner takes a call")
-                else {
-                    panic!("expected a call message");
-                };
-                if matches!(op, GuestOp::OnWorkerEvent { ref event_json } if event_json.contains("waits")) {
-                    return reply;
-                }
-            }
-            panic!("the waiting call was never admitted");
-        })
-        .await;
-        let reply = admitted.expect("the waiting call is admitted once room frees up");
-        reply
-            .send(Ok(GuestReply::Bool(true)))
-            .expect("the waiter is still awaiting its reply");
-        assert!(
-            matches!(
-                waiter.await.expect("waiter task joins"),
-                Ok(GuestReply::Bool(true))
-            ),
-            "等到空位的那次投递必须成功送达"
-        );
-    }
-}
+#[path = "../../tests/manager/host/owner/tests.rs"]
+mod tests;

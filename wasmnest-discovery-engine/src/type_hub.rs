@@ -121,7 +121,7 @@ impl TaskSpawner for PortsSpawner {
 
 // ==================== 订阅句柄 ====================
 
-/// 类型中枢订阅句柄（值形态；与 `wasmnest-server-base::ports::MdnsTypeSubscription`
+/// 类型中枢订阅句柄（值形态；与 `wasmnest-base::ports::MdnsTypeSubscription`
 /// 逐字对齐：私有字段 + [`new`](Self::new) / [`into_parts`](Self::into_parts)）。
 ///
 /// **生命周期不可脱钩**：receiver 与退订守卫同处一个句柄，
@@ -598,7 +598,7 @@ impl TypeHubSet {
                     // 待办窗口已被满足，清掉免得再补一次
                     state.join_deadline = None;
                 }
-                tracing::debug!(
+                tracing::trace!(
                     service_type = %hub.service_type,
                     hub_id = hub.id,
                     reason = reason.as_str(),

@@ -57,6 +57,14 @@ fn domain_impl_files_stay_present() {
         "src/log.rs",
         "src/events.rs",
         "src/fs.rs",
+        // 窄端口层：SQLite 执行本体、归档驱动、设置项 / 密钥 / KV / 授权账本
+        // 都由实现方 crate 提供，端口与错误分类留在这里，不能以「迁移」为名清空。
+        "src/auth.rs",
+        "src/kv.rs",
+        "src/plugin_db.rs",
+        "src/plugin_archive.rs",
+        "src/secrets.rs",
+        "src/settings.rs",
     ];
     for rel in required {
         assert!(
@@ -64,6 +72,39 @@ fn domain_impl_files_stay_present() {
             "共享实现核域文件缺失（「重构」不得清空实现层）：{rel}"
         );
     }
+}
+
+/// 实现层不得把 SQLite 驱动拉回正常依赖树
+///
+/// SQL 执行本体（连接、参数绑定、行投影、progress handler）已迁出本 crate，
+/// `wasmnest-host-sqlite` 是唯一实现。源码扫描看不见「只声明、不 `use`」的依赖，
+/// 故这里直接读清单：`[dependencies]` 段出现 `rusqlite` 即红。
+///
+/// 只看 `[dependencies]`：`[dev-dependencies]` / `[build-dependencies]` 是测试与
+/// 构建面，不构成实现层的生产依赖边。
+#[test]
+fn manifest_has_no_sqlite_driver_dependency() {
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+            .expect("读不到本 crate 的 Cargo.toml");
+
+    let mut in_deps = false;
+    let mut hits: Vec<String> = Vec::new();
+    for raw in manifest.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_deps = line == "[dependencies]";
+            continue;
+        }
+        if in_deps && !line.starts_with('#') && line.contains("rusqlite") {
+            hits.push(line.to_string());
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "实现层出现 SQLite 驱动依赖（执行本体已迁 wasmnest-host-sqlite）：\n{}",
+        hits.join("\n")
+    );
 }
 
 /// 递归访问 src 下全部 .rs 文件（相对 src/ 的路径 + 内容）

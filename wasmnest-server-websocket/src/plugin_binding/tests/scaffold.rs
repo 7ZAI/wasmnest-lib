@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmnest_server_base::ports::{BusMessageHandler, BusPort};
+use wasmnest_base::ports::{BusMessageHandler, BusPort};
 
 use super::*;
 use crate::plugin_binding::ports::{BoxedBlocked, FrameDispatch, WsFrameTarget, WsPorts};
@@ -139,39 +139,6 @@ impl crate::conn::ChannelHandler for StubWsChannel {
     fn on_text(&mut self, _conn: &mut crate::conn::WsConnBase, _text: String, _ctx: &mut crate::conn::ConnCtx) {}
 
     fn on_binary(&mut self, _conn: &mut crate::conn::WsConnBase, _data: Vec<u8>, _ctx: &mut crate::conn::ConnCtx) {}
-}
-
-// ==================== 客户端域脚手架 ====================
-
-/// 伪造一条出站连接条目（不真连网络）：写任务持有永不消费的队列
-/// `ports` 暂未使用——作为插件的宿主端口句柄备用（签名保持会话构造的完整性）
-pub(super) fn fake_client(_ports: &Arc<dyn WsPorts>, owner: &str, handle: &str, url: &str) {
-    let (tx, rx) = mpsc::channel(PLUGIN_WS_SEND_QUEUE_CAPACITY);
-    // 队列接收端挂起任务持有，保证 try_send 非 Closed 语义
-    let writer = spawn_with_error_boundary("ws_test_writer", async move {
-        let mut rx = rx;
-        while rx.recv().await.is_some() {}
-    });
-    let reader = spawn_with_error_boundary("ws_test_reader", async {});
-    CLIENTS.lock().unwrap().insert(
-        handle.to_string(),
-        ClientEntry {
-            owner: owner.to_string(),
-            url: url.to_string(),
-            tx,
-            state: Arc::new(AtomicU8::new(STATE_OPEN)),
-            reader,
-            writer,
-        },
-    );
-}
-
-/// 摘除并清理测试条目（避免污染其他用例的计数）
-pub(super) fn drop_client(handle: &str) {
-    if let Some(entry) = CLIENTS.lock().unwrap().remove(handle) {
-        entry.reader.abort();
-        entry.writer.abort();
-    }
 }
 
 // ==================== 服务端域脚手架 ====================

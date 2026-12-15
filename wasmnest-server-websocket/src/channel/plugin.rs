@@ -33,9 +33,9 @@ use tokio::sync::mpsc;
 use super::super::conn::{AuthMode, ChannelHandler, ConnCtx, WsConnBase};
 use super::super::endpoint::{EndpointAuth, EndpointEntry};
 use crate::registry::WsSessionRegistry;
-use wasmnest_server_base::constants::PLUGIN_WS_SEND_QUEUE_CAPACITY;
-use wasmnest_server_base::ports::BusPort;
-// 认证中心裁决返回的身份类型见 `wasmnest_server_base::identity`（AuthCenter 端口的
+use wasmnest_base::constants::PLUGIN_WS_SEND_QUEUE_CAPACITY;
+use wasmnest_base::ports::BusPort;
+// 认证中心裁决返回的身份类型见 `wasmnest_base::identity`（AuthCenter 端口的
 // 返回类型，本文件不需具名引用）
 
 /// 插件端点认证失败 / 超时的关闭码（4000 段为应用自定义码）
@@ -252,7 +252,7 @@ impl PluginChannel {
 fn authenticate_endpoint_connection(conn: &mut WsConnBase, token: &str) -> Result<String, (String, String)> {
     // 宿主壳注入的 AuthCenter 端口：无端口（无头 / 单测上下文）即无中心可问
     // （生产运行期不存在此路径），语义同既有「无端口注册表 → 跳过」分支
-    let Some(ports) = wasmnest_server_base::ports::get() else {
+    let Some(ports) = wasmnest_base::ports::get() else {
         return Err((
             "AUTH_FAILED".to_string(),
             "auth center unavailable: no runtime context".to_string(),
@@ -316,9 +316,9 @@ impl ChannelHandler for PluginChannel {
             let owner = self.owner.clone();
             let endpoint_id = self.endpoint_id.clone();
             let client_id = self.client_id.clone();
-            let ambient = wasmnest_server_base::ports::get().map(|p| p.runtime.ambient_handle());
+            let ambient = wasmnest_base::ports::get().map(|p| p.runtime.ambient_handle());
             if let Some(ambient) = ambient {
-                wasmnest_server_base::error_boundary::spawn_with_error_boundary_on(
+                wasmnest_base::error_boundary::spawn_with_error_boundary_on(
                     &ambient,
                     "ws_endpoint_delivery",
                     run_endpoint_delivery(rx, bus, owner, endpoint_id, client_id),
@@ -438,14 +438,14 @@ mod tests {
     /// 测试假总线（通道只存句柄；无头/单测上下文不投递）
     struct TestBus;
     #[async_trait::async_trait]
-    impl wasmnest_server_base::ports::BusPort for TestBus {
+    impl wasmnest_base::ports::BusPort for TestBus {
         fn publish(&self, _topic: &str, _sender: &str, _payload: serde_json::Value) {}
         fn publish_binary(&self, _topic: &str, _sender: &str, _payload: Vec<u8>) {}
         async fn subscribe_static(
             &self,
             _subscriber: &str,
             _topic: &str,
-            _handler: Box<dyn wasmnest_server_base::ports::BusMessageHandler>,
+            _handler: Box<dyn wasmnest_base::ports::BusMessageHandler>,
         ) {
         }
         async fn deliver_endpoint_frame(

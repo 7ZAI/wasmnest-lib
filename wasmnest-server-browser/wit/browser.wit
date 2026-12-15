@@ -1,4 +1,4 @@
-package wasmnest:browser@0.0.1;
+package wasmnest:browser@0.0.2;
 // ======================================================================
 // 浏览器渲染能力域自持契约分片（world `cap-browser` 只 import `host-browser`）
 //
@@ -13,7 +13,8 @@ package wasmnest:browser@0.0.1;
 //
 // 边界：
 // - 只接受声明式 CSS 选择器，不暴露任意脚本执行面；
-// - 不返回整页 HTML，只返回页面文本与结构化条目（避免大载荷进入 guest 线性内存）；
+// - 文本提取不返回整页 HTML，只返回页面文本与结构化条目（避免大载荷进入 guest 线性内存）；
+// - 可选截图返回渲染后的图片 data URL（像素级快照，不含 DOM / 样式表 / 可执行内容）；
 // - 时间字段原样返回文本，时间语义由调用方解释；
 // - 相对链接由宿主按最终 URL 绝对化。
 // ======================================================================
@@ -35,6 +36,14 @@ interface host-browser {
         network-idle,
     }
 
+    /// 截图图片格式
+    enum image-format {
+        /// PNG，适合文字与线条
+        png,
+        /// JPEG，适合长页面（体积更小）
+        jpeg,
+    }
+
     /// 列表提取：`item` 命中条目容器，其余字段相对容器查找
     ///
     /// 字段取值是 CSS 选择器；`url` / `time` 额外接受 `attr:<name>` 形式，
@@ -53,6 +62,32 @@ interface host-browser {
         content: option<string>,
     }
 
+    /// 截图请求：渲染后的页面快照
+    record capture-spec {
+        /// 整页截图；页面超过宿主高度上限时截断并置 `truncated`
+        full-page: bool,
+        /// 视口宽度（CSS 像素）；宿主收敛到 320..=1920
+        width: u32,
+        /// 图片格式
+        format: image-format,
+        /// JPEG 质量；PNG 忽略。宿主收敛到 30..=90
+        quality: u8,
+    }
+
+    /// 截图结果：图片 data URL 与像素尺寸
+    record captured-page {
+        /// `data:image/png;base64,...` 或 `data:image/jpeg;base64,...`
+        ///
+        /// 宿主按契约上限收敛；超限时返回 `browser.too-large`，不返回坏图前缀。
+        image: string,
+        /// 实际像素宽
+        width: u32,
+        /// 实际像素高
+        height: u32,
+        /// 页面高度或图片体积超过上限时为 true
+        truncated: bool,
+    }
+
     /// 一次渲染请求
     record request {
         url: string,
@@ -63,6 +98,8 @@ interface host-browser {
         allow-private-network: bool,
         extract-list: option<list-spec>,
         extract-page: option<page-spec>,
+        /// 可选截图；与文本提取可同时请求
+        capture: option<capture-spec>,
     }
 
     /// 列表条目；`url` 已由宿主解析为绝对 URL
@@ -85,18 +122,20 @@ interface host-browser {
         content-text: option<string>,
         /// 列表条目，最多 200 条
         items: list<extracted-item>,
-        /// 任一字段被截断即 true
+        /// 任一文本 / 条目字段被截断即 true
         truncated: bool,
+        /// 请求带 `capture` 时返回；否则为 none
+        captured: option<captured-page>,
     }
 
-    /// 导航并在页面上下文执行内置提取逻辑
+    /// 导航并在页面上下文执行内置提取逻辑；可选返回渲染截图
     ///
     /// **权限 `network:browser`（manifest 必须单独声明）**：未声明即 `Err`。
     /// 与 `network:http` 不互相隐含。
     fetch-rendered: func(req: request) -> result<response, string>;
 }
 
-/// 浏览器能力域端组合 world（双端 compose.json 的 `caps.browser` 指向本文件）
+/// 浏览器能力域端组合 world（双端 compose.json 的 caps.browser 指向本文件）
 world cap-browser {
     import host-browser;
 }

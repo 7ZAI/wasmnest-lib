@@ -1,16 +1,16 @@
 //! `wasmnest-server-peer-net`：对等网络引擎域
 //!
 //! 节点身份初始化 + 节点/发现守护装配 + host-peer 原语（v2）的引擎
-//! 转发唇口。**依赖方向**：本 crate 只**向下**依赖 `wasmnest-server-base`
+//! 转发唇口。**依赖方向**：本 crate 只**向下**依赖 `wasmnest-base`
 //! （错误 / 端口 traits）；底座机制（原 `wasmnest-peer-net` crate，2026-10-22
 //! peer-net-dissolve 拆分并入本 crate 的 `base/` 子模块：身份 / libp2p 传输 /
-//! 信任 / mDNS 注册 / 传输会话引擎原语）为 crate 自身内容，与 `wasmnest-server-core` /
-//! `-http` / `-websocket` 三个传输面及宿主 crate **零依赖**
+//! 信任 / mDNS 注册 / 传输会话引擎原语）为 crate 自身内容，与传输面
+//! （`wasmnest-server-http` / `-websocket`）及宿主 crate **零依赖**
 //! ——它是「引擎域」不是「传输面」，不参与传输面依赖链（由
 //! `dependency_direction_lock` 以依赖清单钉死）。
 //!
 //! **不依赖宿主类型**：端口化已把 `AppHandle` / `AppContext` / `wasm_core`
-//! 全部换成 [`wasmnest_server_base::ports`] 的注入端口——`BusPort`（引擎事件只推
+//! 全部换成 [`wasmnest_base::ports`] 的注入端口——`BusPort`（引擎事件只推
 //! 插件总线）、`EventSink`（三条连接态前端事件）、`PathsPort`（身份 / 可信列表目录）、
 //! `SystemInfoPort`（节点广播设备名）、`MdnsPort`（发现守护接入宿主共享守护）。
 //! 引擎函数一律收 [`PeerCtx`]（端口 + 四个引擎状态句柄），Tauri 命令壳留在宿主
@@ -50,7 +50,7 @@
 pub mod base;
 
 /// 引擎端口面（窄聚合）：引擎实际消费的五个宿主端口（bus / event_sink /
-/// paths / system_info / mdns）——宿主按端装配；trait 词汇复用 server-base
+/// paths / system_info / mdns）——宿主按端装配；trait 词汇复用 wasmnest-base
 pub mod engine_ports;
 mod node_info;
 pub mod peer_engine_receive;
@@ -80,7 +80,7 @@ mod dependency_direction_lock;
 #[cfg(test)]
 mod test_ctx;
 
-use wasmnest_server_base::error::{AppError, Result};
+use wasmnest_base::error::{AppError, Result};
 
 use crate::engine_ports::PeerEnginePorts;
 
@@ -116,7 +116,7 @@ use tokio::io::AsyncReadExt;
 use serde::Serialize;
 
 // `base::Result`（PeerNetError 别名）刻意不在此 re-export：lib 顶层 Result 是
-// server-base AppError 别名，两义共存时冲突；消费方需要底座错误时用全限定 `base::Result`。
+// wasmnest-base AppError 别名，两义共存时冲突；消费方需要底座错误时用全限定 `base::Result`。
 pub use crate::base::{
     browse_shared_dir, fetch_shared_config, list_shared_roots, pull_shared_file, resolve_rel_path, saf_not_found,
     send_batch, sort_entries, spawn_peer_mdns_daemon, BrowseListing, CancelOrigin, CancelToken, Connection,
@@ -708,7 +708,7 @@ fn spawn_session_watch(
     close_rx: tokio::sync::watch::Receiver<bool>,
     conn: Connection,
 ) {
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary(
+    wasmnest_base::error_boundary::spawn_with_error_boundary(
         "peer_session_watch",
         session_watch(ctx, node_id, session_id, close_rx, conn),
     );
@@ -1080,10 +1080,8 @@ impl ConnectionHandler for InboundConnectionBridge {
             // 内层 handler 放入独立任务并登记 JoinHandle：disconnect_peer /
             // stop_locked 据此按节点中止（连接随任务 drop 关闭，对端活性泵经
             // EOF 感知）。handler 以 EOF/错误结束时本清算路径发 peer-disconnected
-            let join = wasmnest_server_base::error_boundary::spawn_with_error_boundary(
-                "peer_inbound_handler",
-                inner.handle(conn),
-            );
+            let join =
+                wasmnest_base::error_boundary::spawn_with_error_boundary("peer_inbound_handler", inner.handle(conn));
             {
                 let state = &ctx.state;
                 state
@@ -1223,7 +1221,7 @@ async fn start_locked(
 
     // 首连确认桥接：闸门事件 → 前端应用内确认弹窗
     let (events_tx, events_rx) = tokio::sync::mpsc::channel::<TrustEvent>(16);
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary(
+    wasmnest_base::error_boundary::spawn_with_error_boundary(
         "peer_net_gate",
         drive_gate(events_rx, Arc::clone(&cache), ctx.clone()),
     );
@@ -1268,14 +1266,14 @@ async fn start_locked(
     // 接收侧登记句柄与配置快照（设置热更新/按批取消入口），并按已推送的
     // 设置纠正首份策略与落点（插件可在拉起节点前推送）；事件消费任务随后启动
     self::peer_engine_receive::register_handler(&ctx, Arc::clone(&handler), config).await;
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary(
+    wasmnest_base::error_boundary::spawn_with_error_boundary(
         "peer_net_transfer_events",
         self::peer_engine_receive::drive_receive_events(ctx.clone(), transfer_rx),
     );
     // 服务侧供流记账（双端记账）：PullServed/Progress/Terminal → 发送侧任务
     // （发送会话事件适配器注册/推进/结算 direction=send 任务，
     // 对端拉取发起方另有自己的 receive 任务，两端各自展示同一次传输）
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary(
+    wasmnest_base::error_boundary::spawn_with_error_boundary(
         "peer_net_serve_events",
         self::peer_engine_transfer::drive_serve_events(ctx.clone(), serve_rx),
     );
@@ -1770,15 +1768,12 @@ struct DiscoveryRefreshHandler {
     ctx: Arc<PeerCtx>,
 }
 
-impl wasmnest_server_base::ports::BusMessageHandler for DiscoveryRefreshHandler {
-    fn on_message(&self, _msg: &wasmnest_server_base::wire::BusMessage) -> anyhow::Result<()> {
+impl wasmnest_base::ports::BusMessageHandler for DiscoveryRefreshHandler {
+    fn on_message(&self, _msg: &wasmnest_base::wire::BusMessage) -> anyhow::Result<()> {
         let ctx = Arc::clone(&self.ctx);
-        wasmnest_server_base::error_boundary::spawn_with_error_boundary(
-            "peer_net_discovery_refresh_handler",
-            async move {
-                request_discovery_refresh(ctx).await;
-            },
-        );
+        wasmnest_base::error_boundary::spawn_with_error_boundary("peer_net_discovery_refresh_handler", async move {
+            request_discovery_refresh(ctx).await;
+        });
         Ok(())
     }
 }
@@ -1860,28 +1855,25 @@ fn spawn_discovery_refresh_subscriber(ctx: Arc<PeerCtx>) {
     if DISCOVERY_REFRESH_SUBSCRIBED.swap(true, Ordering::SeqCst) {
         return;
     }
-    wasmnest_server_base::error_boundary::spawn_with_error_boundary(
-        "peer_net_discovery_refresh_subscriber",
-        async move {
-            // 就绪判据由各端 bus 端口给（`BusPort::is_ready`）：未就绪轮询等待——
-            // 早注册在 late-bound 总线上会落到占位总线，订阅永远收不到消息
-            loop {
-                if ctx.ports.bus.is_ready() {
-                    ctx.ports
-                        .bus
-                        .subscribe_static(
-                            DISCOVERY_REFRESH_SUBSCRIBER,
-                            DISCOVERY_REFRESH_TOPIC,
-                            Box::new(DiscoveryRefreshHandler { ctx: ctx.clone() }),
-                        )
-                        .await;
-                    tracing::info!("peer discovery refresh subscriber registered");
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    wasmnest_base::error_boundary::spawn_with_error_boundary("peer_net_discovery_refresh_subscriber", async move {
+        // 就绪判据由各端 bus 端口给（`BusPort::is_ready`）：未就绪轮询等待——
+        // 早注册在 late-bound 总线上会落到占位总线，订阅永远收不到消息
+        loop {
+            if ctx.ports.bus.is_ready() {
+                ctx.ports
+                    .bus
+                    .subscribe_static(
+                        DISCOVERY_REFRESH_SUBSCRIBER,
+                        DISCOVERY_REFRESH_TOPIC,
+                        Box::new(DiscoveryRefreshHandler { ctx: ctx.clone() }),
+                    )
+                    .await;
+                tracing::info!("peer discovery refresh subscriber registered");
+                return;
             }
-        },
-    );
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    });
 }
 
 /// 前端事件名 → 插件总线 topic 映射（非对等事件返回 None 不桥接）

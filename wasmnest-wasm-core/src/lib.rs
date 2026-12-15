@@ -1,12 +1,12 @@
 //! WASM 内核（wasmnest-wasm-core）——插件系统微内核整核（可复用 crate）
 //!
-//! 桌面端 `wasm_core` 整核抽出（.scratch/2026-10-06-wasm-core-whole-crate/spec.md）：
+//! 桌面端 `wasm_core` 整核抽出（插件机制整核收归本 crate）：
 //! 插件核心机制（`manager` / `security` / `host_api` / `bus` / `config` / `monitor` /
-//! `permission` / `runtime_util` / `intercall` / `storage`）+ 引擎面（`db` /
-//! `system`）从 bin crate 整体迁出，任何 Tauri 宿主可直接 path 依赖本 crate
+//! `permission` / `runtime_util` / `intercall` / `storage`）+ 引擎面
+//! （`system`）从 bin crate 整体迁出，任何 Tauri 宿主可直接 path 依赖本 crate
 //! 获得插件机制。（原 `enums` 引擎面垫片与 `utils/auth` 连接身份垫片均已随
 //! 无消费者整体退役：线协议真源在 SDK `wasmnest-plugin-api::wire`，连接身份
-//! 真源在 `wasmnest-server-base`，2026-10-10。）
+//! 真源在 `wasmnest-base`，2026-10-10。）
 //!
 //! 本模块是唯一组合点：
 //!
@@ -50,13 +50,13 @@
 //! - **ABI 版本 / 形态检查参数化**（`AbiPolicy`，宿主装配时注入）：wasm-core
 //!   提供统一基础 ABI（core.wit），真正 ABI（含版本上限与 abi-form 要求）是宿主
 //!   组装各自 SDK WIT 后的产物——版本常量（38 / 21）不在内核。
-//! - **WASI 面是双端共享机制**（[`manager::runtime::wasi`] + `CoreConfig::wasi`），
+//! - **WASI 面是双端共享机制**（[`runtime::wasi`] + `CoreConfig::wasi`），
 //!   不是形态差异轴：默认双端全开，开 / 关走外部配置（为将来 worker 类别插件双端
 //!   都要跑 wasm 预备）。
 //! - **契约零合并**：双端 `compose.json` 保持各自 cap 分片组合，ABI 38 / 21 各自
 //!   演进（各端 ABI 独立演进的既定口径维持不撤销）。
 
-// 形态互斥守卫已随单形态（2026-10-13，.scratch/2026-10-13-runtime-single-form）退役：
+// 形态互斥守卫已随单形态（2026-10-13）退役：
 // 原守卫防 `common` / `bare` 两套装配树双开（同名运行时类型冲突）；两壳已合并为
 // 唯一运行时（WasmRuntime / LoadedWasmPlugin / EngineSetup），`common-host` /
 // `bare-host` feature 一并删除，互斥语义不复存在。
@@ -65,7 +65,6 @@
 // 自报（linker 装配）、`GuestEventDispatcher` 注入（events 导出契约）、`AbiPolicy`
 // 注入（ABI 版本上限）——wasm-core 内零端名、零端常量。
 
-pub mod app_update;
 pub mod bus;
 pub mod config;
 /// 契约包名单点派生：导出名 / 接口全名的版本后缀由
@@ -77,11 +76,13 @@ pub mod contract;
 /// 构建**里也要经 `wasmnest_wasm_core::crate_boundary_lock` 取 `SPLIT_CRATES` 登记表
 /// （lib → crate 单向引用，拆分收口后 lib 的 `cargo check` / 全量断言都依赖它）。
 pub mod crate_boundary_lock;
-/// 引擎面：宿主主库（schema.sql 单一事实源，机制与真源同侧）
-pub mod db;
+/// 执行引擎（2026-12-10 自 `manager::{task,worker}` 上提）：`task` = host-task
+/// 执行引擎（专用 OS 线程池 + 任务注册表），`worker` = 内嵌 worker 调度器
+/// （一 job 一线程一 Store）。两者都是 host-task / host-worker 的执行引擎，
+/// 与「插件管理」平级。
+pub mod exec;
 /// 宿主对外接口模块：WASM 宿主能力实现（host-* 原语，权限校验 + 宿主服务调用，
-/// 由 `manager::runtime::core_binding` 的 core 交集绑定逐接口调用）+ 前端 Tauri
-/// 命令桥（api_bridge，权限校验后执行操作）。
+/// 由 `runtime::core_binding` 的 core 交集绑定逐接口调用）。
 /// 绑定归位后：cap 与端扩展 interface 的 `Host` impl 全在各自宿主，
 /// 内核只留 core 交集实现体；本目录留内核者多为「机制执行本体 + 端口词汇 + 单元
 /// 执行器」，它们的消费者一半在内核（任务引擎 / 单元）、一半在宿主 WIT impl。
@@ -101,20 +102,30 @@ pub mod manager;
 pub mod manifest;
 pub mod monitor;
 pub mod permission;
+/// wasmtime 运行时壳（2026-12-10 自 `runtime` 上提）：Engine / Linker /
+/// Store / Instance 生命周期 + WASI 装配 + core 交集绑定。双端共享，与「插件管理」
+/// 平级——`manager` 只留加载 / 注册 / 校验 / 生命周期装配。
+pub mod runtime;
 /// 异步桥基础设施：`manager` / `host_api` / `security` 共用的中立层，
 /// 自身不依赖任何 wasm_core 兄弟模块
 pub mod runtime_util;
 pub mod security;
 /// 插件存储中立层（原 manager/storage.rs 下沉）：`security` / `host_api` /
-/// `manager` 皆可引用，自身只依赖 `crate::db`
+/// `manager` 皆可引用，自身只持宿主注入的窄仓储
 pub mod storage;
-/// 引擎级配置 / 文件定位（lib 的 `system.rs` 组合根经垫片零改动引用；进程创建垫片已随无消费者退役）
+/// 文件定位（lib 的 `system.rs` 组合根经垫片零改动引用；进程创建垫片已随无消费者退役；
+/// 应用配置已下沉到消费它的桌面宿主）
 pub mod system;
-/// 测试基建（常编译公开，lib / 宿主测试消费）。
+/// 测试基建（本 crate 测试与宿主测试消费；生产源码零消费者）。
 /// 两个宿主消费面：桌面（`desktop-assembly`）与移动（`test-support`；模块名 `bare`
 /// 是 fork 期历史名）——运行时单形态（2026-10-13）后二者共用统一运行时壳，
 /// 仅夹具与转发面按消费方分侧，详见 `test_support.rs` 模块头。
-#[cfg(any(feature = "desktop-assembly", feature = "test-support"))]
+///
+/// **不进生产编译面**：门控是 `cfg(any(test, feature = "test-support"))`——本 crate
+/// 自己的测试构建（`cfg(test)`）与宿主测试面（宿主在 `[dev-dependencies]` 打开
+/// `test-support`，测试构建里 cargo 会合并 dev 依赖的 feature）才编译它；默认形态
+/// （`desktop-assembly`）的生产构建不再带测试基建。
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 // ==================== 桌面专属装配面（desktop-assembly） ====================
@@ -128,38 +139,6 @@ pub mod test_support;
 // `host-terminal-stream` 这一**移动独有 interface** 的机制（移动独有域整面住宿主），
 // 内核不该带端词汇——真源 = `移动宿主 src-tauri/src/plugin/terminal_stream.rs`
 // （网关 + WIT layer 同处）。
-/// 错误类型垫片：双端 AppError 真源统一到
-/// `wasmnest-server-base::error`（fork 自持 error.rs 退役）。移动装配面迁入文件
-/// 的 `crate::error::` 路径经此零改动解析；桌面侧经文件尾 `pub use` 的路径不变。
-pub mod error {
-    pub use wasmnest_server_base::error::*;
-
-    /// rusqlite 错误 → `AppError::Database` 的边界映射（2026-11-08，P0 默认形态依赖边界）
-    ///
-    /// `AppError::Database` 不再携带 `rusqlite::Error`（那一个变体把 bundled SQLite
-    /// 钉进了地基层的默认依赖树）。DB 调用点仍照旧用 `?`——只是经 [`DbResultExt`]
-    /// 显式标注「这里是 DB 边界」，文案与 envelope 语义（落 `host.internal`）不变。
-    pub(crate) fn db_error(err: rusqlite::Error) -> AppError {
-        AppError::Database(err.to_string())
-    }
-
-    /// `Result<T, rusqlite::Error>` → `crate::Result<T>` 的边界适配
-    ///
-    /// 用法：`stmt.query_map(...).db()?` / `row.db()?` / `conn.execute(...).db()?`。
-    /// 孤儿规则禁止下游为 `AppError` 补写 `From<rusqlite::Error>`，故用扩展 trait
-    /// 在边界处显式转换，而不是把 SQLite 依赖反向塞回地基层。
-    pub(crate) trait DbResultExt<T> {
-        /// 把 rusqlite 错误映射为 `AppError::Database`
-        fn db(self) -> Result<T>;
-    }
-
-    impl<T> DbResultExt<T> for std::result::Result<T, rusqlite::Error> {
-        fn db(self) -> Result<T> {
-            self.map_err(db_error)
-        }
-    }
-}
-
 // ==================== Facade 再导出 ====================
 // 外部消费方（Tauri 命令层、system、peer 等）只经 facade 引用，
 // 不感知模块内部结构
@@ -168,29 +147,31 @@ pub use bus::{BusMessageHandler, MessageBus};
 #[cfg(feature = "desktop-assembly")]
 pub use manager::host;
 #[cfg(feature = "desktop-assembly")]
-pub use manager::host::api_bridge;
-#[cfg(feature = "desktop-assembly")]
-pub use manager::host::PluginHost;
+pub use manager::host::{HostAssemblyParts, PluginHost};
 // 引擎定制面（wasmtime-engine-config A+B）：第三方宿主写 `EngineCustomizer`
 // 钩子时需要命名 `wasmtime::Config`，经此再导出即可，不必自己加 wasmtime
 // 依赖（双端锁版：版本只在本 crate 锁一处）
 #[cfg(feature = "desktop-assembly")]
-pub use manager::runtime::{EngineCustomizer, EngineSetup};
-#[cfg(all(debug_assertions, feature = "desktop-assembly"))]
-pub use manager::watcher;
+pub use runtime::{EngineCustomizer, EngineSetup};
+
 pub use security::fs_auth::FsAuthChecker;
 pub use storage::PluginStorage;
 /// wasmtime 再导出（宿主定制钩子面；版本与本 crate 依赖同源）
 pub use wasmtime;
 
-// 引擎级错误类型（真源 wasmnest-server-base，本 crate 与 lib 共用同一份；
+// 引擎级错误类型（真源 wasmnest-base，本 crate 与 lib 共用同一份；
 // lib 侧 `system/error.rs` 垫片经 `pub use wasmnest_wasm_core` 路径不变）
-pub use wasmnest_server_base::error::{AppError, Result};
+pub use wasmnest_base::error::{AppError, Result};
 
 // ==================== 测试 ====================
 
 #[cfg(test)]
-mod manifest_type_tests;
-
-#[cfg(test)]
+#[path = "tests/backflow_lock_tests.rs"]
 mod backflow_lock_tests;
+
+// 具体提供者源码棘轮：生产源码只许减不许增地摘除
+// tauri / rusqlite / reqwest / 传输面 crate 直引。依赖树面另见
+// scripts/check-wasm-core-host-deps.sh（四形态门禁）。
+#[cfg(test)]
+#[path = "tests/provider_boundary_lock.rs"]
+mod provider_boundary_lock;

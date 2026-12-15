@@ -1,27 +1,58 @@
-//! `host-plugin-database` 能力域 **adapter**（实现层在共享核，批次 3）
+//! `host-plugin-database` 能力域 **adapter**（实现层在共享核）
 //!
 //! **2026-10-09 双端机制决策（用户指令）**：主库由 wasm-core 管理，**不给任何
 //! wasm-app / 插件直接调用的方法**——`host-database`（主库）接口自双端 WIT 面
 //! 移除（ABI 桌面 34→35 / 移动 18→19），本文件随之为**纯插件私有库 adapter**
-//! （`host-plugin-database` 5 原语）：机制语义（权限门 `storage` / 语句超时护栏 /
-//! 结果集护栏 / 批次事务）在 `wasmnest-host-api-core::database`（双端单点）。
+//! （`host-plugin-database` 5 原语）。
+//!
+//! ## 职责划分
+//!
+//! - **权限门**：本层入口先判 `storage` 位（与迁移前逐字一致，拒绝文案
+//!   `permission denied`）；
+//! - **纯护栏**：`wasmnest-host-api-core::database`（裸事务控制 / 文件边界语句 /
+//!   参数与批次 JSON 解析 / 结果集行数+字节上限）——与 SQLite 无关，两实现共用；
+//! - **SQL 执行**：`PluginDbHandle` 窄端口（实现住 `wasmnest-host-sqlite`）——
+//!   连接加固、参数绑定、行投影、固定超时、事务、单语句尾部契约都在实现侧。
+//!
+//! 本层不再 import `rusqlite`，也不再拿得到 `rusqlite::Connection`。
 //!
 //! `component.rs` 绑定层零改动（`host_plugin_database::Host` impl 调用面不变）。
 
+use std::sync::Arc;
+
 use crate::host_api::sqlite_ports::{block_on, SqlitePorts};
 use crate::permission::PERMISSION_STORAGE;
-use std::time::Duration;
 use wasmnest_host_api_core::database as core_db;
+use wasmnest_host_api_core::plugin_db::PluginDbHandle;
 
-// ==================== 机制面 re-export（真源 = 共享核；tests 既有路径保符号面） ====================
+/// 取插件私有库窄句柄（打开失败与迁移前同口径：外层统一加 `database error:`）
+fn plugin_db_handle(
+    ports: &dyn SqlitePorts,
+    plugin_id: &str,
+) -> Result<Arc<dyn PluginDbHandle>, String> {
+    block_on(ports, ports.plugin_db(plugin_id.to_string()))
+        .map_err(|e| format!("database error: {}", e))
+}
 
-// tests（`tests/db_guards.rs` / `tests/db_batch.rs`）经本模块路径消费的符号面；
-// 其余共享核符号生产路径一律走 `core_db::` 全限定，不在此 re-export。
-// 非 test 构建无消费者 → cfg_attr 豁免（t 与既有注释「tests 既有路径保符号面」一致）
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use wasmnest_host_api_core::database::{
-    query_to_json, reject_bare_transaction_control, with_statement_timeout,
-};
+/// 查询并按行过核心结果集护栏，产出 JSON 行数组
+fn query_json(
+    handle: &dyn PluginDbHandle,
+    plugin_id: &str,
+    sql: &str,
+    params: Option<&[serde_json::Value]>,
+) -> Result<serde_json::Value, String> {
+    let mut rows_out: Vec<serde_json::Value> = Vec::new();
+    let mut total_bytes: usize = 0;
+    let mut on_row = |row: serde_json::Value| -> Result<(), String> {
+        core_db::push_row_capped(plugin_id, &mut rows_out, &mut total_bytes, row)
+    };
+    let result = match params {
+        Some(params) => handle.query_params(sql, params, &mut on_row),
+        None => handle.query(sql, &mut on_row),
+    };
+    result.map_err(|e| format!("database error: {}", e))?;
+    Ok(serde_json::Value::Array(rows_out))
+}
 
 // ==================== 逻辑层（Component Model 绑定调用） ====================
 
@@ -37,22 +68,10 @@ pub fn plugin_db_execute(
     // 裸事务控制 + 文件边界语句（ATTACH / VACUUM INTO）都在入口拒：
     // 两条都是「0 行语句」，step 期不报错，副作用会留在缓存的连接上。
     core_db::reject_unsafe_sql(sql)?;
-    let timeout = Duration::from_secs(core_db::PLUGIN_DB_STATEMENT_TIMEOUT_SECS);
-    block_on(ports, async {
-        let db_arc = ports
-            .plugin_db(plugin_id.to_string())
-            .await
-            .map_err(|e| e.to_string())?;
-        let db = db_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core_db::with_statement_timeout(plugin_id, db.conn(), timeout, |conn| {
-            conn.execute(sql, [])
-                .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
-                .map_err(|e| e.to_string())
-        })
-    })
-    .map_err(|e| format!("database error: {}", e))
+    let handle = plugin_db_handle(ports, plugin_id)?;
+    handle
+        .execute(sql)
+        .map_err(|e| format!("database error: {}", e))
 }
 
 /// 插件独立库查询（权限校验 + 超时护栏，无表名前缀校验）
@@ -64,20 +83,8 @@ pub fn plugin_db_query(
     if !ports.check_permission(plugin_id, PERMISSION_STORAGE, "host_plugin_db_query") {
         return Err("permission denied".to_string());
     }
-    let timeout = Duration::from_secs(core_db::PLUGIN_DB_STATEMENT_TIMEOUT_SECS);
-    let value = block_on(ports, async {
-        let db_arc = ports
-            .plugin_db(plugin_id.to_string())
-            .await
-            .map_err(|e| e.to_string())?;
-        let db = db_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core_db::with_statement_timeout(plugin_id, db.conn(), timeout, |conn| {
-            core_db::query_to_json(plugin_id, conn, sql)
-        })
-    })
-    .map_err(|e| format!("database error: {}", e))?;
+    let handle = plugin_db_handle(ports, plugin_id)?;
+    let value = query_json(handle.as_ref(), plugin_id, sql, None)?;
     serde_json::to_string(&value)
         .map(Some)
         .map_err(|e| format!("database error: JSON serialization failed: {}", e))
@@ -99,21 +106,10 @@ pub fn plugin_db_execute_params(
     }
     core_db::reject_unsafe_sql(sql)?;
     let params = core_db::parse_params_json(params_json)?;
-    let timeout = Duration::from_secs(core_db::PLUGIN_DB_STATEMENT_TIMEOUT_SECS);
-    block_on(ports, async {
-        let db_arc = ports
-            .plugin_db(plugin_id.to_string())
-            .await
-            .map_err(|e| e.to_string())?;
-        let db = db_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core_db::with_statement_timeout(plugin_id, db.conn(), timeout, |conn| {
-            core_db::execute_with_params(conn, sql, &params)
-                .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
-        })
-    })
-    .map_err(|e| format!("database error: {}", e))
+    let handle = plugin_db_handle(ports, plugin_id)?;
+    handle
+        .execute_params(sql, &params)
+        .map_err(|e| format!("database error: {}", e))
 }
 
 /// 插件独立库参数绑定查询（权限校验 + 超时护栏，无表名前缀校验）
@@ -127,20 +123,8 @@ pub fn plugin_db_query_params(
         return Err("permission denied".to_string());
     }
     let params = core_db::parse_params_json(params_json)?;
-    let timeout = Duration::from_secs(core_db::PLUGIN_DB_STATEMENT_TIMEOUT_SECS);
-    let value = block_on(ports, async {
-        let db_arc = ports
-            .plugin_db(plugin_id.to_string())
-            .await
-            .map_err(|e| e.to_string())?;
-        let db = db_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core_db::with_statement_timeout(plugin_id, db.conn(), timeout, |conn| {
-            core_db::query_with_params_to_json(plugin_id, conn, sql, &params)
-        })
-    })
-    .map_err(|e| format!("database error: {}", e))?;
+    let handle = plugin_db_handle(ports, plugin_id)?;
+    let value = query_json(handle.as_ref(), plugin_id, sql, Some(&params))?;
     serde_json::to_string(&value)
         .map(Some)
         .map_err(|e| format!("database error: JSON serialization failed: {}", e))
@@ -166,21 +150,12 @@ pub fn plugin_db_execute_batch(
             core_db::PLUGIN_DB_EXECUTE_BATCH_MAX_STATEMENTS
         ));
     }
-    let timeout = Duration::from_secs(core_db::PLUGIN_DB_STATEMENT_TIMEOUT_SECS);
-    block_on(ports, async {
-        let db_arc = ports
-            .plugin_db(plugin_id.to_string())
-            .await
-            .map_err(|e| e.to_string())?;
-        let db = db_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core_db::with_statement_timeout(plugin_id, db.conn(), timeout, |conn| {
-            core_db::execute_batch_on_conn(conn, &sqls)
-        })
-    })
-    .map_err(|e| format!("database error: {}", e))
+    let handle = plugin_db_handle(ports, plugin_id)?;
+    handle
+        .execute_batch(&sqls)
+        .map_err(|e| format!("database error: {}", e))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "desktop-assembly", feature = "test-support")))]
+#[path = "../tests/host_api/database/tests.rs"]
 mod tests;
